@@ -163,7 +163,7 @@ export const imageTools: Tool[] = [
   {
     name: "image_stop",
     description:
-      "Stop an image, or several, without saving: it starts again as it was last saved. With save: true, it saves itself first, keeping its changes. Evaluating `Smalltalk saveSession` in the image saves it without stopping it.",
+      "Stop an image, or several, without saving: it starts again as it was last saved. With save: true, it saves itself first, keeping its changes. The image's save tool saves it without stopping it.",
     inputSchema: schema(
       {
         image: namesProperty,
