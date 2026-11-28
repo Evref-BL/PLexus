@@ -15,7 +15,19 @@ import { exists, imageFiles, noSuchImage, type ImageFiles } from "./store.js";
 
 export type { StopResult } from "../types.js";
 
-/** What an image evaluates to save itself and quit. */
+/**
+ * The tool an image saves itself with and keeps running, which its MCP
+ * server has from 4.8.0 on.
+ */
+const saveTool = "save";
+
+/**
+ * How an image's MCP server, in every release from 2.0.0 on, begins its
+ * answer to a call of a tool it does not have.
+ */
+const missingToolAnswer = "No MCP tool named ";
+
+/** What an image whose MCP server has no `saveTool` evaluates to save itself and quit. */
 const saveAndQuitCode = "Smalltalk snapshot: true andQuit: true";
 
 /**
@@ -35,10 +47,9 @@ const quitAskMs = 2_000;
 /**
  * Stop the image without saving: it is asked to quit through its MCP server,
  * and every VM still running it after `quitWaitMs` is killed, as is one that
- * takes no calls. Asked to save, have the image save itself and quit through
- * its MCP server, and wait until its VM is gone and its image file was
- * written; an image that does not save and quit in time is left running. Not
- * running is not an error.
+ * takes no calls. Asked to save, have the image save itself through its MCP
+ * server first, and stop it once its image file was written; an image that
+ * does not save is left running. Not running is not an error.
  */
 export async function stop(
   context: ImagesContext,
@@ -63,14 +74,26 @@ export async function stop(
   if (options.save) {
     return saveAndStop(context, files, processes);
   }
+  return { name, ...(await quitOrKill(context, files, processes, pids)) };
+}
 
+/**
+ * Has the image quit, kills the VMs that run it still or did not take the
+ * quit, and answers which it killed and whether it quit.
+ */
+async function quitOrKill(
+  context: ImagesContext,
+  files: ImageFiles,
+  processes: readonly LauncherProcess[],
+  pids: readonly number[],
+): Promise<{ killed: number[]; quit?: true }> {
   const quitters = await askToQuit(context, files, processes);
-  const left = quitters === undefined ? pids : await vmsLeftAfterQuit(context, files, quitters);
+  const left = quitters === undefined ? [...pids] : await vmsLeftAfterQuit(context, files, quitters);
   if (left.length > 0) {
     await killAndWait(context, files, left);
   }
   fs.rmSync(files.endpoint, { force: true });
-  return { name, killed: left, ...(quitters !== undefined && left.length < pids.length ? { quit: true as const } : {}) };
+  return { killed: left, ...(quitters !== undefined && left.length < pids.length ? { quit: true as const } : {}) };
 }
 
 /**
@@ -158,12 +181,13 @@ async function killAndWait(context: ImagesContext, files: ImageFiles, pids: read
 }
 
 /**
- * The save is the image's own: it evaluates `saveAndQuitCode` with the tool
- * it lists for evaluating. Its VM quits in the middle of the call, so the
- * connection closing is what a save looks like, and the wait for the VM to
- * exit starts there. Whether it saved is read from the image file, whose
- * modification time moves. A VM beside the one that saved, which a stop
- * would kill, is killed once it has.
+ * The save is the image's own, with its `saveTool`, which keeps it running:
+ * once its image file was written, it is stopped as a stop that does not save
+ * stops it, and a kill then loses nothing. An image that answers the save
+ * with an error did not save, and is left running with its changes. An image
+ * whose MCP server has no `saveTool` evaluates `saveAndQuitCode` instead.
+ * Whether it saved is read from the image file, whose modification time
+ * moves.
  */
 async function saveAndStop(
   context: ImagesContext,
@@ -181,13 +205,66 @@ async function saveAndStop(
   }
   // An image still being created or starting is refused as a call to it is.
   const endpoint = endpointOf(row);
-  const savers = endpoint.pid === undefined ? row.pids : [endpoint.pid];
   const before = modifiedAt(files.imagePath);
-  const asked = await askToSave(context, endpoint);
-  const startedAt = context.now();
+  const saved = await askToSave(context, endpoint);
+  if (saved === "saved") {
+    if (modifiedAt(files.imagePath) === before) {
+      throw new PlexusError(
+        "save-failed",
+        texts.notSaved(name, `${saveTool} answered, but the image file was not written`),
+        { pids: row.pids },
+      );
+    }
+    return { name, killed: (await quitOrKill(context, files, processes, row.pids)).killed, saved: true };
+  }
+  const asked = saved === "no-save-tool" ? await askToSaveAndQuit(context, endpoint) : saved;
+  return stopOnceSaved(context, files, endpoint.pid === undefined ? row.pids : [endpoint.pid], before, asked);
+}
 
-  // Whatever came of the call, a VM that has gone has stopped, so the host
-  // is looked at before an image is said to run.
+/** What came of asking the image to save: how long its VM may take to exit, or why it did not take the save. */
+type SaveAsked = { exitWaitMs: number } | { notTaken: string };
+
+/**
+ * Has the image save itself with `saveTool`, and says what came of it. An
+ * image whose MCP server has no such tool answers that it has none, or, from
+ * a release older than those that answer so, a JSON-RPC error. A call left
+ * unanswered for the whole wait gets no more, and any other failure is the
+ * image not taking the save; either may come from a VM that has gone.
+ */
+async function askToSave(context: ImagesContext, endpoint: Endpoint): Promise<"saved" | "no-save-tool" | SaveAsked> {
+  try {
+    const answer = await context.callTool(endpoint, saveTool, {}, { minimumMs: context.saveWaitMs });
+    if (answer.isError !== true) {
+      return "saved";
+    }
+    const line = firstLine(answer);
+    if (line?.startsWith(missingToolAnswer)) {
+      return "no-save-tool";
+    }
+    return { notTaken: line === undefined ? `${saveTool} answered an error with no text` : `${saveTool} answered "${line}"` };
+  } catch (error) {
+    const kind = (error as Partial<ForwardError>).kind;
+    if (kind === "answered") {
+      return "no-save-tool";
+    }
+    return kind === "timeout" ? { exitWaitMs: 0 } : { notTaken: notTakenReason(error) };
+  }
+}
+
+/**
+ * Waits for the VMs that were asked to save to go, then kills those beside
+ * them, which a stop would kill. Whatever came of the call, a VM that has
+ * gone has stopped, so the host is looked at before an image is said to run.
+ */
+async function stopOnceSaved(
+  context: ImagesContext,
+  files: ImageFiles,
+  savers: readonly number[],
+  before: number | undefined,
+  asked: SaveAsked,
+): Promise<StopResult> {
+  const name = files.name;
+  const startedAt = context.now();
   let left: number[];
   for (;;) {
     const running = vmsOn(files.imagePath, await hostProcesses(context)).map((vm) => vm.pid);
@@ -219,17 +296,14 @@ async function saveAndStop(
 }
 
 /**
- * Has the image evaluate `saveAndQuitCode`, and says what came of it: how
- * long its VM may take to exit, or why it did not take the save. Only the
- * connection closing, or an answer that is not an error, can come from a VM
- * that is quitting, and it gets the whole wait. A call left unanswered for
- * the whole wait gets no more. Anything else is the image not taking the
- * save.
+ * Has the image evaluate `saveAndQuitCode` with the tool it lists for
+ * evaluating, and says what came of it. Its VM quits in the middle of the
+ * call, so only the connection closing, or an answer that is not an error,
+ * can come from a VM that is quitting, and it gets the whole wait. A call
+ * left unanswered for the whole wait gets no more. Anything else is the
+ * image not taking the save.
  */
-async function askToSave(
-  context: ImagesContext,
-  endpoint: Endpoint,
-): Promise<{ exitWaitMs: number } | { notTaken: string }> {
+async function askToSaveAndQuit(context: ImagesContext, endpoint: Endpoint): Promise<SaveAsked> {
   let tool: string | undefined;
   try {
     tool = evaluationTool(await context.listTools(endpoint));

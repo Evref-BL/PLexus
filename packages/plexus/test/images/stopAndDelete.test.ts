@@ -7,6 +7,7 @@ import { storeRoot, tmpRoot } from "../../src/home.js";
 import { imagesContext } from "../../src/images/context.js";
 import { deleteImage } from "../../src/images/delete.js";
 import { stop } from "../../src/images/stop.js";
+import type { ImageToolResult } from "../../src/types.js";
 import {
   failed,
   FakeLauncher,
@@ -110,29 +111,73 @@ function writeImageFile(imagePath: string): void {
 const saveCode = { code: "Smalltalk snapshot: true andQuit: true" };
 const killsInstead = "image_stop without save kills it, and image_start then starts it as it was last saved.";
 
-/** An image a start of this PLexus runs, answering at its endpoint, and the calls a stop makes to it. */
+/** What an image whose MCP server predates the save tool answers a call to it. */
+const noSaveTool = {
+  isError: true,
+  content: [{ type: "text", text: "No MCP tool named save. Use tool_search to find one." }],
+};
+
+/** What the save tool answers once it has written the image file. */
+const savedAnswer = { content: [{ type: "text", text: "Saved the image in 812 ms." }] };
+
+/** How a stop calls the save tool. */
+const saveCall = { name: "save", args: {}, options: { minimumMs: 60_000 } };
+
+/**
+ * An image a start of this PLexus runs, answering at its endpoint, and the
+ * calls a stop makes to it. Its MCP server has no save tool unless `saves`
+ * gives it one.
+ */
 function runningSetup() {
   const fixture = setup();
   const vm = fixture.launcher.run(fixture.imagePath);
   writeEndpoint(fixture.dir, { port: 7001, pid: vm.pid });
   const calls: Array<{ endpoint: unknown; name: string; args: unknown; options: unknown }> = [];
   fixture.context.listTools = async () => [{ name: "class_search" }, { name: "evaluate" }];
-  // The call takes `takesMs` on the clock, then fails as `failure` says: by
-  // default, the connection a quitting VM closes.
+  const exit = () => {
+    fixture.launcher.processes = fixture.launcher.processes.filter((each) => each.pid !== vm.pid);
+  };
+  let save = async (): Promise<ImageToolResult> => noSaveTool;
+  let evaluate = async (): Promise<ImageToolResult> => {
+    throw forwardFailure("socket hang up", { kind: "closed" });
+  };
+  fixture.context.callTool = async (endpoint, name, args, options) => {
+    calls.push({ endpoint, name, args, options });
+    return name === "save" ? save() : evaluate();
+  };
+  // An evaluation takes `takesMs` on the clock, then fails as `failure` says:
+  // by default, the connection a quitting VM closes.
   const answer = (quit: { writes?: boolean; exits?: boolean; takesMs?: number; failure?: Error }) => {
-    fixture.context.callTool = async (endpoint, name, args, options) => {
-      calls.push({ endpoint, name, args, options });
+    evaluate = async () => {
       fixture.context.clock.now += quit.takesMs ?? 0;
       if (quit.writes) {
         writeImageFile(fixture.imagePath);
       }
       if (quit.exits) {
-        fixture.launcher.processes = fixture.launcher.processes.filter((each) => each.pid !== vm.pid);
+        exit();
       }
       throw quit.failure ?? forwardFailure("socket hang up", { kind: "closed" });
     };
   };
-  return { ...fixture, vm, calls, answer, endpointFile: path.join(fixture.dir, "plexus", "endpoint.properties") };
+  // The image has the save tool, which takes `takesMs` on the clock, then
+  // answers `result` or fails with it: by default, it writes the image file
+  // and says it saved.
+  const saves = (saved: { result?: ImageToolResult | Error; writes?: boolean; exits?: boolean; takesMs?: number } = {}) => {
+    save = async () => {
+      fixture.context.clock.now += saved.takesMs ?? 0;
+      if (saved.writes ?? saved.result === undefined) {
+        writeImageFile(fixture.imagePath);
+      }
+      if (saved.exits) {
+        exit();
+      }
+      if (saved.result instanceof Error) {
+        throw saved.result;
+      }
+      return saved.result ?? savedAnswer;
+    };
+  };
+  return { ...fixture, vm, calls, answer, saves, endpointFile: path.join(fixture.dir, "plexus", "endpoint.properties") };
 }
 
 const quitCode = { code: "Smalltalk snapshot: false andQuit: true" };
@@ -214,12 +259,137 @@ describe("stop without save", () => {
 });
 
 describe("stop with save", () => {
+  it("saves with the save tool, then has the image quit, and says it saved", async () => {
+    const { launcher, vm, calls, answer, saves, endpointFile, context } = runningSetup();
+    saves();
+    answer({ exits: true });
+    let listed = false;
+    context.listTools = async () => {
+      listed = true;
+      return [];
+    };
+
+    expect(await stop(context, "dev", { save: true })).toEqual({ name: "dev", killed: [], saved: true });
+    expect(calls).toEqual([
+      { endpoint: { url: "http://127.0.0.1:7001/", pid: vm.pid }, ...saveCall },
+      {
+        endpoint: { url: "http://127.0.0.1:7001/", pid: vm.pid },
+        name: "evaluate",
+        args: quitCode,
+        options: { minimumMs: 2_000, endsImage: true },
+      },
+    ]);
+    expect(listed).toBe(false);
+    expect(launcher.called("killProcess")).toEqual([]);
+    expect(fs.existsSync(endpointFile)).toBe(false);
+  });
+
+  it("kills the VMs left once the image saved: one beside it, and one that did not quit in time", async () => {
+    const { launcher, vm, imagePath, answer, saves, context } = runningSetup();
+    const beside = launcher.run(imagePath, { headless: false });
+    saves();
+    answer({});
+
+    expect(await stop(context, "dev", { save: true })).toEqual({ name: "dev", killed: [vm.pid, beside.pid], saved: true });
+    expect(context.clock.now - Date.parse("2026-11-13T12:00:00Z")).toBe(3_000);
+    expect(launcher.called("killProcess")).toEqual([{ pid: vm.pid }, { pid: beside.pid }]);
+    expect(launcher.processes).toEqual([]);
+  });
+
+  it("leaves the image running at once when the save answers an error, or answers without writing the file", async () => {
+    const cases: Array<[ImageToolResult | undefined, string]> = [
+      [
+        {
+          isError: true,
+          content: [
+            { type: "text", text: "The image did not save: disk full. It still runs, with its changes unsaved." },
+          ],
+        },
+        'save answered "The image did not save: disk full. It still runs, with its changes unsaved."',
+      ],
+      [{ isError: true, content: [] }, "save answered an error with no text"],
+      [undefined, "save answered, but the image file was not written"],
+    ];
+    for (const [result, reason] of cases) {
+      const { launcher, vm, calls, saves, endpointFile, context } = runningSetup();
+      saves({ writes: false, ...(result === undefined ? {} : { result }) });
+
+      await expect(stop(context, "dev", { save: true }), reason).rejects.toMatchObject({
+        code: "save-failed",
+        message: `Image dev did not save: ${reason}. It still runs: ${killsInstead}`,
+        details: { pids: [vm.pid] },
+      });
+      expect(calls.map((call) => call.name), reason).toEqual(["save"]);
+      expect(context.clock.now - Date.parse("2026-11-13T12:00:00Z"), reason).toBe(0);
+      expect(launcher.processes, reason).toEqual([vm]);
+      expect(launcher.called("killProcess"), reason).toEqual([]);
+      expect(fs.existsSync(endpointFile), reason).toBe(true);
+    }
+  });
+
+  it("leaves running an image whose save goes unanswered, saying whether it began writing", async () => {
+    for (const [writes, message] of [
+      [false, `Image dev did not save or stop within 60 s, and still runs: ${killsInstead}`],
+      [
+        true,
+        "Image dev began writing its image file but did not stop within 60 s, and still runs: it may still be writing it, and a kill before it is done can leave the file broken. image_list shows when it has stopped.",
+      ],
+    ] as const) {
+      const { launcher, vm, calls, saves, context } = runningSetup();
+      saves({
+        writes,
+        takesMs: 60_000,
+        result: forwardFailure("MCP request timed out after 60000ms", { kind: "timeout", waitedMs: 60_000 }),
+      });
+
+      await expect(stop(context, "dev", { save: true })).rejects.toMatchObject({
+        code: "save-failed",
+        message,
+        details: { pids: [vm.pid] },
+      });
+      expect(calls.map((call) => call.name)).toEqual(["save"]);
+      expect(context.clock.now - Date.parse("2026-11-13T12:00:00Z")).toBe(60_000);
+      expect(launcher.called("killProcess")).toEqual([]);
+    }
+  });
+
+  it("reads a save whose VM went in the middle of the call from the image file", async () => {
+    const lost = runningSetup();
+    lost.saves({ writes: false, exits: true, result: forwardFailure("socket hang up", { kind: "closed" }) });
+    await expect(stop(lost.context, "dev", { save: true })).rejects.toMatchObject({
+      code: "stopped-unsaved",
+      message:
+        "Image dev stopped without writing its image file, so what it had not saved is lost. image_start starts it as it was last saved.",
+    });
+    expect(fs.existsSync(lost.endpointFile)).toBe(false);
+
+    const kept = runningSetup();
+    kept.saves({ writes: true, exits: true, result: forwardFailure("socket hang up", { kind: "closed" }) });
+    expect(await stop(kept.context, "dev", { save: true })).toEqual({ name: "dev", killed: [], saved: true });
+    expect(kept.calls.map((call) => call.name)).toEqual(["save"]);
+  });
+
+  it("evaluates the save on an image that answers the save tool with a JSON-RPC error", async () => {
+    const { calls, answer, saves, context } = runningSetup();
+    saves({ writes: false, result: forwardFailure("MCP error -32602: Unknown tool: save", { kind: "answered", rpcCode: -32602 }) });
+    answer({ writes: true, exits: true });
+
+    expect(await stop(context, "dev", { save: true })).toEqual({ name: "dev", killed: [], saved: true });
+    expect(calls.map((call) => [call.name, call.args])).toEqual([
+      ["save", {}],
+      ["evaluate", saveCode],
+    ]);
+  });
+});
+
+describe("stop with save, on an image whose MCP server has no save tool", () => {
   it("has the image save itself and quit, and says it saved", async () => {
     const { launcher, vm, calls, answer, endpointFile, context } = runningSetup();
     answer({ writes: true, exits: true });
 
     expect(await stop(context, "dev", { save: true })).toEqual({ name: "dev", killed: [], saved: true });
     expect(calls).toEqual([
+      { endpoint: { url: "http://127.0.0.1:7001/", pid: vm.pid }, ...saveCall },
       {
         endpoint: { url: "http://127.0.0.1:7001/", pid: vm.pid },
         name: "evaluate",
@@ -239,7 +409,7 @@ describe("stop with save", () => {
       code: "save-failed",
       message: "Image dev did not save: it lists no evaluate tool, so it cannot save. It still runs: image_stop without save kills it, and image_start then starts it as it was last saved.",
     });
-    expect(calls).toEqual([]);
+    expect(calls.map((call) => call.name)).toEqual(["save"]);
     expect(launcher.called("killProcess")).toEqual([]);
   });
 
@@ -401,10 +571,13 @@ describe("stop with save", () => {
       [
         "an error result",
         (context) => {
-          context.callTool = async () => ({
-            content: [{ type: "text", text: "Evaluation failed: the image is read-only\nStopped in: Foo>>bar" }],
-            isError: true,
-          });
+          context.callTool = async (_endpoint, name) =>
+            name === "save"
+              ? noSaveTool
+              : {
+                  content: [{ type: "text", text: "Evaluation failed: the image is read-only\nStopped in: Foo>>bar" }],
+                  isError: true,
+                };
         },
         'evaluate answered "Evaluation failed: the image is read-only"',
       ],
@@ -460,44 +633,68 @@ describe("stop with save", () => {
     expect(launcher.processes).toEqual([]);
   });
 
-  it("takes the connection a quitting VM drops for the save, over HTTP", async () => {
-    const { launcher, dir, imagePath, context } = setup();
-    const vm = launcher.run(imagePath);
-    const evaluated: unknown[] = [];
-    const server = http.createServer((request, response) => {
-      let body = "";
-      request.on("data", (chunk) => (body += chunk));
-      request.on("end", () => {
-        const message = JSON.parse(body) as { id?: string; method: string; params?: { arguments?: unknown } };
-        if (message.method === "tools/call") {
-          // The save writes the file, and the VM's exit closes the socket unanswered.
-          evaluated.push(message.params?.arguments);
-          writeImageFile(imagePath);
-          launcher.processes = [];
-          request.socket.destroy();
-          return;
-        }
-        const result =
-          message.method === "tools/list"
-            ? { tools: [{ name: "evaluate", inputSchema: { type: "object" } }] }
-            : { protocolVersion: "2025-06-18", capabilities: {} };
-        response.writeHead(message.id === undefined ? 202 : 200, { "content-type": "application/json" });
-        response.end(message.id === undefined ? "" : JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+  it("saves with the save tool, or evaluates the save on an image without it, over HTTP", async () => {
+    for (const [hasSave, quitWith] of [
+      [true, quitCode],
+      [false, saveCode],
+    ] as const) {
+      const { launcher, dir, imagePath, context } = setup();
+      const vm = launcher.run(imagePath);
+      const called: unknown[] = [];
+      const server = http.createServer((request, response) => {
+        let body = "";
+        request.on("data", (chunk) => (body += chunk));
+        request.on("end", () => {
+          const message = JSON.parse(body) as {
+            id?: string;
+            method: string;
+            params?: { name?: string; arguments?: unknown };
+          };
+          const reply = (result: unknown) => {
+            response.writeHead(message.id === undefined ? 202 : 200, { "content-type": "application/json" });
+            response.end(message.id === undefined ? "" : JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+          };
+          if (message.method === "tools/call") {
+            called.push({ name: message.params?.name, args: message.params?.arguments });
+            if (message.params?.name === "save") {
+              if (hasSave) {
+                writeImageFile(imagePath);
+              }
+              reply(hasSave ? savedAnswer : noSaveTool);
+              return;
+            }
+            // The VM's exit closes the socket unanswered, once an evaluated save wrote the file.
+            if (!hasSave) {
+              writeImageFile(imagePath);
+            }
+            launcher.processes = [];
+            request.socket.destroy();
+            return;
+          }
+          reply(
+            message.method === "tools/list"
+              ? { tools: [{ name: "evaluate", inputSchema: { type: "object" } }] }
+              : { protocolVersion: "2025-06-18", capabilities: {} },
+          );
+        });
       });
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    try {
-      writeEndpoint(dir, { port: (server.address() as AddressInfo).port, pid: vm.pid });
-      const { listTools, callTool } = imagesContext({ home: context.home });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      try {
+        writeEndpoint(dir, { port: (server.address() as AddressInfo).port, pid: vm.pid });
+        const { listTools, callTool } = imagesContext({ home: context.home });
 
-      expect(await stop({ ...context, listTools, callTool }, "dev", { save: true })).toEqual({
-        name: "dev",
-        killed: [],
-        saved: true,
-      });
-      expect(evaluated).toEqual([saveCode]);
-    } finally {
-      server.close();
+        expect(await stop({ ...context, listTools, callTool }, "dev", { save: true })).toEqual({
+          name: "dev",
+          killed: [],
+          saved: true,
+        });
+        expect(called).toEqual([
+          { name: "save", args: {} },
+          { name: "evaluate", args: quitWith },
+        ]);
+      } finally {
+        server.close();
+      }
     }
   });
 

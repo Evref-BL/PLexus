@@ -225,7 +225,7 @@ describe("plexus mcp", () => {
     const imageStop = tools.find((each) => each.name === "image_stop")!;
     expect(imageStop.description).toContain("without saving");
     expect(imageStop.description).toContain("With save: true, it saves itself first");
-    expect(imageStop.description).toContain("Evaluating `Smalltalk saveSession` in the image saves it without stopping it.");
+    expect(imageStop.description).toContain("The image's save tool saves it without stopping it.");
     expect(imageStop.inputSchema.properties).toMatchObject({ save: { type: "boolean" } });
     expect(imageStop.inputSchema.required).toEqual(["image"]);
     const imageCreate = tools.find((each) => each.name === "image_create")!;

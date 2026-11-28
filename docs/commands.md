@@ -50,13 +50,15 @@ prints the version.
   true` with the `evaluate` tool its MCP server lists, so that it does what it
   does before it goes, such as sending the telemetry it still holds; every VM
   still running it a few seconds later is killed, as is one that takes no
-  calls. With `--save`, the image saves itself and quits instead, by
-  evaluating `Smalltalk snapshot: true andQuit: true` with the same tool; the
-  stop answers once its VM is gone and its image file was written. An image
-  that does not save and quit in time is left running, and so is one that
-  takes no calls or lists no evaluate tool. Evaluating `Smalltalk saveSession`
-  in the image saves it without stopping it. An image that is not running is
-  already stopped, and one a create is still making is refused.
+  calls. With `--save`, the image first saves itself with the `save` tool
+  its MCP server has from 4.8.0 on, and once its image file was written it is
+  stopped as above. An image whose MCP server has no `save` tool saves itself
+  and quits instead, by evaluating `Smalltalk snapshot: true andQuit: true`
+  with the same `evaluate` tool, and the stop answers once its VM is gone and
+  its image file was written. An image that answers the save with an error,
+  does not save in time, takes no calls, or has neither tool is left running.
+  The image's `save` tool saves it without stopping it. An image that is not
+  running is already stopped, and one a create is still making is refused.
 - **delete** removes the image's directory and the launcher's logs of its
   starts, and refuses while a VM runs it or a create or a start is still at
   work on it.
