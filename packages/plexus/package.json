@@ -1,6 +1,6 @@
 {
   "name": "@evref-bl/plexus",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "private": false,
   "description": "PLexus: Pharo images as directories and processes, and forwarding to the MCP servers they run.",
   "license": "Apache-2.0",
