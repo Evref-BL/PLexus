@@ -6,7 +6,7 @@
 import { PlexusError } from "./errors.js";
 import { Images } from "./images/index.js";
 import { scopeOfProject } from "./images/names.js";
-import { imageTools, runPlexusMcpServer, type ImagesApi } from "./mcp/server.js";
+import { imageTools, runPlexusMcpServer, type ImagesApi, type PlexusMcpServerOptions } from "./mcp/server.js";
 import { tracesExport } from "./telemetry/sdk.js";
 import type { ImagesOptions, StartOptions } from "./types.js";
 import { plexusVersion } from "./version.js";
@@ -24,12 +24,12 @@ export interface CliDependencies {
    * `endpointNamed` whether the environment sends traces to an OTLP endpoint
    * it names, as `tracesExport` reads it for PLexus's own SDK.
    */
-  serveMcp(images: ImagesApi, telemetry: boolean, endpointNamed: boolean): Promise<void>;
+  serveMcp(options: PlexusMcpServerOptions): Promise<void>;
 }
 
 const defaultDependencies: CliDependencies = {
   images: (options) => new Images(options),
-  serveMcp: (images, telemetry, endpointNamed) => runPlexusMcpServer({ images, telemetry, endpointNamed }),
+  serveMcp: (options) => runPlexusMcpServer(options),
 };
 
 type Verb = "templates" | "create" | "start" | "stop" | "delete" | "list";
@@ -281,11 +281,14 @@ export async function runCli(
         return 0;
       }
       const options = imagesOptions(parsed, io.env, mcpCommand.usage);
-      await dependencies.serveMcp(
-        dependencies.images(options),
-        options.telemetry === true,
-        tracesExport(io.env) !== undefined,
-      );
+      const { scope, ...everyScope } = options;
+      await dependencies.serveMcp({
+        images: dependencies.images(options),
+        ...(scope === undefined ? {} : { scope }),
+        imagesIn: (other) => dependencies.images(other === undefined ? everyScope : { ...everyScope, scope: other }),
+        telemetry: options.telemetry === true,
+        endpointNamed: tracesExport(io.env) !== undefined,
+      });
       return 0;
     }
 

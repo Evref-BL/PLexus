@@ -13,6 +13,7 @@ import { PlexusError, type PlexusErrorCode } from "../errors.js";
 import { callTool, listTools } from "../forward/index.js";
 import { endpointOf } from "../images/endpoint.js";
 import type { Images } from "../images/index.js";
+import { checkScope, scopeOfDisk, scopeOfProject } from "../images/names.js";
 import {
   answeredCode,
   argumentAttributes,
@@ -44,6 +45,14 @@ export interface ForwardOptions {
 
 export interface PlexusMcpServerOptions {
   images: ImagesApi;
+  /** The scope `images` is in; none when they are every image of the store. */
+  scope?: string;
+  /**
+   * The images of another scope, or, given none, of every scope, each named
+   * by its directory: `image_list` with `all` and `image_delete` with a
+   * `scope` reach them.
+   */
+  imagesIn(scope: string | undefined): ImagesApi;
   /**
    * The images are enrolled in OpenTelemetry, as the `telemetry` option of
    * `Images` asks: the image tools then say whether an image records its
@@ -186,6 +195,10 @@ export const imageTools: Tool[] = [
           type: "boolean",
           description: "true to stop a running image without saving before deleting it; false or absent refuses it.",
         },
+        scope: {
+          type: "string",
+          description: "Another project's scope, as image_list with all says it, to delete an image of that scope.",
+        },
       },
       ["image"],
     ),
@@ -194,7 +207,13 @@ export const imageTools: Tool[] = [
     name: "image_list",
     description:
       "List the images: whether each runs and takes calls, its Pharo version, and, for a stopped one, the day it was last used and the size of its image file. Name one to see only that one, with its template and path.",
-    inputSchema: schema({ image: nameProperty }),
+    inputSchema: schema({
+      image: nameProperty,
+      all: {
+        type: "boolean",
+        description: "true to list every project's images, each other project's with its scope; false or absent lists this project's.",
+      },
+    }),
   },
 ];
 
@@ -536,11 +555,11 @@ export function createPlexusMcpServer(options: PlexusMcpServerOptions): Server {
       const answer = await answerImageTool(images, name, given, {
         enrolled: options.telemetry === true,
         ...(options.endpointNamed === undefined ? {} : { endpointNamed: options.endpointNamed }),
-      }, startedHere);
+      }, startedHere, options);
       if (
         name === "image_start" ||
         name === "image_stop" ||
-        name === "image_delete" ||
+        (name === "image_delete" && otherScope(given.scope, options.scope) === undefined) ||
         (name === "image_create" && given.start !== false)
       ) {
         await toolListChanged();
@@ -576,6 +595,7 @@ async function answerImageTool(
   args: Record<string, unknown>,
   enrollment: answers.Enrollment,
   startedHere: Set<string>,
+  scopes: Pick<PlexusMcpServerOptions, "scope" | "imagesIn">,
 ): Promise<answers.ToolAnswer> {
   const image = args.image as string;
   switch (name) {
@@ -617,7 +637,11 @@ async function answerImageTool(
       return eachImage(args.image, async (each) =>
         answers.stopped(await images.stop(each, args.save === true ? { save: true } : {})),
       );
-    case "image_delete":
+    case "image_delete": {
+      const scope = otherScope(args.scope, scopes.scope);
+      if (scope !== undefined) {
+        return deleteInScope(scopes.imagesIn(scope), scope, args.image);
+      }
       return eachImage(args.image, async (each) => {
         if (args.stop === true) {
           const stopped = await images.stop(each);
@@ -635,7 +659,11 @@ async function answerImageTool(
           throw error;
         }
       });
+    }
     default: {
+      if (args.all === true) {
+        return everyScope(scopes, args.image as string | undefined, enrollment);
+      }
       if (args.image === undefined) {
         return answers.list(await images.list(), enrollment);
       }
@@ -674,13 +702,88 @@ async function startAnswer(
 }
 
 /**
+ * The scope an image_delete names, when it is another than this server's:
+ * read leniently, a project directory's name or path is the scope `--project`
+ * takes from it. Nothing for none, or for this scope in any case.
+ */
+function otherScope(given: unknown, own: string | undefined): string | undefined {
+  if (typeof given !== "string") {
+    return undefined;
+  }
+  let scope: string;
+  try {
+    scope = checkScope(given.trim()) as string;
+  } catch {
+    scope = scopeOfProject(given.trim());
+  }
+  return own !== undefined && scope.toLowerCase() === own.toLowerCase() ? undefined : scope;
+}
+
+/**
+ * The images of every scope, each named as in its scope, those of another
+ * scope with their scope; an image whose directory names no scope is in none.
+ * Named, only the images of that name.
+ */
+async function everyScope(
+  scopes: Pick<PlexusMcpServerOptions, "scope" | "imagesIn">,
+  name: string | undefined,
+  enrollment: answers.Enrollment,
+): Promise<answers.ToolAnswer> {
+  const own = scopes.scope?.toLowerCase();
+  const scoped = (await scopes.imagesIn(undefined).list()).flatMap((row) => {
+    const split = scopeOfDisk(row.name);
+    return split === undefined || (name !== undefined && split.name.toLowerCase() !== name.toLowerCase())
+      ? []
+      : [{ row: { ...row, name: split.name }, scope: split.scope }];
+  });
+  if (name !== undefined && scoped.length === 0) {
+    return { summary: answers.texts.noImageInAnyScope(name), warnings: [], fields: [] };
+  }
+  const scopeOf = new Map(
+    scoped.filter(({ scope }) => scope.toLowerCase() !== own).map(({ row, scope }) => [row, scope] as const),
+  );
+  const count = new Set(scoped.map(({ scope }) => scope.toLowerCase())).size;
+  return answers.list(
+    scoped.map(({ row }) => row),
+    enrollment,
+    { scopeOf, scopes: count },
+  );
+}
+
+/**
+ * A delete in another scope: a running image there is refused, stop or not,
+ * since it is likely a live session's.
+ */
+function deleteInScope(images: ImagesApi, scope: string, given: unknown): Promise<answers.ToolAnswer> {
+  return eachImage(
+    given,
+    async (each) => {
+      try {
+        return answers.deletedInScope(await images.delete(each), scope);
+      } catch (error) {
+        if (error instanceof PlexusError && error.code === "image-running") {
+          throw new PlexusError("image-running", answers.texts.deleteRunningInScope(each, scope), error.details);
+        }
+        if (error instanceof PlexusError && error.code === "no-such-image") {
+          throw new PlexusError("no-such-image", answers.texts.noSuchImagesInScope([each], scope));
+        }
+        throw error;
+      }
+    },
+    (missing) => answers.texts.noSuchImagesInScope(missing, scope),
+  );
+}
+
+/**
  * A stop or a delete of one image, answered as it is, refusal included; or of
  * several, in turn: the answer says what each did and why any was not done,
- * and is a refusal only when none was.
+ * and is a refusal only when none was. `noSuch` says the names of no image,
+ * once.
  */
 async function eachImage(
   given: unknown,
   act: (name: string) => Promise<answers.ToolAnswer>,
+  noSuch: (names: readonly string[]) => string = answers.texts.noSuchImages,
 ): Promise<answers.ToolAnswer> {
   if (!Array.isArray(given)) {
     return act(given as string);
@@ -700,7 +803,7 @@ async function eachImage(
   }
   // The names of no image, said once.
   const messages = [
-    ...(missing.length > 1 ? [answers.texts.noSuchImages(missing)] : []),
+    ...(missing.length > 1 ? [noSuch(missing)] : []),
     ...refusals
       .filter((error) => missing.length <= 1 || !(error instanceof PlexusError && error.code === "no-such-image"))
       .map((error) => (error instanceof Error ? error.message : String(error))),

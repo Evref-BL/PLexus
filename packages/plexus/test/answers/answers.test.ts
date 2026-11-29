@@ -422,7 +422,7 @@ describe("checkArguments", () => {
     ["image_delete", { image: [] }, "image is required."],
     ["image_delete", { image: ["dev", 3] }, "image must list non-blank strings, not 3."],
     ["image_delete", { image: ["dev", " "] }, 'image must list non-blank strings, not " ".'],
-    ["image_delete", { image: "dev", force: true }, "force is not accepted here; expected one of image, stop."],
+    ["image_delete", { image: "dev", force: true }, "force is not accepted here; expected one of image, scope, stop."],
     ["image_templates", { detail: 1 }, "detail is not accepted here."],
     ["image_stop", { name: "dev" }, "image is required. name is not accepted here; expected one of image, save."],
     ["image_create", { image: "x", start: "no" }, "start must be boolean, not string."],

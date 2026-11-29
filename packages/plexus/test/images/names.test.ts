@@ -2,7 +2,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { PlexusError } from "../../src/errors.js";
 import { imagesContext } from "../../src/images/context.js";
-import { checkScope, diskName, nameOfDisk } from "../../src/images/names.js";
+import { checkScope, diskName, nameOfDisk, scopeOfDisk } from "../../src/images/names.js";
 
 function code(action: () => unknown): string | undefined {
   try {
@@ -61,6 +61,14 @@ describe("names", () => {
     expect(nameOfDisk("Pharo4Agents-", "Pharo4Agents")).toBeUndefined();
     expect(nameOfDisk("Pharo4Agents", "Pharo4Agents")).toBeUndefined();
     expect(nameOfDisk("pifs-linux", undefined)).toBe("pifs-linux");
+  });
+
+  it("splits a directory into its scope and name at its first dash, or finds no scope", () => {
+    expect(scopeOfDisk("shop-api-dev")).toEqual({ scope: "shop", name: "api-dev" });
+    expect(scopeOfDisk("scratch_x-probe")).toEqual({ scope: "scratch_x", name: "probe" });
+    expect(scopeOfDisk("dev")).toBeUndefined();
+    expect(scopeOfDisk("dev-")).toBeUndefined();
+    expect(scopeOfDisk("plexus-build-abc")).toBeUndefined();
   });
 });
 

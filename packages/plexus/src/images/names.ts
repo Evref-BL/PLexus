@@ -85,6 +85,17 @@ export function nameOfDisk(disk: string, scope: string | undefined): string | un
     : undefined;
 }
 
+/**
+ * The scope and name of an image's directory, split at its first dash, or
+ * nothing for a directory that names no scope.
+ */
+export function scopeOfDisk(disk: string): { scope: string; name: string } | undefined {
+  const dash = disk.indexOf("-");
+  return dash < 1 || dash === disk.length - 1 || startsWithIgnoringCase(disk, buildPrefix)
+    ? undefined
+    : { scope: disk.slice(0, dash), name: disk.slice(dash + 1) };
+}
+
 function startsWithIgnoringCase(text: string, prefix: string): boolean {
   return text.slice(0, prefix.length).toLowerCase() === prefix.toLowerCase();
 }
