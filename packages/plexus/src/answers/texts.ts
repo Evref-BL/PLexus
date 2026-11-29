@@ -54,6 +54,11 @@ export function deleteRunningUnlessStopped(name: string, pids: readonly number[]
   return `Image ${name} is running${pids.length === 0 ? "" : ` as ${pidsText(pids)}`}, maybe for another session. Once its work is done, image_delete with stop: true stops it without saving, then deletes it.`;
 }
 
+/** The refusal of image_delete in another scope, which never stops the image: it is likely a live session's. */
+export function deleteRunningInScope(name: string, scope: string): string {
+  return `Image ${name} of scope ${scope} is running, likely for a session of that project, and is not stopped from another one. Once it is stopped, image_delete deletes it.`;
+}
+
 /** A start of an image whose MCP server already answers. */
 export function alreadyRunning(name: string, interactive: boolean): string {
   return `Image ${name} was already running${interactive ? ", with its window open" : ""}.`;
@@ -199,6 +204,15 @@ export function imagesSummary(images: number, running: number): string {
   return `${plural(images, "image")}, ${running === 0 ? "none" : running} running.`;
 }
 
+/** The images of every scope; `others` when some are of another scope than this one. */
+export function everyScopeSummary(images: number, scopes: number, running: number, others: boolean): string {
+  return `${plural(images, "image")} in ${plural(scopes, "scope")}, ${running === 0 ? "none" : running} running${others ? "; those of other scopes say their scope" : ""}.`;
+}
+
+export function noImageInAnyScope(name: string): string {
+  return `No scope has an image ${name}.`;
+}
+
 export function noImages(): string {
   return "No image yet: image_templates lists the templates image_create makes one from.";
 }
@@ -333,6 +347,15 @@ export function wasNotRunning(name: string): string {
 
 export function deleted(name: string): string {
   return `Deleted image ${name} and its files.`;
+}
+
+export function deletedInScope(name: string, scope: string): string {
+  return `Deleted image ${name} of scope ${scope} and its files.`;
+}
+
+/** Names of one call that name no image of another scope. */
+export function noSuchImagesInScope(names: readonly string[], scope: string): string {
+  return `${names.length === 1 ? `There is no image ${names[0]}` : `There are no images ${andList(names)}`} in scope ${scope}. image_list with all: true names every scope's images.`;
 }
 
 export function stoppedAndDeleted(name: string): string {

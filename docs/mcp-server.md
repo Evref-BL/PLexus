@@ -31,6 +31,13 @@ given `stop: true`, which stops it without saving first. `image_stop` and
 `image_delete` take one image or several: several are handled in turn, and
 the answer says what each did and why any was not done.
 
+Images outlive the project directory their scope was named after. Given
+`all: true`, `image_list` lists the images of every scope, each of another
+scope with its scope, and given that `scope`, `image_delete` deletes an image
+of it. It refuses one that runs there, `stop: true` or not, since a session of
+that project is likely using it. The tools of another scope's images are
+never offered.
+
 Its own tools answer in plain text, for a model: what happened first, then
 what it found. `image_list` gives each image one line under its state, running
 images first, with what tells it from the usual, and for a stopped image when

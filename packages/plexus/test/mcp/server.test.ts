@@ -154,6 +154,7 @@ async function connect(
   const forwarded: Forwarded[] = [];
   const server = createPlexusMcpServer({
     images,
+    imagesIn: () => images,
     listTools: async (endpoint) => {
       const tools = toolsByUrl[endpoint.url];
       if (tools instanceof Error || tools === undefined) {
@@ -589,6 +590,95 @@ describe("plexus mcp", () => {
     ]);
   });
 
+  it("lists every scope's images on request, each of another scope with its scope, warning only of this scope's", async () => {
+    const older = { source: "pin", version: "3.7.0" } as const;
+    const every = new FakeImages([
+      row("Pharo4Agents-dev", { port: 7001, fields: { pharoVersion: "14.0" } }),
+      row("Shop-api", { running: true, problem: "it wrote no endpoint" }),
+      row("pharo4agents-old", { fields: { mcp: older } }),
+      row("scratch_x-dev", { fields: { pharoVersion: "14.0", mcp: older, lastUsed: "2026-11-20T10:00:00Z", imageBytes: 81_000_000 } }),
+      row("unscoped"),
+    ]);
+    const opened: Array<string | undefined> = [];
+    const { call } = await connect(new FakeImages([]), {}, undefined, {
+      scope: "Pharo4Agents",
+      imagesIn: (scope) => {
+        opened.push(scope);
+        return every;
+      },
+    });
+
+    expect(textOf(await call("image_list", { all: true }))).toBe(
+      [
+        "4 images in 3 scopes, 2 running; those of other scopes say their scope.",
+        `Warning: Image old holds Pharo MCP 3.7.0, and images are created with ${defaultPharoMcpVersion} now, so its tools may differ from the current ones. Recreating it gives it the current MCP.`,
+        "running:",
+        "  dev pharo=14.0",
+        "unreachable:",
+        "  api scope=Shop",
+        "stopped:",
+        "  old mcp=3.7.0",
+        "  dev scope=scratch_x pharo=14.0 mcp=3.7.0 used=2026-11-20 size=81MB",
+      ].join("\n"),
+    );
+    expect(textOf(await call("image_list", { all: true, image: "DEV" }))).toBe(
+      [
+        "2 images in 2 scopes, 1 running; those of other scopes say their scope.",
+        "running:",
+        "  dev pharo=14.0",
+        "stopped:",
+        "  dev scope=scratch_x pharo=14.0 mcp=3.7.0 used=2026-11-20 size=81MB",
+      ].join("\n"),
+    );
+    expect(textOf(await call("image_list", { all: true, image: "gone" }))).toBe("No scope has an image gone.");
+    expect(textOf(await call("image_list"))).toBe(texts.noImages());
+    expect(opened).toEqual([undefined, undefined, undefined]);
+  });
+
+  it("deletes an image of another scope, refusing one that runs there, stop or not", async () => {
+    const other = new FakeImages([row("a")]);
+    const opened: Array<string | undefined> = [];
+    const { call, listChanged } = await connect(new FakeImages([row("dev", { port: 7001 })]), {}, undefined, {
+      scope: "Pharo4Agents",
+      imagesIn: (scope) => {
+        opened.push(scope);
+        return other;
+      },
+    });
+
+    expect(textOf(await call("image_delete", { image: "probe", scope: "scratch_x" }))).toBe(
+      "Deleted image probe of scope scratch_x and its files.",
+    );
+    // A project directory's name or path is the scope it gives.
+    expect(textOf(await call("image_delete", { image: ["probe", "a"], scope: "/Users/ada/scratch-x" }))).toBe(
+      "Deleted image probe of scope scratch_x and its files. Deleted image a of scope scratch_x and its files.",
+    );
+    const running = await call("image_delete", { image: "busy", scope: "scratch_x", stop: true });
+    expect(running.isError).toBe(true);
+    expect(textOf(running)).toBe(
+      "Image busy of scope scratch_x is running, likely for a session of that project, and is not stopped from another one. Once it is stopped, image_delete deletes it.",
+    );
+    const missing = await call("image_delete", { image: ["x", "y"], scope: "scratch_x" });
+    expect(missing.isError).toBe(true);
+    expect(textOf(missing)).toBe(
+      "There are no images x and y in scope scratch_x. image_list with all: true names every scope's images.",
+    );
+    expect(textOf(await call("image_delete", { image: "x", scope: "scratch_x" }))).toBe(
+      "There is no image x in scope scratch_x. image_list with all: true names every scope's images.",
+    );
+    expect(other.calls.filter(([method]) => method === "stop")).toEqual([]);
+    expect(opened).toEqual(["scratch_x", "scratch_x", "scratch_x", "scratch_x", "scratch_x"]);
+    expect(await listChanged()).toBe(0);
+
+    // This scope, in any case, is no other scope.
+    expect(textOf(await call("image_delete", { image: "dev", scope: "pharo4agents", stop: true }))).toBe(
+      "Stopped image dev without saving, and deleted it and its files.",
+    );
+    expect(textOf(await call("image_delete", { image: "dev", scope: " Pharo4Agents " }))).toBe("Deleted image dev and its files.");
+    expect(opened).toHaveLength(5);
+    expect(await listChanged()).toBe(2);
+  });
+
   it("refuses arguments that break a tool's schema before any of it runs", async () => {
     const images = new FakeImages([row("dev")]);
     const { call } = await connect(images);
@@ -604,7 +694,7 @@ describe("plexus mcp", () => {
       [
         "image_delete",
         { image: "dev", force: true },
-        "Invalid arguments for image_delete. force is not accepted here; expected one of image, stop.",
+        "Invalid arguments for image_delete. force is not accepted here; expected one of image, scope, stop.",
       ],
       [
         "image_start",
@@ -869,7 +959,7 @@ describe("plexus mcp", () => {
   it("records the protocol version it agreed with the host at initialize", async () => {
     const recording = recordSpans();
     try {
-      const server = createPlexusMcpServer({ images: new FakeImages([]) });
+      const server = createPlexusMcpServer({ images: new FakeImages([]), imagesIn: () => new FakeImages([]) });
       const [hostSide, serverSide] = InMemoryTransport.createLinkedPair();
       const answered = new Map<number, () => void>();
       hostSide.onmessage = (message: JSONRPCMessage) => {

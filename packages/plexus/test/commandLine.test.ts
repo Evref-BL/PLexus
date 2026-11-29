@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { runCli, type CliDependencies } from "../src/commandLine.js";
 import { PlexusError } from "../src/errors.js";
 import { Images } from "../src/images/index.js";
-import type { ImagesApi } from "../src/mcp/server.js";
+import type { ImagesApi, PlexusMcpServerOptions } from "../src/mcp/server.js";
 import type { ImagesOptions } from "../src/types.js";
 
 function harness(env: NodeJS.ProcessEnv = {}) {
@@ -10,7 +10,7 @@ function harness(env: NodeJS.ProcessEnv = {}) {
   const err: string[] = [];
   const opened: ImagesOptions[] = [];
   const calls: unknown[][] = [];
-  const served: Array<[ImagesApi, boolean, boolean]> = [];
+  const served: PlexusMcpServerOptions[] = [];
   const images: ImagesApi = {
     templates: async () => {
       calls.push(["templates"]);
@@ -46,8 +46,8 @@ function harness(env: NodeJS.ProcessEnv = {}) {
       opened.push(options);
       return images;
     },
-    serveMcp: async (served_, telemetry, endpointNamed) => {
-      served.push([served_, telemetry, endpointNamed]);
+    serveMcp: async (options) => {
+      served.push(options);
     },
   };
   const run = (...argv: string[]) =>
@@ -260,21 +260,35 @@ describe("plexus", () => {
     const cli = harness({ PLEXUS_SCOPE: "Pharo4Agents" });
     expect(await cli.run("mcp")).toBe(0);
     expect(cli.opened).toEqual([{ scope: "Pharo4Agents" }]);
-    expect(cli.served.map(([, telemetry, endpointNamed]) => [telemetry, endpointNamed])).toEqual([[false, false]]);
+    expect(cli.served[0]?.scope).toBe("Pharo4Agents");
+    expect(cli.served.map(({ telemetry, endpointNamed }) => [telemetry, endpointNamed])).toEqual([[false, false]]);
 
     const enrolled = harness({ PLEXUS_TELEMETRY: "1" });
     expect(await enrolled.run("mcp")).toBe(0);
-    expect(enrolled.served.map(([, telemetry, endpointNamed]) => [telemetry, endpointNamed])).toEqual([[true, false]]);
+    expect(enrolled.served.map(({ telemetry, endpointNamed }) => [telemetry, endpointNamed])).toEqual([[true, false]]);
 
     const sending = harness({ PLEXUS_TELEMETRY: "1", OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:4318" });
     expect(await sending.run("mcp")).toBe(0);
-    expect(sending.served.map(([, telemetry, endpointNamed]) => [telemetry, endpointNamed])).toEqual([[true, true]]);
+    expect(sending.served.map(({ telemetry, endpointNamed }) => [telemetry, endpointNamed])).toEqual([[true, true]]);
 
     // An endpoint the settings send nothing to is none, as PLexus's own SDK reads them.
     for (const off of [{ OTEL_SDK_DISABLED: "true" }, { OTEL_TRACES_EXPORTER: "none" }]) {
       const unsent = harness({ PLEXUS_TELEMETRY: "1", OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:4318", ...off });
       expect(await unsent.run("mcp")).toBe(0);
-      expect(unsent.served.map(([, telemetry, endpointNamed]) => [telemetry, endpointNamed]), JSON.stringify(off)).toEqual([[true, false]]);
+      expect(unsent.served.map(({ telemetry, endpointNamed }) => [telemetry, endpointNamed]), JSON.stringify(off)).toEqual([[true, false]]);
     }
+  });
+
+  it("serves MCP the images of another scope, or of every scope, in the same home", async () => {
+    const cli = harness({ PLEXUS_HOME: "/env/home" });
+    expect(await cli.run("mcp", "--project", "/work/Pharo4Agents", "--telemetry")).toBe(0);
+    const [served] = cli.served;
+    served!.imagesIn("scratch_x");
+    served!.imagesIn(undefined);
+    expect(cli.opened).toEqual([
+      { home: "/env/home", scope: "Pharo4Agents", telemetry: true },
+      { home: "/env/home", scope: "scratch_x", telemetry: true },
+      { home: "/env/home", telemetry: true },
+    ]);
   });
 });

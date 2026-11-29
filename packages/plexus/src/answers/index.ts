@@ -197,29 +197,44 @@ export function templates(listed: readonly Template[]): ToolAnswer {
 /** The order the states are listed in: those that take calls, or would, first. */
 const listedStates: readonly ImageState[] = ["running", "unreachable", "starting", "creating", "unfinished", "stopped"];
 
+/** The images of every scope: the scope of each of another scope than this one, and how many scopes there are. */
+export interface EveryScope {
+  scopeOf: ReadonlyMap<ImageInfo, string>;
+  scopes: number;
+}
+
 /**
  * Every image, one short record each under its state, running ones first;
  * enrolled, `telemetry=off` on each known not to record its calls, which
- * naming it says the reason of.
+ * naming it says the reason of. Of every scope, an image of another scope
+ * says its scope, and only this scope's are warned of: the others are not
+ * this session's to act on.
  */
-export function list(rows: readonly ImageInfo[], enrollment: Enrollment = {}): ToolAnswer {
+export function list(rows: readonly ImageInfo[], enrollment: Enrollment = {}, everyScope?: EveryScope): ToolAnswer {
   if (rows.length === 0) {
     return { summary: texts.noImages(), warnings: [], fields: [] };
   }
+  const own = rows.filter((row) => !everyScope?.scopeOf.has(row));
   const unsent =
-    enrollment.enrolled && enrollment.endpointNamed === false && rows.some((row) => row.telemetry?.on === true);
+    enrollment.enrolled && enrollment.endpointNamed === false && own.some((row) => row.telemetry?.on === true);
+  const running = rows.filter((row) => row.state === "running" || row.state === "unreachable").length;
   return {
-    summary: texts.imagesSummary(rows.length, rows.filter((row) => row.state === "running" || row.state === "unreachable").length),
+    summary:
+      everyScope === undefined
+        ? texts.imagesSummary(rows.length, running)
+        : texts.everyScopeSummary(rows.length, everyScope.scopes, running, own.length < rows.length),
     warnings: [
-      ...unreachableWarnings(rows),
-      ...unfinishedWarnings(rows),
-      ...olderMcpWarnings(rows),
+      ...unreachableWarnings(own),
+      ...unfinishedWarnings(own),
+      ...olderMcpWarnings(own),
       ...(unsent ? [texts.recordedNowhereToSend()] : []),
     ],
     fields: [],
     lists: listedStates.map((state) => ({
       label: state,
-      records: rows.filter((row) => row.state === state).map((row) => ({ name: row.name, pairs: recordPairs(row, enrollment) })),
+      records: rows
+        .filter((row) => row.state === state)
+        .map((row) => ({ name: row.name, pairs: [...known("scope", everyScope?.scopeOf.get(row)), ...recordPairs(row, enrollment)] })),
     })),
   };
 }
@@ -358,6 +373,10 @@ export function stopped(result: { name: string; killed: readonly number[]; quit?
 
 export function deleted(result: { name: string }): ToolAnswer {
   return { summary: texts.deleted(result.name), warnings: [], fields: [] };
+}
+
+export function deletedInScope(result: { name: string }, scope: string): ToolAnswer {
+  return { summary: texts.deletedInScope(result.name, scope), warnings: [], fields: [] };
 }
 
 export function stoppedAndDeleted(name: string): ToolAnswer {
