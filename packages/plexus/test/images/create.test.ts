@@ -106,6 +106,19 @@ describe("create without a script", () => {
     expect(listing(tmpRoot(home))).toEqual([]);
   });
 
+  it("records a disposable image as one, which it says from then on", async () => {
+    const { home, context } = setup("Scope");
+    writeBase(home, key);
+
+    const created = await create(context, "probe", { ...options, disposable: true });
+    const plain = await create(context, "dev", { ...options });
+
+    expect(created.disposable).toBe(true);
+    expect(readProperties(path.join(storeRoot(home), "Scope-probe", "plexus", "created.properties"))?.disposable).toBe("true");
+    expect(plain).not.toHaveProperty("disposable");
+    expect(readProperties(path.join(storeRoot(home), "Scope-dev", "plexus", "created.properties"))).not.toHaveProperty("disposable");
+  });
+
   it("builds the base first when there is none, then reuses it", async () => {
     const { home, launcher, context } = setup();
     let prepareScript = "";

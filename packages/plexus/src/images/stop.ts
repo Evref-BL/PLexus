@@ -8,10 +8,11 @@ import type { Endpoint, ImageToolResult, StopOptions, StopResult } from "../type
 import type { ImagesContext } from "./context.js";
 import { buildingState } from "./claims.js";
 import { stillBuilding } from "./create.js";
+import { deleteImage } from "./delete.js";
 import { endpointOf } from "./endpoint.js";
 import { describe } from "./list.js";
 import { hostProcesses, killFailureLines, killVms, vmsOn } from "./processes.js";
-import { exists, imageFiles, noSuchImage, type ImageFiles } from "./store.js";
+import { exists, imageFiles, noSuchImage, readProperties, type ImageFiles } from "./store.js";
 
 export type { StopResult } from "../types.js";
 
@@ -49,7 +50,8 @@ const quitAskMs = 2_000;
  * and every VM still running it after `quitWaitMs` is killed, as is one that
  * takes no calls. Asked to save, have the image save itself through its MCP
  * server first, and stop it once its image file was written; an image that
- * does not save is left running. Not running is not an error.
+ * does not save is left running. Not running is not an error. A disposable
+ * image is deleted once stopped, running or not, and refuses a save.
  */
 export async function stop(
   context: ImagesContext,
@@ -66,15 +68,26 @@ export async function stop(
   if (building.state === "held") {
     throw stillBuilding(files, building.holder);
   }
+  const disposable = readProperties(files.created)?.disposable === "true";
+  if (disposable && options.save) {
+    throw new PlexusError("invalid-arguments", texts.disposableNotSaved(name));
+  }
   const processes = await hostProcesses(context);
   const pids = vmsOn(files.imagePath, processes).map((vm) => vm.pid);
   if (pids.length === 0) {
-    return { name, killed: [] };
+    return disposable ? deleted(context, name, { name, killed: [] }) : { name, killed: [] };
   }
   if (options.save) {
     return saveAndStop(context, files, processes);
   }
-  return { name, ...(await quitOrKill(context, files, processes, pids)) };
+  const stopped = { name, ...(await quitOrKill(context, files, processes, pids)) };
+  return disposable ? deleted(context, name, stopped) : stopped;
+}
+
+/** A stop of a disposable image, which deletes it once its VMs are gone. */
+async function deleted(context: ImagesContext, name: string, stopped: StopResult): Promise<StopResult> {
+  await deleteImage(context, name);
+  return { ...stopped, deleted: true };
 }
 
 /**

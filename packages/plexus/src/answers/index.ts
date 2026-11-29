@@ -245,6 +245,7 @@ function recordPairs(row: ImageInfo, { enrolled }: Enrollment): Pair[] {
     ...known("template", usualTemplate(row) ? undefined : row.template),
     ...known("mcp", mcpOfRecord(row)),
     ...(row.display === "interactive" ? [["display", "interactive"] as Pair] : []),
+    ...(row.disposable === true ? [["disposable", "true"] as Pair] : []),
     ...known("telemetry", enrolled && row.telemetry?.on === false ? "off" : undefined),
     ...known("used", usedDay(row)),
     ...known("size", imageSize(row)),
@@ -288,6 +289,7 @@ export function image(row: ImageInfo, enrollment: Enrollment = {}): ToolAnswer {
             : `script ${row.mcp.script}`,
       ),
       ...known("every start", everyStartScript(row)),
+      ...(row.disposable === true ? [["disposable", "true"] as Pair] : []),
       ...telemetry.fields,
       ...known("used", usedDay(row)),
       ...known("size", imageSize(row)),
@@ -301,7 +303,7 @@ export function image(row: ImageInfo, enrollment: Enrollment = {}): ToolAnswer {
  * another or none; `how.started` that a start follows, which says the rest.
  */
 export function created(
-  result: Pick<ImageInfo, "name" | "mcp" | "telemetry">,
+  result: Pick<ImageInfo, "name" | "mcp" | "telemetry" | "disposable">,
   enrollment: Enrollment = {},
   how: { template?: string; started?: boolean } = {},
 ): ToolAnswer {
@@ -312,6 +314,7 @@ export function created(
         : {}),
       ...(how.template === undefined ? {} : { template: how.template }),
       ...(how.started === true ? { started: true } : {}),
+      ...(result.disposable === true ? { disposable: true } : {}),
     }),
     ...telemetrySaid(result, enrollment),
   };
@@ -359,13 +362,22 @@ export function started(
   };
 }
 
-export function stopped(result: { name: string; killed: readonly number[]; quit?: boolean; saved?: boolean }): ToolAnswer {
+export function stopped(result: {
+  name: string;
+  killed: readonly number[];
+  quit?: boolean;
+  saved?: boolean;
+  deleted?: boolean;
+}): ToolAnswer {
+  const ran = result.quit === true || result.killed.length > 0;
   return {
     summary: result.saved
       ? texts.savedAndStopped(result.name)
-      : result.quit === true || result.killed.length > 0
-        ? texts.stopped(result.name)
-        : texts.wasNotRunning(result.name),
+      : result.deleted === true
+        ? texts.stoppedDisposable(result.name, ran)
+        : ran
+          ? texts.stopped(result.name)
+          : texts.wasNotRunning(result.name),
     warnings: [],
     fields: [],
   };

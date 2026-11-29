@@ -272,14 +272,14 @@ export function recordedNowhereToSend(): string {
 /** A create, which the caller named the template of. */
 export function created(
   name: string,
-  from: { script?: string; everyStart?: boolean; template?: string; started?: boolean },
+  from: { script?: string; everyStart?: boolean; template?: string; started?: boolean; disposable?: boolean },
 ): string {
   const template = from.template === undefined ? "" : ` from ${from.template}`;
   const script =
     from.script === undefined
       ? ""
       : `, with ${from.script} filed in instead of the pinned MCP${from.everyStart ? ", and again at every start" : ""}`;
-  return `Created image ${name}${template}${script}${from.started ? "." : "; image_start starts it."}`;
+  return `Created ${from.disposable ? "disposable " : ""}image ${name}${template}${script}${from.started ? "." : "; image_start starts it."}`;
 }
 
 /** A create that made its image, whose start then failed for `reason`. */
@@ -302,6 +302,16 @@ export function passImage(name: string): string {
 
 export function stopped(name: string): string {
   return `Stopped image ${name}; what it had not saved is lost.`;
+}
+
+/** A stop of a disposable image, which deleted it; `ran` when it was running. */
+export function stoppedDisposable(name: string, ran: boolean): string {
+  return ran ? `Stopped and deleted disposable image ${name}.` : `Deleted disposable image ${name}, which was not running.`;
+}
+
+/** A save asked of a disposable image, refused before anything is done. */
+export function disposableNotSaved(name: string): string {
+  return `Image ${name} is disposable, so a stop deletes it and a save would keep nothing; it was left as it was. image_stop without save stops and deletes it, once what it holds worth keeping is outside it.`;
 }
 
 export function savedAndStopped(name: string): string {

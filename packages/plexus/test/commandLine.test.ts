@@ -73,6 +73,7 @@ describe("plexus", () => {
       await cli.run("image", "create", "mcp", "--template", "Pharo 14.0", "--category=Official", "--script", "load.st", "--every-start"),
     ).toBe(0);
     expect(await cli.run("image", "create", "plain")).toBe(0);
+    expect(await cli.run("image", "create", "probe", "--template", "12", "--disposable")).toBe(0);
     expect(await cli.run("image", "start", "dev", "--display", "interactive", "--timeout", "90")).toBe(0);
     expect(await cli.run("image", "start", "dev")).toBe(0);
     expect(await cli.run("image", "stop", "dev")).toBe(0);
@@ -84,6 +85,7 @@ describe("plexus", () => {
       ["templates"],
       ["create", "mcp", { template: "Pharo 14.0", category: "Official", script: "load.st", everyStart: true }],
       ["create", "plain", {}],
+      ["create", "probe", { template: "12", disposable: true }],
       ["start", "dev", { display: "interactive", timeoutMs: 90_000 }],
       ["start", "dev", {}],
       ["stop", "dev", {}],

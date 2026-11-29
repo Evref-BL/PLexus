@@ -88,6 +88,38 @@ describe("stop", () => {
     expect(await stop(context, "dev")).toEqual({ name: "dev", killed: [vm.pid] });
   });
 
+  it("deletes a disposable image once its VMs are gone, and one that does not run", async () => {
+    const { launcher, dir, imagePath, context } = setup();
+    fs.mkdirSync(path.join(dir, "plexus"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "plexus", "created.properties"), "disposable=true\n");
+    const vm = launcher.run(imagePath);
+
+    expect(await stop(context, "dev")).toEqual({ name: "dev", killed: [vm.pid], deleted: true });
+    expect(fs.existsSync(dir)).toBe(false);
+
+    const stopped = launcher.imageDir("idle");
+    writeLauncherImage(stopped, "idle");
+    fs.mkdirSync(path.join(stopped, "plexus"), { recursive: true });
+    fs.writeFileSync(path.join(stopped, "plexus", "created.properties"), "disposable=true\n");
+    expect(await stop(context, "idle")).toEqual({ name: "idle", killed: [], deleted: true });
+    expect(fs.existsSync(stopped)).toBe(false);
+  });
+
+  it("refuses to save a disposable image, and leaves it as it was", async () => {
+    const { launcher, dir, imagePath, context } = setup();
+    fs.mkdirSync(path.join(dir, "plexus"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "plexus", "created.properties"), "disposable=true\n");
+    const vm = launcher.run(imagePath);
+
+    await expect(stop(context, "dev", { save: true })).rejects.toMatchObject({
+      code: "invalid-arguments",
+      message:
+        "Image dev is disposable, so a stop deletes it and a save would keep nothing; it was left as it was. image_stop without save stops and deletes it, once what it holds worth keeping is outside it.",
+    });
+    expect(launcher.processes).toEqual([vm]);
+    expect(fs.existsSync(imagePath)).toBe(true);
+  });
+
   it("refuses an image that is not there", async () => {
     const { context } = setup();
     await expect(stop(context, "other")).rejects.toMatchObject({

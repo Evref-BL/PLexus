@@ -53,11 +53,11 @@ const imageCommands: Record<Verb, CommandSpec> = {
     positionals: { min: 0, max: 0 },
   },
   create: {
-    usage: "plexus image create <name> [--template <t> [--category <c>]] [--script <file> [--every-start]]",
+    usage: "plexus image create <name> [--template <t> [--category <c>]] [--script <file> [--every-start]] [--disposable]",
     summary:
-      "Create an image with MCP in it, not started, from the current stable Pharo unless a template is named; a Pharo or Moose version such as 14 names its template. A script is filed in instead of loading the pinned MCP; --every-start files it in at every start too.",
+      "Create an image with MCP in it, not started, from the current stable Pharo unless a template is named; a Pharo or Moose version such as 14 names its template. A script is filed in instead of loading the pinned MCP; --every-start files it in at every start too. A disposable image is deleted by every stop, which refuses --save.",
     values: ["template", "category", "script"],
-    flags: ["every-start"],
+    flags: ["every-start", "disposable"],
     positionals: { min: 1, max: 1 },
   },
   start: {
@@ -333,6 +333,7 @@ export async function runCli(
             ...(category === undefined ? {} : { category }),
             ...(script === undefined ? {} : { script }),
             ...(parsed.flags.has("every-start") ? { everyStart: true } : {}),
+            ...(parsed.flags.has("disposable") ? { disposable: true } : {}),
           }),
         );
         break;

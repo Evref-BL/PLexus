@@ -19,8 +19,10 @@ import {
   createPlexusMcpServer,
   firstListingWaitMs,
   sessionIdleMs,
+  stopDisposables,
   type ForwardOptions,
   type ImagesApi,
+  type Launched,
   type PlexusMcpServerOptions,
 } from "../../src/mcp/server.js";
 import { sessionOf, withTraceContext } from "../../src/telemetry/trace.js";
@@ -89,7 +91,12 @@ class FakeImages implements ImagesApi {
   async create(name: string, options: CreateOptions) {
     this.calls.push(["create", name, options]);
     // As the library does: no template is the current stable Pharo.
-    return { ...row(name, { fields: { template: options.template ?? "Pharo 14.0 - 64bit (stable)" } }), seconds: 1 };
+    return {
+      ...row(name, {
+        fields: { template: options.template ?? "Pharo 14.0 - 64bit (stable)", ...(options.disposable ? { disposable: true as const } : {}) },
+      }),
+      seconds: 1,
+    };
   }
 
   async start(name: string, options?: StartOptions) {
@@ -110,6 +117,9 @@ class FakeImages implements ImagesApi {
     }
     if (name === "unsavable") {
       throw new PlexusError("save-failed", texts.notSaved(name, "it refused the connection"), { pids: [100] });
+    }
+    if (name.startsWith("probe")) {
+      return { name, killed: [100], deleted: true as const };
     }
     return options?.save ? { name, killed: [], saved: true as const } : { name, killed: [100] };
   }
@@ -150,6 +160,7 @@ async function connect(
     content: [{ type: "text", text: `${name} answered` }],
   }),
   extra: Partial<PlexusMcpServerOptions> = {},
+  launched: Launched = new Map(),
 ) {
   const forwarded: Forwarded[] = [];
   const server = createPlexusMcpServer({
@@ -167,7 +178,7 @@ async function connect(
       forwarded.push({ endpoint, name, args, options });
       return answer(endpoint, name, args, options);
     },
-  });
+  }, launched);
   const client = new Client({ name: "test", version: "1.0.0" });
   let listChanged = 0;
   const changes: unknown[] = [];
@@ -693,6 +704,57 @@ describe("plexus mcp", () => {
     expect(textOf(await call("image_delete", { image: "dev", scope: " Pharo4Agents " }))).toBe("Deleted image dev and its files.");
     expect(opened).toHaveLength(5);
     expect(await listChanged()).toBe(2);
+  });
+
+  it("makes a disposable image on request, says so, and deletes it at its stop", async () => {
+    const images = new FakeImages([row("dev", { fields: { pharoVersion: "14.0" } })]);
+    const { client, call } = await connect(images);
+    const { tools } = await client.listTools();
+
+    expect(client.getInstructions()).toContain("is created with disposable: true:\na stop deletes it, so stop it as soon as the check is done.");
+    expect(tools.find((each) => each.name === "image_create")!.inputSchema.properties).toMatchObject({ disposable: { type: "boolean" } });
+    expect(tools.find((each) => each.name === "image_stop")!.description).toContain("A disposable image is deleted instead, and takes no save.");
+    expect(textOf(await call("image_create", { image: "probe", template: "12", disposable: true, start: false }))).toBe(
+      "Created disposable image probe; image_start starts it.",
+    );
+    expect(images.calls).toContainEqual(["create", "probe", { template: "12", disposable: true }]);
+    images.rows = [
+      row("probe", { port: 7001, fields: { pharoVersion: "12.0", disposable: true } }),
+      row("probe-idle", { fields: { pharoVersion: "12.0", disposable: true } }),
+    ];
+    expect(textOf(await call("image_list"))).toBe(
+      ["2 images, 1 running.", "running:", "  probe pharo=12.0 disposable=true", "stopped:", "  probe-idle pharo=12.0 disposable=true"].join("\n"),
+    );
+    expect(textOf(await call("image_list", { image: "probe" }))).toContain("\ndisposable: true\n");
+    expect(textOf(await call("image_stop", { image: "probe" }))).toBe("Stopped and deleted disposable image probe.");
+    // Its stop deleted it: the delete asks nothing more.
+    expect(textOf(await call("image_delete", { image: "probe-idle", stop: true }))).toBe(
+      "Stopped image probe-idle without saving, and deleted it and its files.",
+    );
+    expect(images.calls.filter(([method]) => method === "delete")).toEqual([]);
+  });
+
+  it("stops, as the host closes it, the disposable images whose VM it launched, and no other", async () => {
+    const launched: Launched = new Map();
+    const images = new FakeImages([row("dev", { port: 7001 })]);
+    const { call } = await connect(images, {}, undefined, {}, launched);
+    await call("image_create", { image: "probe", disposable: true });
+    await call("image_start", { image: "dev" });
+    expect([...launched]).toEqual([["probe", [100]]]);
+
+    images.rows = [
+      row("dev", { port: 7001, fields: { disposable: true } }),
+      row("probe", { port: 7002, fields: { disposable: true } }),
+      row("kept", { port: 7003 }),
+    ];
+    launched.set("kept", [100]);
+    await stopDisposables(images, launched);
+    expect(images.calls.filter(([method]) => method === "stop")).toEqual([["stop", "probe", undefined]]);
+
+    // Another server launched it again since.
+    images.rows = [row("probe", { port: 7002, fields: { disposable: true, pids: [200] } })];
+    await stopDisposables(images, launched);
+    expect(images.calls.filter(([method]) => method === "stop")).toHaveLength(1);
   });
 
   it("refuses arguments that break a tool's schema before any of it runs", async () => {
