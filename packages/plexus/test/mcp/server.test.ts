@@ -269,6 +269,22 @@ describe("plexus mcp", () => {
     expect(tools.find((each) => each.name === "image_list")?.description).not.toContain("in the image");
   });
 
+  it("describes the image argument without naming an image, as a host that keeps the schema needs", async () => {
+    const images = new FakeImages([row("mine", { port: 7001 })]);
+    const listed = [tool("class_search")];
+    const { client } = await connect(images, { "http://127.0.0.1:7001/": listed, "http://127.0.0.1:7002/": listed });
+    const imageArgument = async () =>
+      ((await client.listTools()).tools.find((each) => each.name === "class_search")!.inputSchema.properties as Record<string, unknown>)
+        .image;
+
+    const alone = await imageArgument();
+    images.rows = [row("mine", { port: 7001 }), row("another-sessions", { port: 7002 })];
+    const beside = await imageArgument();
+
+    expect(alone).toEqual({ type: "string", description: "The image to call, as image_list names it." });
+    expect(beside).toEqual(alone);
+  });
+
   it("forwards a call to the only running image, without the image argument", async () => {
     const { call, forwarded } = await connect(new FakeImages([row("dev", { port: 7001 })]));
 

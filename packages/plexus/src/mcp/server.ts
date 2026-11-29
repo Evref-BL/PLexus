@@ -479,7 +479,6 @@ export function createPlexusMcpServer(options: PlexusMcpServerOptions): Server {
 
   async function listAll(): Promise<{ tools: Tool[] }> {
     const running = answering(await images.list().catch(() => []));
-    const names = running.map((image) => image.name);
     const listings = await Promise.allSettled(
       running.map((image) => listToolsOf(image.endpoint)),
     );
@@ -493,7 +492,7 @@ export function createPlexusMcpServer(options: PlexusMcpServerOptions): Server {
       schemas.set(running[index].name, new Map(listing.value.map((tool) => [tool.name, tool.inputSchema])));
       for (const tool of listing.value) {
         if (!imageToolNames.has(tool.name) && !forwarded.has(tool.name)) {
-          forwarded.set(tool.name, withImageArgument(tool, names));
+          forwarded.set(tool.name, withImageArgument(tool, running.length));
         }
       }
     });
@@ -735,23 +734,22 @@ function answering(rows: readonly ImageInfo[]): Reachable[] {
   });
 }
 
-function withImageArgument(tool: Tool, running: readonly string[]): Tool {
+/**
+ * The `image` argument of an image's tool. It names no image: a host keeps
+ * the schema it fetched, through the images started and stopped since, and
+ * the scope's images include other sessions'.
+ */
+const imageProperty = { type: "string", description: "The image to call, as image_list names it." } as const;
+
+/** The image's tool with the `image` argument, required unless only one image runs. */
+function withImageArgument(tool: Tool, running: number): Tool {
   const required = tool.inputSchema.required ?? [];
   return {
     ...tool,
     inputSchema: {
       ...tool.inputSchema,
-      properties: {
-        ...tool.inputSchema.properties,
-        image: {
-          type: "string",
-          description:
-            running.length === 1
-              ? `The image to call: ${running[0]}.`
-              : `The image to call: one of ${running.join(", ")}.`,
-        },
-      },
-      required: running.length === 1 ? required : [...required, "image"],
+      properties: { ...tool.inputSchema.properties, image: imageProperty },
+      required: running === 1 ? required : [...required, "image"],
     },
   };
 }
