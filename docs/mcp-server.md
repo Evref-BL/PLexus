@@ -38,6 +38,13 @@ of it. It refuses one that runs there, `stop: true` or not, since a session of
 that project is likely using it. The tools of another scope's images are
 never offered.
 
+`image_create` given `disposable: true` makes an image for a check that will
+hold no work to keep: every stop deletes it, `image_stop` refuses to save it,
+and `image_list` marks it. When the host closes the server's input, the
+server stops, and so deletes, the disposable images whose VM it launched; a
+host that kills it instead, a crash or a reboot leaves them stopped, still
+marked.
+
 Its own tools answer in plain text, for a model: what happened first, then
 what it found. `image_list` gives each image one line under its state, running
 images first, with what tells it from the usual, and for a stopped image when

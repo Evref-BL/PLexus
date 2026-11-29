@@ -173,6 +173,7 @@ export function writeCreated(
     plexus: string;
     at: Date;
     telemetry?: ImageTelemetry;
+    disposable?: boolean;
   },
 ): void {
   writeProperties(files.created, {
@@ -185,6 +186,7 @@ export function writeCreated(
     plexus: created.plexus,
     created: created.at.toISOString(),
     ...(created.telemetry === undefined ? {} : telemetryProperties(created.telemetry)),
+    ...(created.disposable === true ? { disposable: "true" } : {}),
   });
 }
 

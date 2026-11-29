@@ -99,7 +99,11 @@ Stop an image you started once its work pauses: a running image holds its
 memory. image_stop stops it without saving; save: true keeps what it holds.
 A stopped image holds its disk until it is deleted: keep it a while after its
 subject is done, and when image_list shows images unused for some time,
-propose to the user which to delete.`;
+propose to the user which to delete.
+
+An image made only to run a check that will hold no work to keep, such as a
+probe or code run on another Pharo version, is created with disposable: true:
+a stop deletes it, so stop it as soon as the check is done.`;
 
 const nameProperty = { type: "string", description: "The image's name." } as const;
 
@@ -149,6 +153,10 @@ export const imageTools: Tool[] = [
           type: "boolean",
           description: "false to leave the image stopped; true or absent starts it.",
         },
+        disposable: {
+          type: "boolean",
+          description: "true for an image that will hold no work to keep: every stop deletes it.",
+        },
       },
       ["image"],
     ),
@@ -172,7 +180,7 @@ export const imageTools: Tool[] = [
   {
     name: "image_stop",
     description:
-      "Stop an image, or several, without saving: it starts again as it was last saved. With save: true, it saves itself first, keeping its changes. The image's save tool saves it without stopping it.",
+      "Stop an image, or several, without saving: it starts again as it was last saved. With save: true, it saves itself first, keeping its changes. The image's save tool saves it without stopping it. A disposable image is deleted instead, and takes no save.",
     inputSchema: schema(
       {
         image: namesProperty,
@@ -290,7 +298,11 @@ function requestClient(server: Server, ctx: ServerContext): unknown {
   return envelope?.[CLIENT_INFO_META_KEY] ?? server.getClientVersion();
 }
 
-export function createPlexusMcpServer(options: PlexusMcpServerOptions): Server {
+/** The VMs a server's own creates and starts launched, by image name. */
+export type Launched = Map<string, readonly number[]>;
+
+/** A server; the images its creates and starts launch go in `launched`. */
+export function createPlexusMcpServer(options: PlexusMcpServerOptions, launched: Launched = new Map()): Server {
   const images = options.images;
   // The forwarding answers what the image sent, which is what the protocol says.
   const listToolsOf = options.listTools ?? ((endpoint: Endpoint) => listTools(endpoint) as Promise<Tool[]>);
@@ -555,7 +567,7 @@ export function createPlexusMcpServer(options: PlexusMcpServerOptions): Server {
       const answer = await answerImageTool(images, name, given, {
         enrolled: options.telemetry === true,
         ...(options.endpointNamed === undefined ? {} : { endpointNamed: options.endpointNamed }),
-      }, startedHere, options);
+      }, startedHere, options, launched);
       if (
         name === "image_start" ||
         name === "image_stop" ||
@@ -577,15 +589,37 @@ export function createPlexusMcpServer(options: PlexusMcpServerOptions): Server {
   return server;
 }
 
-/** Serves over stdio, in either era, and returns once the host closes its input. */
+/**
+ * Serves over stdio, in either era, and returns once the host closes its
+ * input and the disposable images it launched are stopped.
+ */
 export async function runPlexusMcpServer(options: PlexusMcpServerOptions): Promise<void> {
   const closed = new Promise<void>((resolve) => {
     process.stdin.once("end", resolve);
     process.stdin.once("close", resolve);
   });
+  const launched: Launched = new Map();
   // The opening message pins the connection to its era, and to one server.
-  serveStdio(() => createPlexusMcpServer(options));
+  serveStdio(() => createPlexusMcpServer(options, launched));
   await closed;
+  await stopDisposables(options.images, launched);
+}
+
+/**
+ * Stops, and so deletes, each disposable image whose VM the server launched
+ * and that still runs it: it served one check of the session that ends. An
+ * image the server found running, or that another launched since, may be
+ * another session's.
+ */
+export async function stopDisposables(images: ImagesApi, launched: Launched): Promise<void> {
+  if (launched.size === 0) {
+    return;
+  }
+  const rows = await images.list().catch(() => []);
+  const ours = rows.filter(
+    (row) => row.disposable === true && (launched.get(row.name) ?? []).some((pid) => row.pids.includes(pid)),
+  );
+  await Promise.allSettled(ours.map((row) => images.stop(row.name)));
 }
 
 /** Runs an image tool whose arguments keep its schema, and says what it did. */
@@ -596,6 +630,7 @@ async function answerImageTool(
   enrollment: answers.Enrollment,
   startedHere: Set<string>,
   scopes: Pick<PlexusMcpServerOptions, "scope" | "imagesIn">,
+  launched: Launched,
 ): Promise<answers.ToolAnswer> {
   const image = args.image as string;
   switch (name) {
@@ -605,6 +640,7 @@ async function answerImageTool(
       const result = await images.create(image, {
         ...(args.template === undefined ? {} : { template: args.template as string }),
         ...(args.category === undefined ? {} : { category: args.category as string }),
+        ...(args.disposable === true ? { disposable: true } : {}),
       });
       const created = answers.created(result, enrollment, {
         ...(result.template === undefined || result.template === args.template ? {} : { template: result.template }),
@@ -615,7 +651,7 @@ async function answerImageTool(
       }
       let started: answers.ToolAnswer;
       try {
-        started = await startAnswer(images, image, {}, enrollment, startedHere);
+        started = await startAnswer(images, image, {}, enrollment, startedHere, launched);
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         throw new PlexusError(
@@ -632,6 +668,7 @@ async function answerImageTool(
         args.display === undefined ? {} : { display: args.display as Display },
         enrollment,
         startedHere,
+        launched,
       );
     case "image_stop":
       return eachImage(args.image, async (each) =>
@@ -645,7 +682,10 @@ async function answerImageTool(
       return eachImage(args.image, async (each) => {
         if (args.stop === true) {
           const stopped = await images.stop(each);
-          await images.delete(each);
+          // A disposable image's stop deleted it.
+          if (stopped.deleted !== true) {
+            await images.delete(each);
+          }
           return stopped.quit === true || stopped.killed.length > 0 ? answers.stoppedAndDeleted(each) : answers.deleted({ name: each });
         }
         try {
@@ -683,6 +723,7 @@ async function startAnswer(
   options: { display?: Display },
   enrollment: answers.Enrollment,
   startedHere: Set<string>,
+  launched: Launched,
 ): Promise<answers.ToolAnswer> {
   // Listed first, for the script every start files in, the MCP it holds and
   // whether another image runs; the start itself refuses an image that is
@@ -698,6 +739,9 @@ async function startAnswer(
     ...(rows.some((each) => each.name !== result.name && each.running) ? [answers.texts.passImage(result.name)] : []),
   ];
   startedHere.add(result.name);
+  if (result.alreadyRunning !== true) {
+    launched.set(result.name, result.pids);
+  }
   return { ...answer, summary: sentences.join(" ") };
 }
 

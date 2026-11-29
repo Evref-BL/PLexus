@@ -87,6 +87,8 @@ export interface ImageInfo {
   lastUsed?: string;
   /** The size of its image file, in bytes. */
   imageBytes?: number;
+  /** Its create made it disposable: every stop deletes it. */
+  disposable?: true;
 }
 
 /** The image a create made, as `list` would show it, and how long the create took. */
@@ -112,6 +114,8 @@ export interface StopResult {
   quit?: true;
   /** The image saved itself and quit. */
   saved?: true;
+  /** The image was disposable, and is deleted. */
+  deleted?: true;
 }
 
 export interface DeleteResult {
@@ -131,6 +135,11 @@ export interface CreateOptions {
   script?: string;
   /** File the script in at every start as well. */
   everyStart?: boolean;
+  /**
+   * For an image that will hold no work to keep: every stop deletes it, and
+   * refuses to save it. It cannot be changed later.
+   */
+  disposable?: boolean;
 }
 
 export interface StartOptions {

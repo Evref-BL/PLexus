@@ -165,6 +165,7 @@ export function describe(context: ImagesContext, files: ImageFiles, processes: r
     ...(telemetry === undefined ? {} : { telemetry }),
     ...(lastUsed === undefined ? {} : { lastUsed }),
     ...(imageBytes === undefined ? {} : { imageBytes }),
+    ...(created?.disposable === "true" ? { disposable: true as const } : {}),
   };
 }
 

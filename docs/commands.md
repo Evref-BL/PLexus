@@ -34,7 +34,8 @@ prints the version.
   otherwise needs `--category`.
 - **create** refuses a name that is taken, and never starts the image. It
   creates from the current stable Pharo unless given a template, which it
-  finds as [Images](images.md#templates) says.
+  finds as [Images](images.md#templates) says. With `--disposable`, the image
+  is one every stop deletes; nothing changes that later.
 - **start** launches the image headless unless asked otherwise, and answers
   once its MCP server does, with its pid and endpoint, within 300 seconds
   unless `--timeout` says. An image a VM already runs, whose server wrote
@@ -59,6 +60,9 @@ prints the version.
   does not save in time, takes no calls, or has neither tool is left running.
   The image's `save` tool saves it without stopping it. An image that is not
   running is already stopped, and one a create is still making is refused.
+  A disposable image is deleted once stopped, running or not, and answered
+  with `deleted: true`; `--save` refuses it (`invalid-arguments`) and leaves
+  it as it was.
 - **delete** removes the image's directory and the launcher's logs of its
   starts, and refuses while a VM runs it or a create or a start is still at
   work on it.

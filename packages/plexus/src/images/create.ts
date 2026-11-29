@@ -54,15 +54,16 @@ export async function create(
   const template = await resolveTemplate(context, given(options.template), given(options.category));
   removeLeftovers(context.home);
 
+  const disposable = options.disposable === true;
   let fromBase = false;
   if (script === undefined) {
     const base = await ensureBase(context, template, defaultPharoMcpVersion);
     fromBase = !base.built;
     copyBase(context, base.dir, files, (assembled) =>
-      recordCreation(assembled, template, { source: "pin", version: defaultPharoMcpVersion }, base.telemetry),
+      recordCreation(assembled, template, { source: "pin", version: defaultPharoMcpVersion }, base.telemetry, disposable),
     );
   } else {
-    await buildWithScript(context, files, template, script, options.everyStart === true);
+    await buildWithScript(context, files, template, script, options.everyStart === true, disposable);
   }
 
   return {
@@ -104,6 +105,7 @@ async function buildWithScript(
   template: { name: string; category: string },
   script: string,
   everyStart: boolean,
+  disposable: boolean,
 ): Promise<void> {
   const build = newBuild(context, files.name);
   try {
@@ -133,6 +135,7 @@ async function buildWithScript(
       template,
       { source: "script", script },
       prepared.telemetry === undefined ? undefined : prepared.telemetry ? { on: true } : { on: false, reason: "no-backend" },
+      disposable,
     );
     if (everyStart) {
       fs.writeFileSync(files.onStart, `${script}\n`, "utf8");
@@ -149,6 +152,7 @@ function recordCreation(
   template: { name: string; category: string },
   mcp: McpSource,
   telemetry: ImageTelemetry | undefined,
+  disposable: boolean,
 ): void {
   writeCreated(files, {
     template: template.name,
@@ -157,6 +161,7 @@ function recordCreation(
     plexus: plexusVersion,
     at: new Date(),
     ...(telemetry === undefined ? {} : { telemetry }),
+    ...(disposable ? { disposable } : {}),
   });
 }
 
