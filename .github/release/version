@@ -1,0 +1,2 @@
+# Prints the version of @evref-bl/plexus, which scripts/set-version.mjs sets.
+node -p "require('./packages/plexus/package.json').version"
