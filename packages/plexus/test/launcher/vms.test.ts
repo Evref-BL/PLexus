@@ -1,14 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import type { LauncherImage } from "../../src/launcher/models.js";
+import type { ImageRecord } from "../../src/launcher/models.js";
 import { ensureVm, imageVmId, slotVersion, vmExecutable, vmUrl } from "../../src/launcher/vms.js";
 import { tempHome } from "../support/fakeLauncher.js";
 import { stubDownloads } from "../support/fetchStub.js";
 import { zipArchive } from "../support/zip.js";
 
-function image(fields: Partial<LauncherImage>): LauncherImage {
-  return { name: "dev", imagePath: "/images/dev/dev.image", modified: "2026-11-30T10:00:00Z", ...fields };
+function image(fields: Partial<ImageRecord>): ImageRecord {
+  return { name: "dev", ...fields };
 }
 
 describe("a VM's URL", () => {
@@ -39,6 +39,11 @@ describe("the VM an image needs", () => {
     expect(imageVmId(image({ vmId: "130-x64", pharoVersion: "14.0" }))).toBe("130-x64");
   });
 
+  it("is never a path its metadata slips in", () => {
+    expect(imageVmId(image({ vmId: "140-x64/../../../victim", pharoVersion: "14.0" }))).toBe("140-x64");
+    expect(imageVmId(image({ vmId: "../140-x64" }))).toBeUndefined();
+  });
+
   it("is its Pharo version's", () => {
     expect(imageVmId(image({ pharoVersion: "14.0" }))).toBe("140-x64");
     expect(imageVmId(image({ pharoVersion: "9.0" }))).toBe("90-x64");
@@ -54,6 +59,7 @@ describe("the VM an image needs", () => {
 
   it("is none for a 32-bit image, or one nothing dates", () => {
     expect(imageVmId(image({ architecture: "32", pharoVersion: "7.0" }))).toBeUndefined();
+    expect(imageVmId(image({ architecture: "32", vmId: "100-x86" }))).toBeUndefined();
     expect(imageVmId(image({}))).toBeUndefined();
   });
 
@@ -76,7 +82,7 @@ describe("a VM slot", () => {
     for (const [slot, parts] of Object.entries(layouts)) {
       const file = path.join(vms, slot, ...parts);
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, "");
+      fs.writeFileSync(file, "", { mode: 0o755 });
       expect(vmExecutable(path.join(vms, slot)), slot).toBe(file);
     }
     expect(vmExecutable(path.join(vms, "missing"))).toBeUndefined();
@@ -86,7 +92,7 @@ describe("a VM slot", () => {
     const vms = tempHome();
     const executable = path.join(vms, "140-x64", "pharo");
     fs.mkdirSync(path.dirname(executable), { recursive: true });
-    fs.writeFileSync(executable, "");
+    fs.writeFileSync(executable, "", { mode: 0o755 });
     const { requested } = stubDownloads({});
 
     expect(await ensureVm(vms, "140-x64", path.join(tempHome(), "staging"))).toEqual({
@@ -130,7 +136,33 @@ describe("a VM slot", () => {
     stubDownloads({});
 
     await expect(ensureVm(vms, "150-x64", path.join(tempHome(), "staging"))).rejects.toThrow(
-      `Could not download ${vmUrl("150")}: it answered 404`,
+      `files.pharo.org has no VM of Pharo 15.0 for ${process.platform} on ${process.arch}: ${vmUrl("150")} is not there.`,
+    );
+  });
+
+  it.skipIf(process.platform === "win32")("is filled again when its VM cannot run", async () => {
+    const vms = tempHome();
+    const damaged = path.join(vms, "140-x64", "pharo");
+    fs.mkdirSync(path.dirname(damaged), { recursive: true });
+    fs.writeFileSync(damaged, "", { mode: 0o644 });
+    stubDownloads({ [vmUrl("140")!]: zipArchive([{ name: "pharo", content: "#!/bin/sh\n", mode: 0o755 }]) });
+
+    expect((await ensureVm(vms, "140-x64", path.join(tempHome(), "staging"))).installed).toBe(true);
+    expect(fs.statSync(damaged).mode & 0o111).not.toBe(0);
+  });
+
+  it("is never filled for an image older than Pharo 9.0", async () => {
+    const { requested } = stubDownloads({});
+
+    await expect(ensureVm(tempHome(), "80-x64", path.join(tempHome(), "staging"))).rejects.toThrow(
+      "PLexus runs no image older than Pharo 9.0, and this one is Pharo 8.0.",
+    );
+    expect(requested).toEqual([]);
+  });
+
+  it("refuses a slot name that is a path", async () => {
+    await expect(ensureVm(tempHome(), "140-x64/../../victim", path.join(tempHome(), "staging"))).rejects.toThrow(
+      "140-x64/../../victim names no VM slot.",
     );
   });
 });

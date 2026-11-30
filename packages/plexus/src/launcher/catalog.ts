@@ -6,7 +6,9 @@
  * templates a launcher keeps on disk are left out.
  */
 import fs from "node:fs";
+import path from "node:path";
 import { download } from "./download.js";
+import { removeQuietly } from "./files.js";
 import type { Catalog, CatalogGroup, CatalogTemplate } from "./models.js";
 import { listElements, objectFields, stringValue, symbolValue, urlValue } from "./ston.js";
 
@@ -16,29 +18,26 @@ export const catalogUrl = "https://files.pharo.org/pharo-launcher/sources.list";
 const catalogTimeoutMs = 60_000;
 
 /**
- * Downloads the sources list to `file`. When that fails and `file` holds an
- * earlier list, it is kept, and the answer says why it was not renewed.
- * Throws when there is no list at all.
+ * Downloads the sources list to `file` by way of `staging`, a directory that
+ * does not exist yet, on the same file system, removed either way. When that
+ * fails and `file` holds an earlier list, it is kept. Throws when there is no
+ * list at all.
  */
-export async function updateCatalog(
-  file: string,
-  url: string = catalogUrl,
-): Promise<{ kept?: string }> {
-  const fresh = `${file}.new`;
+export async function updateCatalog(file: string, staging: string, url: string = catalogUrl): Promise<void> {
+  const fresh = path.join(staging, "sources.list");
   try {
     await download(url, fresh, catalogTimeoutMs);
     if (readCatalog(fs.readFileSync(fresh, "utf8")).groups.length === 0) {
       throw new Error(`${url} lists no template group`);
     }
+    fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.renameSync(fresh, file);
-    return {};
   } catch (error) {
-    fs.rmSync(fresh, { force: true });
-    const reason = error instanceof Error ? error.message : String(error);
-    if (hasCatalog(file)) {
-      return { kept: reason };
+    if (!hasCatalog(file)) {
+      throw error;
     }
-    throw new Error(reason);
+  } finally {
+    removeQuietly(staging);
   }
 }
 

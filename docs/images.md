@@ -80,16 +80,17 @@ launcher's code:
 
 - **The catalog** is the launcher's sources list,
   `https://files.pharo.org/pharo-launcher/sources.list`: its groups are the
-  template categories, each template a name and the URL of a zip archive. A
-  listing of templates fetches it; when that fails, the list the home kept is
-  used.
+  template categories, each template a name and the URL of a zip archive. Its
+  HTTP listings, which list every build of a version, are not read. A listing
+  of templates fetches it; when that fails, the list the home kept is used.
 - **A template** is unpacked into the image's directory, laid out as the
   launcher lays one out: `<name>.image`, `<name>.changes`, the `.sources`,
   `pharo.version` and a `meta-inf.ston` naming the template.
 - **A VM** is the one files.pharo.org publishes for the image's Pharo version
   and the host, installed in `$PLEXUS_HOME/profiles/vms/<version>-x64` by the
-  first start that needs it and kept there. A home Pharo Launcher filled keeps
-  its VMs.
+  first image of that version, and kept there. A home Pharo Launcher filled
+  keeps its VMs; its `profiles/launcher`, `profiles/init-scripts` and the
+  `.zip` files of `profiles/vms` are read by nothing now, and can be deleted.
 
 ## MCP in an image
 

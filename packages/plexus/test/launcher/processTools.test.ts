@@ -23,20 +23,14 @@ function recordingRunner(output: string): {
 }
 
 describe("the ps process table", () => {
-  it("gives the Pharo VMs it lists, with the image each names", () => {
+  it("gives the Pharo VMs it lists", () => {
     expect(
       parsePosixProcessTable(`
         100 /usr/bin/node server.js
         3093 ${mcp13}
       `),
     ).toEqual([
-      {
-        pid: 3093,
-        executablePath: "/opt/pharo/pharo",
-        imagePath: "/home/ada/images/MCP13/MCP13.image",
-        imageName: "MCP13",
-        commandLine: mcp13,
-      },
+      { pid: 3093, commandLine: mcp13 },
     ]);
   });
 
@@ -52,15 +46,10 @@ describe("the ps process table", () => {
     ).toEqual([]);
   });
 
-  it("reads a quoted VM and image whole, spaces included", () => {
-    const [vm] = parsePosixProcessTable('4000 "/opt/my pharo/pharo" "/home/ada/images/MCP debug/MCP debug.image"');
-
-    expect(vm).toMatchObject({
-      pid: 4000,
-      executablePath: "/opt/my pharo/pharo",
-      imagePath: "/home/ada/images/MCP debug/MCP debug.image",
-      imageName: "MCP debug",
-    });
+  it("keeps a command line whole, spaces included", () => {
+    expect(parsePosixProcessTable("4000 /opt/my pharo/pharo /home/ada/images/MCP debug/MCP debug.image ")).toEqual([
+      { pid: 4000, commandLine: "/opt/my pharo/pharo /home/ada/images/MCP debug/MCP debug.image" },
+    ]);
   });
 });
 
@@ -73,13 +62,7 @@ describe("listing the machine's Pharo processes", () => {
 
       expect(calls).toEqual([{ command: "ps", args: ["-axo", "pid=,args="] }]);
       expect(processes).toEqual([
-        {
-          pid: 3093,
-          executablePath: "/opt/pharo/pharo",
-          imagePath: "/home/ada/images/MCP13/MCP13.image",
-          imageName: "MCP13",
-          commandLine: mcp13,
-        },
+        { pid: 3093, commandLine: mcp13 },
       ]);
     }
   });
@@ -88,7 +71,6 @@ describe("listing the machine's Pharo processes", () => {
     const { runCommand, calls } = recordingRunner(
       JSON.stringify({
         ProcessId: 3093,
-        ExecutablePath: "C:\\Program Files\\Pharo\\Pharo.exe",
         CommandLine: '"C:\\Program Files\\Pharo\\Pharo.exe" "C:\\Users\\Ada\\Images\\MCP13\\MCP13.image"',
       }),
     );
@@ -97,13 +79,9 @@ describe("listing the machine's Pharo processes", () => {
 
     expect(calls[0]?.command).toBe("powershell.exe");
     expect(calls[0]?.args).toEqual(expect.arrayContaining(["-NoProfile", "-ExecutionPolicy", "Bypass"]));
-    // The image's name is cut off its path by the host's rules, which know a
-    // backslash only on Windows, so it is left out here.
-    expect(processes).toMatchObject([
+    expect(processes).toEqual([
       {
         pid: 3093,
-        executablePath: "C:\\Program Files\\Pharo\\Pharo.exe",
-        imagePath: "C:\\Users\\Ada\\Images\\MCP13\\MCP13.image",
         commandLine: '"C:\\Program Files\\Pharo\\Pharo.exe" "C:\\Users\\Ada\\Images\\MCP13\\MCP13.image"',
       },
     ]);
@@ -118,8 +96,8 @@ describe("listing the machine's Pharo processes", () => {
       ]),
     );
 
-    expect(await listNativeProcesses({ platform: "win32", runCommand: many.runCommand })).toMatchObject([
-      { pid: 11, commandLine: "Pharo.exe C:\\images\\A\\A.image", imagePath: "C:\\images\\A\\A.image" },
+    expect(await listNativeProcesses({ platform: "win32", runCommand: many.runCommand })).toEqual([
+      { pid: 11, commandLine: "Pharo.exe C:\\images\\A\\A.image" },
     ]);
     expect(await listNativeProcesses({ platform: "win32", runCommand: recordingRunner("").runCommand })).toEqual([]);
   });

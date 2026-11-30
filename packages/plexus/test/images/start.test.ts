@@ -60,6 +60,7 @@ describe("start", () => {
         detached: true,
         displayMode: "headless",
         script: path.join(plexus, "start.st"),
+        timeoutMs: expect.any(Number),
       },
     ]);
     expect(fs.readFileSync(path.join(plexus, "start.st"), "utf8")).toBe(startScript());
@@ -150,7 +151,7 @@ describe("start", () => {
     const error = (await start(context, "dev").catch((caught: unknown) => caught)) as Error;
     expect(error).toMatchObject({ code: "start-failed" });
     expect(error.message).toContain("Image dev exited during start.");
-    expect(error.message).toContain(`Launcher logs: ${path.join(logs, "launch.out.log")}, ${path.join(logs, "launch.err.log")}`);
+    expect(error.message).toContain(`VM logs: ${path.join(logs, "launch.out.log")}, ${path.join(logs, "launch.err.log")}`);
     expect(error.message).toContain("Remove /vms/140-x64 and start again");
   });
 

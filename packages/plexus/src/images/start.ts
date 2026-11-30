@@ -4,9 +4,10 @@ import { PlexusError } from "../errors.js";
 import {
   exitedLaunchHint,
   launchedPid,
-  launcherFailureMessage,
+  failureMessage,
   launchLogPaths,
   type LauncherProcess,
+  type StartImageResult,
 } from "../launcher/port.js";
 import type { Endpoint, ImageTelemetry, StartOptions, StartResult } from "../types.js";
 import { buildingState, readClaim, takeClaim, type ClaimHolder, type ClaimState } from "./claims.js";
@@ -92,13 +93,16 @@ export async function start(
       detached: true,
       displayMode: display,
       script: files.startScript,
+      // A VM installed first takes from the start's time, so that the lock,
+      // which outlasts that time, still holds when the VM runs.
+      timeoutMs: Math.max(1, timeoutMs - (context.now() - startedAt)),
     });
     if (!launch.ok) {
-      throw new PlexusError("start-failed", launcherFailureMessage(launch));
+      throw new PlexusError("start-failed", failureMessage(launch));
     }
-    // The VM the launcher started, which the process list may not show on
-    // this image (a path it cannot read back), and which a failed start must
-    // not leave running unseen.
+    // The VM this start started, which the process list may not show on this
+    // image (a path it cannot read back), and which a failed start must not
+    // leave running unseen.
     const launched = launchedPid(launch);
     const killOnFailure = (pids: readonly number[]) =>
       killVms(context, [
@@ -161,9 +165,9 @@ type WaitOutcome =
 async function waitForEndpoint(
   context: ImagesContext,
   files: ImageFiles,
-  launch: { timeoutMs: number; startedAt: number; launch: unknown; logs: string[] },
+  launch: { timeoutMs: number; startedAt: number; launch: StartImageResult; logs: string[] },
 ): Promise<WaitOutcome> {
-  const logLine = launch.logs.length > 0 ? `\nLauncher logs: ${launch.logs.join(", ")}` : "";
+  const logLine = launch.logs.length > 0 ? `\nVM logs: ${launch.logs.join(", ")}` : "";
   let sawVm = false;
 
   for (;;) {

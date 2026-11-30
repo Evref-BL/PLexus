@@ -1,6 +1,7 @@
 /**
  * Reading STON as Pharo Launcher writes it, compact (`#key:'value'`) or
- * pretty-printed (`#key : 'value'`), with `''` for one quote. Only what a
+ * pretty-printed (`#key : 'value'`), with `\'` for one quote and `\\` for a
+ * backslash; `''` for one quote, which earlier PLexus wrote, is read too. Only what a
  * field needs is read, so a field this reader does not know never makes the
  * source unreadable.
  */
@@ -9,6 +10,10 @@
 function skipString(source: string, index: number): number {
   let i = index + 1;
   while (i < source.length) {
+    if (source[i] === "\\") {
+      i += 2;
+      continue;
+    }
     if (source[i] === "'") {
       if (source[i + 1] === "'") {
         i += 2;
@@ -65,32 +70,6 @@ export function firstObjectOpen(source: string): number {
   return -1;
 }
 
-/**
- * Every object whose class name matches `className`, outside any string, in
- * the order they are written, nested ones included: the index of its `{`.
- */
-export function objectOpenings(source: string, className: RegExp): number[] {
-  const opening = new RegExp(`(?<![\\w])(?:${className.source})\\s*\\{`, "y");
-  const openings: number[] = [];
-  let i = 0;
-  while (i < source.length) {
-    if (source[i] === "'") {
-      i = skipString(source, i);
-      continue;
-    }
-    opening.lastIndex = i;
-    const match = opening.exec(source);
-    if (match) {
-      i += match[0].length;
-      openings.push(i - 1);
-      continue;
-    }
-    i += 1;
-  }
-
-  return openings;
-}
-
 /** The fields of the object whose `{` is at `open`, as their source. */
 export function stonFields(source: string, open: number): Map<string, string> {
   const fields = new Map<string, string>();
@@ -125,10 +104,23 @@ export function objectFields(value: string | undefined): Map<string, string> | u
   return stonFields(value, value.indexOf("{"));
 }
 
-/** A string value, `'…'`, its doubled quotes read as one. */
+/** A string value, `'…'`, its escapes read. */
 export function stringValue(value: string | undefined): string | undefined {
-  const match = value === undefined ? null : /^'((?:''|[^'])*)'$/s.exec(value);
-  return match ? match[1]!.replaceAll("''", "'") : undefined;
+  const match = value === undefined ? null : /^'((?:\\.|''|[^'\\])*)'$/s.exec(value);
+  return match?.[1]!.replace(/\\u([0-9a-fA-F]{4})|\\(.)|''/gs, (_, code?: string, escaped?: string) =>
+    code !== undefined
+      ? String.fromCharCode(parseInt(code, 16))
+      : escaped !== undefined
+        ? (escapes[escaped] ?? escaped)
+        : "'",
+  );
+}
+
+const escapes: Record<string, string> = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+
+/** A string as STON writes it. */
+export function stonString(value: string): string {
+  return `'${value.replace(/[\\']/g, (char) => `\\${char}`)}'`;
 }
 
 /** A URL value, `URL [ '…' ]`, or a plain string. */
@@ -136,7 +128,7 @@ export function urlValue(value: string | undefined): string | undefined {
   const url =
     value === undefined
       ? null
-      : /^URL\s*\[\s*('(?:''|[^'])*')\s*\]$/s.exec(value);
+      : /^URL\s*\[\s*('(?:\\.|''|[^'\\])*')\s*\]$/s.exec(value);
   return stringValue(url ? url[1] : value);
 }
 

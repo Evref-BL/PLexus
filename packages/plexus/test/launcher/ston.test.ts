@@ -3,7 +3,6 @@ import {
   firstObjectOpen,
   listElements,
   objectFields,
-  objectOpenings,
   stonFields,
   stringValue,
   symbolValue,
@@ -16,21 +15,6 @@ describe("reading STON", () => {
 
     expect(firstObjectOpen(source)).toBe(source.indexOf("PhLImage {") + "PhLImage ".length);
     expect(firstObjectOpen("'only { a string'")).toBe(-1);
-  });
-
-  it("finds every object of a class, nested ones included, and none named in a string", () => {
-    const source = [
-      "OrderedCollection [",
-      "\tPhLRemoteTemplate { #name : 'PhLLocalTemplate { not one }' },",
-      "\tPhLLocalTemplate { #inner : PhLRemoteTemplate { } }",
-      "]",
-    ].join("\n");
-
-    const openings = objectOpenings(source, /PhL\w*Template/);
-
-    expect(openings).toHaveLength(3);
-    expect(openings.map((open) => source[open])).toEqual(["{", "{", "{"]);
-    expect(openings[0]).toBe(source.indexOf("PhLRemoteTemplate {") + "PhLRemoteTemplate ".length);
   });
 
   it("reads the fields of an object, compact or pretty-printed, as their source", () => {

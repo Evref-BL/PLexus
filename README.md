@@ -9,8 +9,8 @@ and every call looks at both when it is made.
 ## Requirements
 
 - Node.js 22.15 or later.
-- Network access to create an image, and to start the first image of a Pharo
-  version: the template catalog, the templates, MCP and the VMs are
+- Network access to create an image, and to start one whose VM is not
+  installed: the template catalog, the template, its VM and MCP are
   downloaded.
 
 ## Install

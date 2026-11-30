@@ -14,9 +14,10 @@ const symbolicLink = 0o120000;
 
 /**
  * Unpacks `archive` into `target`, which it makes. Throws why it could not,
- * naming the archive. An entry that would land outside `target` is refused.
+ * naming `source`, where the archive came from. An entry that would land
+ * outside `target`, and a link that leads outside it or nowhere, are refused.
  */
-export async function unzip(archive: string, target: string): Promise<void> {
+export async function unzip(archive: string, target: string, source: string = archive): Promise<void> {
   fs.mkdirSync(target, { recursive: true });
   const root = path.resolve(target);
   const links: Array<{ file: string; to: string }> = [];
@@ -46,19 +47,42 @@ export async function unzip(archive: string, target: string): Promise<void> {
     for (const link of links) {
       makeLink(root, link.file, link.to);
     }
+    // A link's text stays inside, but a chain of them can lead out
+    // (`up -> ../..`, then `out -> up/..`): only the system can say where
+    // each ends.
+    const realRoot = links.length === 0 ? root : fs.realpathSync.native(root);
+    for (const link of links) {
+      if (!isInside(realRoot, realTarget(link.file))) {
+        throw new Error(`its link ${path.relative(root, link.file)} leads outside ${root}`);
+      }
+    }
   } catch (error) {
-    throw new Error(`Could not unpack ${archive}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`Could not unpack ${source}: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
 /** Where an entry lands: within `root`, or refused. */
 function inside(root: string, name: string): string {
   const file = path.resolve(root, name);
-  const relative = path.relative(root, file);
-  if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
+  if (file === root || !isInside(root, file)) {
     throw new Error(`its entry ${name} lands outside ${root}`);
   }
   return file;
+}
+
+function isInside(root: string, file: string): boolean {
+  const relative = path.relative(root, file);
+  return !relative.startsWith("..") && !path.isAbsolute(relative);
+}
+
+// Where a link ends, as the system resolves it; a link that ends nowhere
+// would let a later write create a file wherever its text points.
+function realTarget(file: string): string {
+  try {
+    return fs.realpathSync.native(file);
+  } catch {
+    throw new Error(`its link ${path.basename(file)} leads to nothing`);
+  }
 }
 
 /**
@@ -67,8 +91,7 @@ function inside(root: string, name: string): string {
  */
 function makeLink(root: string, file: string, to: string): void {
   const resolved = path.resolve(path.dirname(file), to);
-  const relative = path.relative(root, resolved);
-  if (relative.startsWith("..") || path.isAbsolute(relative) || path.isAbsolute(to)) {
+  if (!isInside(root, resolved) || path.isAbsolute(to)) {
     throw new Error(`its link ${path.relative(root, file)} points outside ${root}`);
   }
   fs.mkdirSync(path.dirname(file), { recursive: true });

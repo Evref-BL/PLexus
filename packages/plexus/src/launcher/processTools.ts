@@ -1,32 +1,14 @@
-import { spawn } from "node:child_process";
-import path from "node:path";
-import {
-  afterLeadingDigits,
-  hasCaseInsensitiveSuffix,
-  leadingDigits,
-  quotedValues,
-  whitespaceTokens,
-} from "./textTokens.js";
-
-interface WindowsProcessRecord {
-  ProcessId?: number;
-  ExecutablePath?: string;
-  CommandLine?: string;
-}
-
 /**
- * A Pharo process of the machine, as its command line shows it: the image it
- * names, when it names one, read from that line alone.
+ * The machine's processes that may be Pharo VMs: those whose command line
+ * names a `.image` and whose program is Pharo's or Squeak's. Which image of
+ * the store each one runs is `processesOfImages`'s to tell.
  */
+import { spawn } from "node:child_process";
+
 export interface NativeProcess {
   pid: number;
   commandLine: string;
-  executablePath?: string;
-  imagePath?: string;
-  imageName?: string;
 }
-
-type PharoProcessRecord = NativeProcess;
 
 export type NativeProcessCommandRunner = (
   command: string,
@@ -35,37 +17,70 @@ export type NativeProcessCommandRunner = (
 ) => Promise<string>;
 
 export interface NativeProcessOptions {
-  timeoutMs?: number;
   platform?: NodeJS.Platform;
   runCommand?: NativeProcessCommandRunner;
 }
 
-function basenameWithoutImageExtension(imagePath: string): string {
-  return path.basename(imagePath).replace(/\.image$/i, "");
+const listingTimeoutMs = 30_000;
+
+/**
+ * The machine's Pharo processes. Throws why they cannot be listed.
+ */
+export async function listNativeProcesses(options: NativeProcessOptions = {}): Promise<NativeProcess[]> {
+  const platform = options.platform ?? process.platform;
+  const runCommand = options.runCommand ?? runProcessCommand;
+  if (platform === "win32") {
+    return parseWindowsProcessJson(await runCommand("powershell.exe", windowsQuery, listingTimeoutMs));
+  }
+  if (platform === "darwin" || platform === "linux") {
+    return parsePosixProcessTable(await runCommand("ps", ["-axo", "pid=,args="], listingTimeoutMs));
+  }
+  throw new Error(`listing processes is not supported on ${platform}`);
 }
 
-function mentionsPharoRuntime(commandLine: string): boolean {
-  const lower = commandLine.toLowerCase();
-  return lower.includes("pharo") || lower.includes("squeak");
+/** The Pharo processes of `ps -axo pid=,args=`. */
+export function parsePosixProcessTable(source: string): NativeProcess[] {
+  return source.split(/\r?\n/).flatMap((line) => {
+    const match = /^\s*(\d+)\s+(.*\S)\s*$/.exec(line);
+    const pid = Number(match?.[1]);
+    return match && pid > 0 && /\.image/i.test(match[2]) && /pharo|squeak/i.test(match[2])
+      ? [{ pid, commandLine: match[2] }]
+      : [];
+  });
 }
 
-function imagePathFromCommandLine(commandLine: string): string | undefined {
-  const quoted = quotedValues(commandLine).find((value) =>
-    hasCaseInsensitiveSuffix(value, ".image"),
+// Windows PowerShell writes in the console's code page unless told.
+const windowsQuery = [
+  "-NoProfile",
+  "-ExecutionPolicy",
+  "Bypass",
+  "-Command",
+  [
+    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;",
+    "Get-CimInstance Win32_Process |",
+    "Where-Object { $_.CommandLine -and $_.CommandLine -match '\\.image' -and ($_.Name -match 'Pharo|Squeak') } |",
+    "Select-Object ProcessId, CommandLine |",
+    "ConvertTo-Json -Compress",
+  ].join(" "),
+];
+
+function parseWindowsProcessJson(source: string): NativeProcess[] {
+  const trimmed = source.trim();
+  const parsed = trimmed
+    ? (JSON.parse(trimmed) as WindowsProcessRecord | WindowsProcessRecord[] | null)
+    : null;
+  const records = parsed === null ? [] : Array.isArray(parsed) ? parsed : [parsed];
+  return records.flatMap((record) =>
+    record.ProcessId && record.CommandLine ? [{ pid: record.ProcessId, commandLine: record.CommandLine }] : [],
   );
-  return (
-    quoted ??
-    whitespaceTokens(commandLine).find((value) =>
-      hasCaseInsensitiveSuffix(value, ".image"),
-    )
-  );
 }
 
-function runProcessCommand(
-  command: string,
-  args: readonly string[],
-  timeoutMs: number,
-): Promise<string> {
+interface WindowsProcessRecord {
+  ProcessId?: number;
+  CommandLine?: string;
+}
+
+function runProcessCommand(command: string, args: readonly string[], timeoutMs: number): Promise<string> {
   return new Promise((resolve, reject) => {
     // Under the C locale ps writes a non-ASCII byte as `M-CM-)`, and no image
     // path matches a command line spelled so.
@@ -77,11 +92,8 @@ function runProcessCommand(
     let stderr = "";
     const timeout = setTimeout(() => {
       child.kill();
-      reject(
-        new Error(`${command} process query timed out after ${timeoutMs}ms`),
-      );
+      reject(new Error(`${command} did not list the processes within ${timeoutMs / 1000} s`));
     }, timeoutMs);
-
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
@@ -103,130 +115,4 @@ function runProcessCommand(
       }
     });
   });
-}
-
-function parseWindowsProcessJson(source: string): WindowsProcessRecord[] {
-  const trimmed = source.trim();
-  if (!trimmed) {
-    return [];
-  }
-
-  const parsed = JSON.parse(trimmed) as
-    | WindowsProcessRecord
-    | WindowsProcessRecord[]
-    | null;
-  if (!parsed) {
-    return [];
-  }
-
-  return Array.isArray(parsed) ? parsed : [parsed];
-}
-
-async function listWindowsPharoProcesses(
-  timeoutMs: number,
-  runCommand: NativeProcessCommandRunner,
-): Promise<PharoProcessRecord[]> {
-  // Windows PowerShell writes in the console's code page unless told.
-  const script = [
-    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;",
-    "$processes = Get-CimInstance Win32_Process |",
-    "Where-Object { $_.CommandLine -and $_.CommandLine -match '\\.image' -and ($_.Name -match 'Pharo|Squeak') } |",
-    "Select-Object ProcessId, ExecutablePath, CommandLine;",
-    "$processes | ConvertTo-Json -Compress",
-  ].join(" ");
-  const json = await runCommand(
-    "powershell.exe",
-    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
-    timeoutMs,
-  );
-
-  return parseWindowsProcessJson(json)
-    .map((record) => {
-      const commandLine = record.CommandLine ?? "";
-      const imagePath = imagePathFromCommandLine(commandLine);
-      const pid = record.ProcessId;
-
-      if (!pid || !commandLine) {
-        return undefined;
-      }
-
-      return {
-        pid,
-        commandLine,
-        ...(record.ExecutablePath
-          ? { executablePath: record.ExecutablePath }
-          : {}),
-        ...(imagePath
-          ? {
-              imagePath,
-              imageName: basenameWithoutImageExtension(imagePath),
-            }
-          : {}),
-      };
-    })
-    .filter((process): process is PharoProcessRecord => Boolean(process));
-}
-
-function executablePathFromCommandLine(commandLine: string): string | undefined {
-  const quoted = commandLine.match(/^"([^"]+)"/)?.[1];
-
-  return quoted ?? commandLine.match(/^(\S+)/)?.[1];
-}
-
-export function parsePosixProcessTable(source: string): PharoProcessRecord[] {
-  return source
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line): PharoProcessRecord | undefined => {
-      const pidText = leadingDigits(line);
-      const commandLine = afterLeadingDigits(line);
-      if (!pidText || !commandLine) {
-        return undefined;
-      }
-
-      const pid = Number(pidText);
-      const imagePath = imagePathFromCommandLine(commandLine);
-      if (!pid || !imagePath || !mentionsPharoRuntime(commandLine)) {
-        return undefined;
-      }
-      const executablePath = executablePathFromCommandLine(commandLine);
-
-      return {
-        pid,
-        commandLine,
-        ...(executablePath ? { executablePath } : {}),
-        imagePath,
-        imageName: basenameWithoutImageExtension(imagePath),
-      };
-    })
-    .filter((process): process is PharoProcessRecord => Boolean(process));
-}
-
-async function listPosixPharoProcesses(
-  timeoutMs: number,
-  runCommand: NativeProcessCommandRunner,
-): Promise<PharoProcessRecord[]> {
-  const stdout = await runCommand("ps", ["-axo", "pid=,args="], timeoutMs);
-
-  return parsePosixProcessTable(stdout);
-}
-
-/**
- * The machine's Pharo processes: each line of the native list that names a
- * `.image` and mentions pharo or squeak. Throws why it cannot list them.
- */
-export async function listNativeProcesses(
-  options: NativeProcessOptions = {},
-): Promise<NativeProcess[]> {
-  const platform = options.platform ?? process.platform;
-  const timeoutMs = options.timeoutMs ?? 30_000;
-  const runCommand = options.runCommand ?? runProcessCommand;
-  if (platform === "win32") {
-    return listWindowsPharoProcesses(timeoutMs, runCommand);
-  }
-  if (platform === "darwin" || platform === "linux") {
-    return listPosixPharoProcesses(timeoutMs, runCommand);
-  }
-  throw new Error(`listing processes is not supported on ${platform}`);
 }

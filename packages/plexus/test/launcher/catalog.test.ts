@@ -49,47 +49,59 @@ describe("the catalog", () => {
 describe("updating the catalog", () => {
   const url = "https://example.org/sources.list";
 
-  function catalogFile(): string {
-    return path.join(tempHome(), "templates", "sources.list");
+  function setup(withList = false): { file: string; staging: string } {
+    const home = tempHome();
+    const file = path.join(home, "templates", "sources.list");
+    if (withList) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, sourcesList);
+    }
+    return { file, staging: path.join(home, "tmp", "staging") };
   }
 
-  it("writes the list fetched", async () => {
-    const file = catalogFile();
+  it("writes the list fetched, staged apart", async () => {
+    const { file, staging } = setup();
     stubDownloads({ [url]: sourcesList });
 
-    expect(await updateCatalog(file, url)).toEqual({});
+    await updateCatalog(file, staging, url);
+
     expect(fs.readFileSync(file, "utf8")).toBe(sourcesList);
     expect(fs.readdirSync(path.dirname(file))).toEqual(["sources.list"]);
+    expect(fs.existsSync(staging)).toBe(false);
   });
 
-  it("keeps the list it has when the fetch fails, and says why", async () => {
-    const file = catalogFile();
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, sourcesList);
-    stubDownloads({ [url]: 503 });
+  it("keeps the list it has when the fetch fails, or brings no group", async () => {
+    for (const answer of [503, "<html>maintenance</html>"]) {
+      const { file, staging } = setup(true);
+      stubDownloads({ [url]: answer });
 
-    const updated = await updateCatalog(file, url);
+      await updateCatalog(file, staging, url);
 
-    expect(updated.kept).toContain(`Could not download ${url}: it answered 503`);
-    expect(fs.readFileSync(file, "utf8")).toBe(sourcesList);
-    expect(fs.readdirSync(path.dirname(file))).toEqual(["sources.list"]);
-  });
-
-  it("keeps the list it has over one that lists no group", async () => {
-    const file = catalogFile();
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, sourcesList);
-    stubDownloads({ [url]: "<html>maintenance</html>" });
-
-    expect((await updateCatalog(file, url)).kept).toBe(`${url} lists no template group`);
-    expect(hasCatalog(file)).toBe(true);
+      expect(fs.readFileSync(file, "utf8")).toBe(sourcesList);
+      expect(fs.readdirSync(path.dirname(file))).toEqual(["sources.list"]);
+      expect(fs.existsSync(staging)).toBe(false);
+    }
   });
 
   it("says why when it has no list to keep", async () => {
-    const file = catalogFile();
+    const { file, staging } = setup();
     stubDownloads({});
 
-    await expect(updateCatalog(file, url)).rejects.toThrow(`Could not download ${url}: it answered 404`);
+    await expect(updateCatalog(file, staging, url)).rejects.toThrow(`Could not download ${url}: it answered 404`);
     expect(hasCatalog(file)).toBe(false);
+  });
+
+  it("takes two refreshes at once", async () => {
+    const home = tempHome();
+    const file = path.join(home, "templates", "sources.list");
+    stubDownloads({ [url]: sourcesList });
+
+    await Promise.all([
+      updateCatalog(file, path.join(home, "tmp", "a"), url),
+      updateCatalog(file, path.join(home, "tmp", "b"), url),
+    ]);
+
+    expect(fs.readFileSync(file, "utf8")).toBe(sourcesList);
+    expect(fs.readdirSync(path.join(home, "tmp"))).toEqual([]);
   });
 });

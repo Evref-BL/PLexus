@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { readImageDirectory, readLauncherImage } from "../launcher/imageStore.js";
-import type { LauncherImage } from "../launcher/models.js";
+import { readImageDirectory, readImageRecord } from "../launcher/imageStore.js";
+import type { ImageRecord } from "../launcher/models.js";
 import { storeRoot } from "../home.js";
 import type { LauncherProcess } from "../launcher/port.js";
 import type { Endpoint, ImageInfo, ImageState, ImageTelemetry } from "../types.js";
@@ -138,7 +138,7 @@ function imagesInScope(context: ImagesContext): ImageFiles[] {
 export function describe(context: ImagesContext, files: ImageFiles, processes: readonly LauncherProcess[]): ImageInfo {
   const vms = vmsOn(files.imagePath, processes);
   const created = readProperties(files.created);
-  const recorded = launcherRecord(files);
+  const recorded = imageRecord(files);
   const template = recorded?.template?.name ?? created?.template;
   const pharoVersion = recorded?.pharoVersion;
   const mcp = mcpSourceOf(created?.mcp);
@@ -222,7 +222,7 @@ function stateOf(building: ClaimState["state"], observed: EndpointObservation | 
 }
 
 /** What an image's directory records: the template it came from and its Pharo version. */
-function launcherRecord(files: ImageFiles): LauncherImage | undefined {
-  const directory = readImageDirectory(path.dirname(files.dir), files.diskName);
-  return directory.kind === "image" ? readLauncherImage(directory.image) : undefined;
+function imageRecord(files: ImageFiles): ImageRecord | undefined {
+  const entry = readImageDirectory(path.dirname(files.dir), files.diskName);
+  return entry === undefined ? undefined : readImageRecord(entry);
 }

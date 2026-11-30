@@ -1,6 +1,6 @@
 import * as texts from "../answers/texts.js";
 import { PlexusError } from "../errors.js";
-import { launcherFailureMessage } from "../launcher/port.js";
+import { failureMessage } from "../launcher/port.js";
 import type { Template } from "../types.js";
 import type { ImagesContext } from "./context.js";
 
@@ -12,11 +12,11 @@ import type { ImagesContext } from "./context.js";
 export async function templates(context: ImagesContext): Promise<Template[]> {
   const result = await context.launcher().catalog({ refresh: true });
   if (!result.ok || result.data === undefined) {
-    throw new PlexusError("launcher-failed", launcherFailureMessage(result));
+    throw new PlexusError("launcher-failed", failureMessage(result));
   }
 
   const listed: Template[] = [];
-  for (const group of result.data.catalog.groups) {
+  for (const group of result.data.groups) {
     for (const template of group.templates) {
       if (!listed.some((seen) => seen.name === template.name && seen.category === group.name)) {
         listed.push({ name: template.name, category: group.name });
@@ -32,7 +32,7 @@ export async function templates(context: ImagesContext): Promise<Template[]> {
 }
 
 /**
- * The template a create uses: the one given, found in the launcher's list
+ * The template a create uses: the one given, found in the catalog
  * (see `chooseTemplate`), or the current stable Pharo when none is given. A
  * name given with its category is taken as it is, without listing, so that a
  * create from a base already built needs no network.
@@ -61,7 +61,7 @@ type Family = "pharo" | "moose";
 
 const families: readonly Family[] = ["pharo", "moose"];
 
-// The Launcher's own names: "Pharo 14.0 - 64bit (stable)", "Pharo 5.0",
+// The catalog's names: "Pharo 14.0 - 64bit (stable)", "Pharo 5.0",
 // "Moose Suite 13 (stable)", "Moose Suite 8.0". A suffix such as
 // " - Pharo 14" makes a variant, which only its exact name finds.
 const pharoName = /^pharo (\d+)\.(\d+)(?: - (32|64)bit)?(?: \(([^()]*)\))?$/i;
@@ -153,7 +153,7 @@ function pharoMajor(digits: number): number | undefined {
 }
 
 /**
- * The template a create names, from the launcher's list:
+ * The template a create names, from the catalog:
  *
  * 1. a template of that exact name;
  * 2. else of that name in another case;

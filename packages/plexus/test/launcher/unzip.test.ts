@@ -62,6 +62,23 @@ describe("unpacking an archive", () => {
     await expect(unzip(file, target)).rejects.toThrow("its link passwd points outside");
   });
 
+  it.skipIf(process.platform === "win32")("refuses a chain of links that leads outside its target", async () => {
+    const { archive: file, target } = archive([
+      { name: "a/b/up", linkTo: "../.." },
+      { name: "out", linkTo: "a/b/up/.." },
+    ]);
+
+    await expect(unzip(file, target)).rejects.toThrow("its link out leads outside");
+  });
+
+  it.skipIf(process.platform === "win32")("refuses a link that leads to nothing", async () => {
+    const { archive: file, target } = archive([{ name: "meta-inf.ston", linkTo: "missing" }]);
+
+    await expect(unzip(file, target, "https://example.org/t.zip")).rejects.toThrow(
+      "Could not unpack https://example.org/t.zip: its link meta-inf.ston leads to nothing",
+    );
+  });
+
   it("says when the file is not a zip archive", async () => {
     const dir = tempHome();
     const file = path.join(dir, "page.zip");

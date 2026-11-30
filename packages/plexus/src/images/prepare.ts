@@ -1,10 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import {
-  launcherFailureMessage,
-  launchLogPaths,
-  launchOutputTail,
-} from "../launcher/port.js";
+import { failureMessage, launchOutputTail } from "../launcher/port.js";
 import type { ImagesContext } from "./context.js";
 import { prepareScript, type PrepareSource } from "./scripts.js";
 import { readProperties, type ImageFiles } from "./store.js";
@@ -23,13 +19,13 @@ export async function createFromTemplate(
     template: template.name,
     category: template.category,
   });
-  return result.ok ? undefined : launcherFailureMessage(result);
+  return result.ok ? undefined : failureMessage(result);
 }
 
 /**
  * Run the preparation in the image, which loads MCP, saves and quits. What
  * failed, when it did: the image's own report first, since it names the
- * Smalltalk error, then the launcher's. Otherwise whether MCP has its
+ * Smalltalk error, then the VM's. Otherwise whether MCP has its
  * OpenTelemetry backend, as the image said, once the clones it forgot are
  * deleted.
  */
@@ -60,16 +56,14 @@ export async function prepare(
     status?.status === "failed"
       ? `Loading MCP failed: ${status.message || "the image gave no message"}`
       : undefined,
-    result.ok ? undefined : launcherFailureMessage(result),
+    result.ok ? undefined : failureMessage(result),
   ].filter((reason): reason is string => reason !== undefined);
-  const logs = launchLogPaths(result);
   const failure = [
     // A launch that failed says how in its own message. One that ended well
     // without a status leaves only what the VM printed to say why.
     ...(reasons.length > 0
       ? reasons
       : ["The preparation ended without saying whether MCP loaded.", ...launchOutputTail(result)]),
-    ...(logs.length > 0 ? [`Launcher logs: ${logs.join(", ")}`] : []),
   ].join("\n");
   return { failure };
 }

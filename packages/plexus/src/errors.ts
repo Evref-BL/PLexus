@@ -28,6 +28,7 @@ export type PlexusErrorCode =
   // has gone without writing its image file.
   | "save-failed"
   | "stopped-unsaved"
+  /** The template catalog could not be fetched or read, or the host's processes listed. */
   | "launcher-failed";
 
 /** What a refusal adds for a program, when it has it. */

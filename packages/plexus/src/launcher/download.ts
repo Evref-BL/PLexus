@@ -2,13 +2,25 @@
  * Fetching a file over HTTP, into place only once it is whole: a download
  * that fails or is stopped leaves nothing under the file's name.
  */
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 /** How long a download may take, whole, unless its caller says otherwise. */
-export const downloadTimeoutMs = 30 * 60_000;
+const downloadTimeoutMs = 30 * 60_000;
+
+/** A download that failed, with the status the server answered, when it answered. */
+export class DownloadError extends Error {
+  constructor(
+    message: string,
+    readonly status?: number,
+  ) {
+    super(message);
+    this.name = "DownloadError";
+  }
+}
 
 /**
  * Downloads `url` to `file`, following redirects. Throws why it could not,
@@ -20,21 +32,24 @@ export async function download(
   timeoutMs: number = downloadTimeoutMs,
 ): Promise<void> {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const partial = `${file}.partial-${process.pid}-${Date.now()}`;
+  const partial = `${file}.partial-${crypto.randomBytes(4).toString("hex")}`;
   try {
     let response: Response;
     try {
       response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(timeoutMs) });
     } catch (error) {
-      throw new Error(`Could not download ${url}: ${reason(error)}`);
+      throw new DownloadError(`Could not download ${url}: ${reason(error)}`);
     }
     if (!response.ok || response.body === null) {
-      throw new Error(`Could not download ${url}: it answered ${response.status} ${response.statusText}`.trimEnd());
+      throw new DownloadError(
+        `Could not download ${url}: it answered ${response.status} ${response.statusText}`.trimEnd(),
+        response.status,
+      );
     }
     try {
       await pipeline(Readable.fromWeb(response.body), fs.createWriteStream(partial));
     } catch (error) {
-      throw new Error(`Could not download ${url}: ${reason(error)}`);
+      throw new DownloadError(`Could not download ${url}: ${reason(error)}`);
     }
     fs.renameSync(partial, file);
   } finally {

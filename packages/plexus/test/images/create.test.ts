@@ -18,7 +18,6 @@ import { plexusVersion } from "../../src/version.js";
 import {
   failed,
   FakeLauncher,
-  made,
   ok,
   tempHome,
   testContext,
@@ -91,9 +90,6 @@ describe("create without a script", () => {
       "plexus",
     ]);
     expect(fs.readFileSync(path.join(dir, "pharo-local", "iceberg", "clone.txt"), "utf8")).toBe("clone");
-    expect(fs.readFileSync(path.join(dir, "meta-inf.ston"), "utf8")).toContain(
-      "RelativePath [ 'Scope-dev', 'Scope-dev.image' ]",
-    );
     expect(readProperties(path.join(dir, "plexus", "created.properties"))).toMatchObject({
       template: template.name,
       category: template.category,
@@ -157,9 +153,6 @@ describe("create without a script", () => {
       "meta-inf.ston",
       "pharo.version",
     ]);
-    expect(fs.readFileSync(path.join(storeRoot(home), "dev", "meta-inf.ston"), "utf8")).toContain(
-      "RelativePath [ 'dev', 'dev.image' ]",
-    );
 
     const second = await create(context, "other", { ...options });
     expect(second.fromBase).toBe(true);
@@ -641,9 +634,6 @@ describe("create with a script", () => {
       "pharo.version",
       "plexus",
     ]);
-    expect(fs.readFileSync(path.join(dir, "meta-inf.ston"), "utf8")).toContain(
-      "RelativePath [ 'Scope-mcp', 'Scope-mcp.image' ]",
-    );
     expect(listing(path.join(dir, "plexus"))).toEqual(["created.properties"]);
     expect(listing(storeRoot(home))).toEqual(["Scope-mcp"]);
     expect(bases(home)).toEqual([]);
@@ -674,7 +664,7 @@ describe("create with a script", () => {
       writeLauncherImage(launcher.imageDir(input.image), input.image);
       writeLauncherImage(launcher.imageDir("mcp"), "mcp");
       fs.writeFileSync(path.join(launcher.imageDir("mcp"), "mcp.image"), "theirs");
-      return made();
+      return ok();
     };
 
     await expect(create(context, "mcp", { ...options, script: script(home) })).rejects.toMatchObject({

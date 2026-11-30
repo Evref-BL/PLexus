@@ -7,7 +7,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { findByName, readLauncherImage, scanImages } from "./imageStore.js";
+import { readImageDirectory, readImageRecord } from "./imageStore.js";
 import { launchLogPaths, pruneLaunchLogs, sweepLaunchLogs } from "./launchLogs.js";
 import type { LaunchReport, StartImageInput, StartImageResult } from "./models.js";
 import type { Profile } from "./profile.js";
@@ -16,14 +16,19 @@ import { ensureVm, imageVmId } from "./vms.js";
 export async function startImage(
   profile: Profile,
   input: StartImageInput,
-  options: { staging: () => string; timeoutMs: number },
+  options: {
+    staging: () => string;
+    timeoutMs: number;
+    /** Told when a detached VM this start started ends. */
+    onExit?: (pid: number) => void;
+  },
 ): Promise<StartImageResult> {
   const startTime = Date.now();
-  const entry = findByName(scanImages(profile.imagesDir).images, input.image);
+  const entry = readImageDirectory(profile.imagesDir, input.image);
   if (entry === undefined) {
     return failed(`There is no image ${input.image} in ${profile.imagesDir}.`);
   }
-  const image = readLauncherImage(entry);
+  const image = readImageRecord(entry);
   const vmId = imageVmId(image);
   if (vmId === undefined) {
     return failed(
@@ -35,15 +40,12 @@ export async function startImage(
 
   let vm: Awaited<ReturnType<typeof ensureVm>>;
   try {
-    vm = await ensureVm(profile.vmsDir, vmId, options.staging());
+    vm = await ensureVm(profile.vmsDir, vmId, options.staging(), input.timeoutMs);
   } catch (error) {
     return failed(`Could not install VM ${vmId}: ${error instanceof Error ? error.message : String(error)}`);
   }
 
   const report: LaunchReport = {
-    imagePath: entry.imagePath,
-    displayMode: input.displayMode,
-    vmPath: vm.vmPath,
     vmId,
     vmDirectory: vm.vmDirectory,
     vmUpdated: vm.installed,
@@ -55,14 +57,13 @@ export async function startImage(
   ];
   const cwd = path.dirname(entry.imagePath);
   return input.detached
-    ? runDetached(profile, entry.name, startTime, vm.vmPath, args, cwd, report)
+    ? runDetached(profile, entry.name, startTime, vm.vmPath, args, cwd, report, input.displayMode, options.onExit)
     : runWaited(vm.vmPath, args, cwd, report, options.timeoutMs);
 }
 
-// A detached child outlives this call and its error event arrives after the
-// answer, so the one moment a launch can be told from a failure to launch is
-// right after spawn: no pid means nothing runs.
-function runDetached(
+// A detached child outlives this call, so the start answers once the system
+// started it, or said why it could not.
+async function runDetached(
   profile: Profile,
   imageName: string,
   startTime: number,
@@ -70,7 +71,9 @@ function runDetached(
   args: string[],
   cwd: string,
   report: LaunchReport,
-): StartImageResult {
+  displayMode: StartImageInput["displayMode"],
+  onExit: ((pid: number) => void) | undefined,
+): Promise<StartImageResult> {
   const logs = launchLogPaths(profile.logsDir, imageName, startTime);
   fs.mkdirSync(profile.logsDir, { recursive: true });
   const stdoutFd = fs.openSync(logs.stdoutPath, "a");
@@ -78,22 +81,35 @@ function runDetached(
   let result: StartImageResult;
   try {
     stderrFd = fs.openSync(logs.stderrPath, "a");
-    const child = spawn(command, args, {
-      cwd,
-      detached: true,
-      stdio: ["ignore", stdoutFd, stderrFd],
-      windowsHide: true,
-    });
-    child.on("error", () => {
-      // Reported by the missing pid below, or by the start's wait.
-    });
-    child.unref();
+    let child: ReturnType<typeof spawn> | undefined;
+    let failure: Error | undefined;
+    try {
+      child = spawn(command, args, {
+        cwd,
+        detached: true,
+        stdio: ["ignore", stdoutFd, stderrFd],
+        // Hidden, a Windows VM would hide the window an interactive start shows.
+        windowsHide: displayMode === "headless",
+      });
+      const spawned = child;
+      failure = await new Promise<Error | undefined>((resolve) => {
+        spawned.once("spawn", () => resolve(undefined));
+        spawned.once("error", resolve);
+      });
+    } catch (error) {
+      failure = error instanceof Error ? error : new Error(String(error));
+    }
+    const pid = child?.pid;
+    if (child !== undefined && pid !== undefined && failure === undefined) {
+      child.once("exit", () => onExit?.(pid));
+      child.unref();
+    }
     result =
-      child.pid === undefined
-        ? failed(`The VM ${command} did not start.`)
+      failure !== undefined || pid === undefined
+        ? failed(`The VM ${command} did not start${failure ? `: ${failure.message}` : "."}`)
         : {
             ok: true,
-            launch: { ...report, pid: child.pid, logs: { stdout: logs.stdoutPath, stderr: logs.stderrPath } },
+            launch: { ...report, pid, logs: { stdout: logs.stdoutPath, stderr: logs.stderrPath } },
           };
   } finally {
     fs.closeSync(stdoutFd);
@@ -108,6 +124,10 @@ function runDetached(
 
 /** How long a waited start reads the output of a VM that ended. */
 const outputGraceMs = 2_000;
+/** How long a VM asked to stop has before it is killed. */
+const killGraceMs = 5_000;
+/** How much of each output a waited start keeps: its end, where the VM says why it stopped. */
+const outputKeptChars = 64 * 1024;
 
 function runWaited(
   command: string,
@@ -124,33 +144,32 @@ function runWaited(
       resolve(failed(`The VM ${command} did not start: ${error instanceof Error ? error.message : String(error)}`));
       return;
     }
-    let stdout = "";
-    let stderr = "";
-    let timedOut = false;
-    const timeout = setTimeout(() => {
-      timedOut = true;
-      child.kill();
-    }, timeoutMs);
+    const output = { stdout: "", stderr: "" };
+    const keep = (stream: "stdout" | "stderr") => (chunk: string) => {
+      const text = output[stream] + chunk;
+      output[stream] = text.length > outputKeptChars ? text.slice(-outputKeptChars) : text;
+    };
     child.stdout?.setEncoding("utf8");
     child.stderr?.setEncoding("utf8");
-    child.stdout?.on("data", (chunk: string) => {
-      stdout += chunk;
-    });
-    child.stderr?.on("data", (chunk: string) => {
-      stderr += chunk;
-    });
+    child.stdout?.on("data", keep("stdout"));
+    child.stderr?.on("data", keep("stderr"));
+
     let settled = false;
-    let afterExit: NodeJS.Timeout | undefined;
+    let timedOut = false;
+    const timers: NodeJS.Timeout[] = [];
+    const later = (ms: number, action: () => void) => timers.push(setTimeout(action, ms));
+    // The pipes go with the answer: a process the VM started may hold them.
     const settle = (result: StartImageResult) => {
       if (!settled) {
         settled = true;
-        clearTimeout(timeout);
-        clearTimeout(afterExit);
+        timers.forEach(clearTimeout);
+        child.stdout?.destroy();
+        child.stderr?.destroy();
         resolve(result);
       }
     };
     const finish = (exitCode: number | null, signal: NodeJS.Signals | null) => {
-      const launch = { ...report, output: { stdout, stderr } };
+      const launch = { ...report, output: { ...output } };
       if (timedOut) {
         settle({ ...failed(`The VM was stopped after ${duration(timeoutMs)}.`), launch });
       } else if (exitCode !== 0) {
@@ -162,17 +181,23 @@ function runWaited(
         settle({ ok: true, launch });
       }
     };
+    // Asked to stop first, then killed: a VM may ignore the request, and the
+    // answer comes whatever it does.
+    later(timeoutMs, () => {
+      timedOut = true;
+      child.kill();
+      later(killGraceMs, () => {
+        child.kill("SIGKILL");
+        later(outputGraceMs, () => finish(null, "SIGKILL"));
+      });
+    });
     child.on("error", (error) => {
       settle(failed(`The VM ${command} did not start: ${error.message}`));
     });
     // Its output ends once every process holding it ends: a process the VM
     // started may outlive it, so the answer does not wait for that long.
     child.on("exit", (exitCode, signal) => {
-      afterExit = setTimeout(() => {
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-        finish(exitCode, signal);
-      }, outputGraceMs);
+      later(outputGraceMs, () => finish(exitCode, signal));
     });
     child.on("close", finish);
   });

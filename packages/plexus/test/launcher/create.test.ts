@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { createImageFromTemplate } from "../../src/launcher/create.js";
-import { readLauncherImage, scanImages } from "../../src/launcher/imageStore.js";
+import { readImageRecord, scanImages } from "../../src/launcher/imageStore.js";
 import { tempHome } from "../support/fakeLauncher.js";
 import { stubDownloads } from "../support/fetchStub.js";
 import { zipArchive, type ZipEntry } from "../support/zip.js";
@@ -52,8 +52,8 @@ describe("an image made from a template", () => {
 
     await createImageFromTemplate(imagesDir, "dev", pharo, staging);
 
-    const [entry] = scanImages(imagesDir).images;
-    expect(readLauncherImage(entry)).toMatchObject({
+    const [entry] = scanImages(imagesDir);
+    expect(readImageRecord(entry)).toMatchObject({
       name: "dev",
       pharoVersion: "14.0",
       template: { name: pharo.name, url: pharo.url },
@@ -79,7 +79,34 @@ describe("an image made from a template", () => {
     expect(fs.readFileSync(path.join(directory, "moose it's.image"), "utf8")).toBe("moose");
     // No pharo.version in the archive: the template's name gives it, for the VM.
     expect(fs.readFileSync(path.join(directory, "pharo.version"), "utf8")).toBe("130");
-    expect(readLauncherImage(scanImages(imagesDir).images[0]).template).toEqual({ name: moose.name, url: moose.url });
+    expect(readImageRecord(scanImages(imagesDir)[0]).template).toEqual({ name: moose.name, url: moose.url });
+  });
+
+  it("takes no macOS metadata file for an image", async () => {
+    const { imagesDir, staging } = setup();
+    stubDownloads({
+      [pharo.url]: zipArchive([
+        { name: "Pharo.image", content: "image" },
+        { name: "._Pharo.image", content: "resource fork" },
+      ]),
+    });
+
+    await createImageFromTemplate(imagesDir, "dev", pharo, staging);
+
+    expect(fs.readFileSync(path.join(imagesDir, "dev", "dev.image"), "utf8")).toBe("image");
+  });
+
+  it("writes its template in STON that reads back, quotes and backslashes included", async () => {
+    const { imagesDir, staging } = setup();
+    const odd = { name: "Ada's \\ Pharo 14", url: "https://example.org/it's.zip" };
+    stubDownloads({ [odd.url]: zipArchive([{ name: "Pharo.image", content: "image" }]) });
+
+    await createImageFromTemplate(imagesDir, "dev", odd, staging);
+
+    expect(fs.readFileSync(path.join(imagesDir, "dev", "meta-inf.ston"), "utf8")).toContain(
+      "#name : 'Ada\\'s \\\\ Pharo 14'",
+    );
+    expect(readImageRecord(scanImages(imagesDir)[0]).template).toEqual(odd);
   });
 
   it("gets an empty changes file when the archive has none", async () => {

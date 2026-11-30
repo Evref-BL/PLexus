@@ -4,6 +4,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { stonString } from "../../src/launcher/ston.js";
 
 /** The format number a 64-bit image header starts with, little-endian. */
 export const imageFormat64 = 68021;
@@ -40,10 +41,6 @@ export function writeImage(imagesDir: string, name: string, fixture: ImageFixtur
   }
 
   return imagePath;
-}
-
-function stonString(value: string): string {
-  return `'${value.replaceAll("'", "''")}'`;
 }
 
 /** meta-inf.ston as Pharo Launcher's `image create` writes it: the template alone. */

@@ -34,11 +34,6 @@ export function ok<T = undefined>(data?: T): LauncherResult<T> {
   return { ok: true, ...(data === undefined ? {} : { data }) };
 }
 
-/** A create that made its image. */
-export function made(): LauncherResult {
-  return ok();
-}
-
 export function failed(diagnostic: string): LauncherResult<never> {
   return { ok: false, diagnostic };
 }
@@ -63,7 +58,7 @@ export class FakeLauncher implements LauncherPort {
   prepareAnswer?: Answer<StartImageInput>;
   launchAnswer?: Answer<StartImageInput>;
   /** What fetching the catalog answers, instead of `templatesByCategory`. */
-  catalogAnswer?: () => LauncherResult<{ catalog: Catalog; kept?: string }>;
+  catalogAnswer?: () => LauncherResult<Catalog>;
 
   constructor(readonly home: string) {}
 
@@ -86,7 +81,6 @@ export class FakeLauncher implements LauncherPort {
       pid,
       commandLine: `${pid} "${commandLine}"`,
       imagePath,
-      imageName: path.basename(imagePath, ".image"),
     };
     this.processes.push(vm);
     return vm;
@@ -98,7 +92,7 @@ export class FakeLauncher implements LauncherPort {
       return this.createAnswer(input);
     }
     writeLauncherImage(this.imageDir(input.image), input.image, input.template);
-    return made();
+    return ok();
   }
 
   async startImage(input: StartImageInput): Promise<StartImageResult> {
@@ -147,17 +141,15 @@ export class FakeLauncher implements LauncherPort {
     return ok();
   }
 
-  async catalog(input?: { refresh?: boolean }): Promise<LauncherResult<{ catalog: Catalog; kept?: string }>> {
+  async catalog(input?: { refresh?: boolean }): Promise<LauncherResult<Catalog>> {
     this.calls.push({ method: "catalog", input });
     return (
       this.catalogAnswer?.() ??
       ok({
-        catalog: {
-          groups: Object.entries(this.templatesByCategory).map(([name, templates]) => ({
-            name,
-            templates: templates.map((template) => ({ name: template, url: `https://example.org/${template}.zip` })),
-          })),
-        },
+        groups: Object.entries(this.templatesByCategory).map(([name, templates]) => ({
+          name,
+          templates: templates.map((template) => ({ name: template, url: `https://example.org/${template}.zip` })),
+        })),
       })
     );
   }
@@ -172,9 +164,6 @@ export function launched(pid: number, home: string): StartImageResult {
   return {
     ...ok(),
     launch: {
-      imagePath: path.join(home, "profiles", "images", "x", "x.image"),
-      displayMode: "headless",
-      vmPath: "/vms/140-x64/Pharo",
       vmId: "140-x64",
       vmDirectory: "/vms/140-x64",
       vmUpdated: false,

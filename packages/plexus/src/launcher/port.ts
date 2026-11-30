@@ -10,17 +10,18 @@ import fs from "node:fs";
 import path from "node:path";
 import { tmpRoot } from "../home.js";
 import { ownedName } from "../images/store.js";
-import { hasCatalog, readCatalog, findTemplate, updateCatalog } from "./catalog.js";
+import { findTemplate, hasCatalog, readCatalog, updateCatalog } from "./catalog.js";
 import { createImageFromTemplate } from "./create.js";
 import { processesOfImages, scanImages } from "./imageStore.js";
 import { startImage } from "./launch.js";
 import { removeLaunchLogs } from "./launchLogs.js";
 import type {
   Catalog,
+  CatalogTemplate,
   CreateImageInput,
+  LaunchReport,
   LauncherProcess,
   LauncherResult,
-  LaunchReport,
   StartImageInput,
   StartImageResult,
 } from "./models.js";
@@ -28,23 +29,24 @@ import { listNativeProcesses } from "./processTools.js";
 import { homeProfile, homeTemplateSources } from "./profile.js";
 import { vmRenewalHint } from "./vmRenewal.js";
 
-export type { LauncherProcess, LauncherResult } from "./models.js";
+export type { LauncherProcess, LauncherResult, StartImageResult } from "./models.js";
 
 /** What PLexus asks of its launcher. Tests give a fake one. */
 export interface LauncherPort {
   /**
    * The template catalog: the one the home keeps, fetched first when it has
    * none or `refresh` asks for the current one. A refresh that fails keeps
-   * the list the home has, and `kept` says why it was not renewed.
+   * the list the home has.
    */
-  catalog(input?: { refresh?: boolean }): Promise<LauncherResult<{ catalog: Catalog; kept?: string }>>;
+  catalog(input?: { refresh?: boolean }): Promise<LauncherResult<Catalog>>;
+  /** Makes an image from a template of the catalog, fetched again when it lacks it. */
   createImage(input: CreateImageInput): Promise<LauncherResult>;
   startImage(input: StartImageInput): Promise<StartImageResult>;
   /** Deletes the logs of a deleted image's starts. */
   deleteLaunchLogs(input: { image: string }): Promise<void>;
   /** The VMs running an image of the store. */
   listProcesses(): Promise<LauncherResult<{ processes: LauncherProcess[] }>>;
-  /** Kills a VM among those `listProcesses` sees. */
+  /** Kills a VM among those `listProcesses` sees, or one this port started. */
   killProcess(input: { pid: number }): Promise<LauncherResult>;
 }
 
@@ -58,27 +60,27 @@ export function openLauncherPort(home: string): LauncherPort {
   const staging = () => ownedName(path.join(tmpRoot(home), "launcher-"));
 
   const catalog: LauncherPort["catalog"] = async (input = {}) => {
-    let kept: string | undefined;
     if (input.refresh === true || !hasCatalog(sources)) {
       try {
-        kept = (await updateCatalog(sources)).kept;
+        await updateCatalog(sources, staging());
       } catch (error) {
         return failed(`Could not fetch the template catalog: ${message(error)}`);
       }
     }
     try {
-      return {
-        ok: true,
-        data: { catalog: readCatalog(fs.readFileSync(sources, "utf8")), ...(kept === undefined ? {} : { kept }) },
-      };
+      return { ok: true, data: readCatalog(fs.readFileSync(sources, "utf8")) };
     } catch (error) {
       return failed(`Could not read the template catalog ${sources}: ${message(error)}`);
     }
   };
 
+  // The VMs this port started: a failed start kills its own even when the
+  // process list does not show it on the image.
+  const started = new Set<number>();
+
   const listProcesses: LauncherPort["listProcesses"] = async () => {
     try {
-      const images = scanImages(profile.imagesDir).images;
+      const images = scanImages(profile.imagesDir);
       const processes = images.length === 0 ? [] : processesOfImages(images, await listNativeProcesses());
       return { ok: true, data: { processes } };
     } catch (error) {
@@ -89,11 +91,17 @@ export function openLauncherPort(home: string): LauncherPort {
   return {
     catalog,
     createImage: async (input) => {
-      const current = await catalog();
-      if (!current.ok || current.data === undefined) {
-        return failed(current.diagnostic ?? "Could not read the template catalog.");
+      let template: CatalogTemplate | undefined;
+      for (const refresh of [false, true]) {
+        const current = await catalog({ refresh });
+        if (!current.ok || current.data === undefined) {
+          return failed(current.diagnostic ?? "Could not read the template catalog.");
+        }
+        template = findTemplate(current.data, input.template, input.category);
+        if (template !== undefined) {
+          break;
+        }
       }
-      const template = findTemplate(current.data.catalog, input.template, input.category);
       if (template === undefined) {
         return failed(`The catalog has no template ${input.template} in ${input.category}.`);
       }
@@ -104,16 +112,29 @@ export function openLauncherPort(home: string): LauncherPort {
         return failed(`Could not create ${input.image} from ${template.name}: ${message(error)}`);
       }
     },
-    startImage: (input) => startImage(profile, input, { staging, timeoutMs: longCommandTimeoutMs }),
+    startImage: async (input) => {
+      const result = await startImage(profile, input, {
+        staging,
+        timeoutMs: longCommandTimeoutMs,
+        // Once it ended, its pid may be another program's.
+        onExit: (pid) => started.delete(pid),
+      });
+      if (result.launch?.pid !== undefined) {
+        started.add(result.launch.pid);
+      }
+      return result;
+    },
     deleteLaunchLogs: async (input) => removeLaunchLogs(profile.logsDir, profile.imagesDir, input.image),
     listProcesses,
     killProcess: async ({ pid }) => {
-      const listed = await listProcesses();
-      if (!listed.ok) {
-        return failed(listed.diagnostic ?? "Could not list the processes.");
-      }
-      if (!listed.data?.processes.some((process) => process.pid === pid)) {
-        return failed(`No VM of an image of the store has pid ${pid}.`);
+      if (!started.has(pid)) {
+        const listed = await listProcesses();
+        if (!listed.ok) {
+          return failed(listed.diagnostic ?? "Could not list the processes.");
+        }
+        if (!listed.data?.processes.some((process) => process.pid === pid)) {
+          return failed(`No VM of an image of the store has pid ${pid}.`);
+        }
       }
       try {
         process.kill(pid);
@@ -146,35 +167,24 @@ function trimmed(text: string): string {
  * What went wrong, trimmed. A start whose VM stopped with its own
  * fatal-error report also says how to renew that VM.
  */
-export function launcherFailureMessage(result: LauncherResult<unknown>): string {
-  const detail = [result.diagnostic, result.action]
-    .filter((part): part is string => part !== undefined && part.trim().length > 0)
-    .map(trimmed)
-    .join(" ");
-  const message = detail || "The launcher failed without saying why.";
-  const launch = launchOf(result);
-  const renewal = launch?.output
-    ? vmRenewalHint(`${launch.output.stdout}\n${launch.output.stderr}`, launch)
-    : undefined;
+export function failureMessage(result: { diagnostic?: string; launch?: LaunchReport }): string {
+  const message = trimmed(result.diagnostic ?? "") || "It failed without saying why.";
+  const output = result.launch?.output;
+  const renewal = output ? vmRenewalHint(`${output.stdout}\n${output.stderr}`, result.launch!) : undefined;
   return renewal ? `${message}\n${renewal}` : message;
 }
 
-/** What a start ran: which VM, its pid, its logs, its output. */
-export function launchOf(result: unknown): LaunchReport | undefined {
-  return isRecord(result) && isRecord(result.launch) ? (result.launch as unknown as LaunchReport) : undefined;
-}
-
 /** The VM a detached start started. */
-export function launchedPid(result: unknown): number | undefined {
-  return launchOf(result)?.pid;
+export function launchedPid(result: StartImageResult): number | undefined {
+  return result.launch?.pid;
 }
 
 /**
  * The end of what a waited start's VM wrote, where it says why it stopped:
  * its errors first, then its output, each trimmed like a diagnostic.
  */
-export function launchOutputTail(result: unknown): string[] {
-  const output = launchOf(result)?.output;
+export function launchOutputTail(result: StartImageResult): string[] {
+  const output = result.launch?.output;
   if (!output) {
     return [];
   }
@@ -193,8 +203,8 @@ export function launchOutputTail(result: unknown): string[] {
 }
 
 /** The log files a detached start writes the VM's output to. */
-export function launchLogPaths(result: unknown): string[] {
-  const logs = launchOf(result)?.logs;
+export function launchLogPaths(result: StartImageResult): string[] {
+  const logs = result.launch?.logs;
   return logs ? [...new Set([logs.stdout, logs.stderr])] : [];
 }
 
@@ -202,9 +212,8 @@ export function launchLogPaths(result: unknown): string[] {
  * What a detached start's logs say about a VM that stopped: the renewal hint
  * when it stopped with its own fatal-error report, or nothing.
  */
-export function exitedLaunchHint(result: unknown, logPaths: readonly string[]): string | undefined {
-  const launch = launchOf(result);
-  return launch ? vmRenewalHint(logPaths.map(logTail).join("\n"), launch) : undefined;
+export function exitedLaunchHint(result: StartImageResult, logPaths: readonly string[]): string | undefined {
+  return result.launch ? vmRenewalHint(logPaths.map(logTail).join("\n"), result.launch) : undefined;
 }
 
 // The end of a log, where a VM that stopped wrote why. A log that is gone says
@@ -225,8 +234,4 @@ function logTail(logPath: string): string {
   } catch {
     return "";
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }

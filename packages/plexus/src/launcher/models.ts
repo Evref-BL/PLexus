@@ -5,31 +5,17 @@
 
 /**
  * What an operation did. `diagnostic` says why it failed, whenever `ok` is
- * false and only then; `action`, what to do about it, when something can be
- * done.
+ * false and only then.
  */
 export interface LauncherResult<T = undefined> {
   ok: boolean;
   data?: T;
   diagnostic?: string;
-  action?: string;
-}
-
-/** A directory of the store that is not an image, and what it lacks. */
-export interface NotAnImage {
-  name: string;
-  directory: string;
-  /** Whether it holds `<name>.image`. */
-  hasImage: boolean;
-  /** Whether it holds `<name>.changes`. */
-  hasChanges: boolean;
 }
 
 /** An image of the store, as its files describe it. */
-export interface LauncherImage {
+export interface ImageRecord {
   name: string;
-  /** `<store>/D/D.image`, as the store is spelled, not real. */
-  imagePath: string;
   /**
    * The Pharo version as Pharo says it, `13.0`: read from meta-inf.ston's
    * `#pharoVersion`, else `D/pharo.version`, which writes `130`.
@@ -41,19 +27,14 @@ export interface LauncherImage {
   template?: { name: string; url?: string };
   /** The VM of meta-inf.ston's first launch configuration. */
   vmId?: string;
-  /** When `D.image` was last written: ISO 8601, UTC, whole seconds. */
-  modified: string;
 }
 
 /** A VM running an image of the store. */
 export interface LauncherProcess {
   pid: number;
   commandLine: string;
-  executablePath?: string;
-  /** `<store>/D/D.image`, as the command line names it. */
+  /** `<store>/D/D.image`, as the store spells it. */
   imagePath: string;
-  /** `D`, as the store spells it. */
-  imageName: string;
 }
 
 /** A template of the catalog. */
@@ -74,16 +55,12 @@ export interface Catalog {
 }
 
 /**
- * What a start ran: the image, the VM, whether the start installed that VM,
- * and either the pid and log files of a detached start or the output of one
- * that waited.
+ * What a start ran: the VM, whether the start installed it, and either the
+ * pid and log files of a detached start or the output of one that waited.
  */
 export interface LaunchReport {
-  imagePath: string;
-  displayMode: "headless" | "interactive";
-  vmPath: string;
   vmId: string;
-  /** The VM's slot: its directory among the VMs, which holds `vmPath`. */
+  /** The VM's slot: its directory among the VMs. */
   vmDirectory: string;
   /** Whether this start installed the VM first. */
   vmUpdated: boolean;
@@ -107,4 +84,6 @@ export interface StartImageInput {
   script?: string;
   detached: boolean;
   displayMode: "headless" | "interactive";
+  /** How long installing the image's VM may take, when its slot is empty. */
+  timeoutMs?: number;
 }

@@ -11,40 +11,29 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import type { LauncherImage, LauncherProcess, NotAnImage } from "./models.js";
+import type { ImageRecord, LauncherProcess } from "./models.js";
 import type { NativeProcess } from "./processTools.js";
 import {
   firstObjectOpen,
+  listElements,
   objectFields,
   stonFields,
   stringValue,
   urlValue,
 } from "./ston.js";
 
-/** An image, as the cheap pass reads it: its name and its files. */
+/** An image of the store: its name and its files. */
 export interface ImageEntry {
   name: string;
   directory: string;
   imagePath: string;
-  /** When `D.image` was last written: ISO 8601, UTC, whole seconds. */
-  modified: string;
 }
 
-export interface ImageScan {
-  imagesDir: string;
-  exists: boolean;
-  /** In name order, by code point. */
-  images: ImageEntry[];
-  /** In name order, by code point. */
-  notImages: NotAnImage[];
-}
-
-function fileStat(filePath: string): fs.Stats | undefined {
+function isFile(filePath: string): boolean {
   try {
-    const stat = fs.statSync(filePath);
-    return stat.isFile() ? stat : undefined;
+    return fs.statSync(filePath).isFile();
   } catch {
-    return undefined;
+    return false;
   }
 }
 
@@ -64,151 +53,36 @@ function readTextFile(filePath: string): string | undefined {
   }
 }
 
-function isoSeconds(date: Date): string {
-  return new Date(Math.floor(date.getTime() / 1000) * 1000)
-    .toISOString()
-    .replace(/\.\d{3}Z$/, "Z");
-}
-
-/** What the directory `name` of the images directory is. */
-export type ImageDirectory =
-  | { kind: "image"; image: ImageEntry }
-  | { kind: "not-an-image"; notAnImage: NotAnImage }
-  | { kind: "missing"; directory: string };
-
-/** Reads one directory of the images directory, under exactly this name. */
-export function readImageDirectory(
-  imagesDir: string,
-  name: string,
-): ImageDirectory {
+/** The image directory `name` of the images directory holds, if it holds one. */
+export function readImageDirectory(imagesDir: string, name: string): ImageEntry | undefined {
   const directory = path.join(imagesDir, name);
-  if (!isDirectory(directory)) {
-    return { kind: "missing", directory };
-  }
-
   const imagePath = path.join(directory, `${name}.image`);
-  const image = fileStat(imagePath);
-  const hasChanges = fileStat(path.join(directory, `${name}.changes`)) !== undefined;
-  if (image && hasChanges) {
-    return {
-      kind: "image",
-      image: { name, directory, imagePath, modified: isoSeconds(image.mtime) },
-    };
-  }
-
-  return {
-    kind: "not-an-image",
-    notAnImage: { name, directory, hasImage: image !== undefined, hasChanges },
-  };
-}
-
-/** Compares names by code point, which `<` on strings does not for every one. */
-export function compareCodePoints(left: string, right: string): number {
-  let i = 0;
-  let j = 0;
-  while (i < left.length && j < right.length) {
-    const a = left.codePointAt(i)!;
-    const b = right.codePointAt(j)!;
-    if (a !== b) {
-      return a - b;
-    }
-    i += a > 0xffff ? 2 : 1;
-    j += b > 0xffff ? 2 : 1;
-  }
-
-  return left.length - i - (right.length - j);
-}
-
-function byName(left: { name: string }, right: { name: string }): number {
-  return compareCodePoints(left.name, right.name);
+  return isFile(imagePath) && isFile(path.join(directory, `${name}.changes`))
+    ? { name, directory, imagePath }
+    : undefined;
 }
 
 /**
- * The cheap pass: every directory of the images directory, as an image or not,
- * with no metadata. A hidden directory is skipped, which the Launcher does
- * not do: those are this server's temporary copies (`.<name>.copy-….tmp`).
+ * The images of the images directory. A hidden directory is skipped, which
+ * the Launcher does not do: no image name starts with a dot.
  */
-export function scanImages(imagesDir: string): ImageScan {
+export function scanImages(imagesDir: string): ImageEntry[] {
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(imagesDir, { withFileTypes: true });
   } catch {
-    return {
-      imagesDir,
-      exists: fs.existsSync(imagesDir),
-      images: [],
-      notImages: [],
-    };
+    return [];
   }
-
-  const images: ImageEntry[] = [];
-  const notImages: NotAnImage[] = [];
-  for (const entry of entries) {
-    if (entry.name.startsWith(".")) {
-      continue;
-    }
+  return entries.flatMap((entry) => {
     if (
-      !entry.isDirectory() &&
-      !(entry.isSymbolicLink() && isDirectory(path.join(imagesDir, entry.name)))
+      entry.name.startsWith(".") ||
+      !(entry.isDirectory() || (entry.isSymbolicLink() && isDirectory(path.join(imagesDir, entry.name))))
     ) {
-      continue;
+      return [];
     }
-
-    const read = readImageDirectory(imagesDir, entry.name);
-    if (read.kind === "image") {
-      images.push(read.image);
-    } else if (read.kind === "not-an-image") {
-      notImages.push(read.notAnImage);
-    }
-  }
-
-  return {
-    imagesDir,
-    exists: true,
-    images: images.sort(byName),
-    notImages: notImages.sort(byName),
-  };
-}
-
-/**
- * The one named exactly so, else the one whose name differs from it only in
- * case: the Launcher's `imageNamed:` and `hasImageNamed:` compare names
- * ignoring case.
- */
-export function findByName<T extends { name: string }>(
-  items: readonly T[],
-  name: string,
-): T | undefined {
-  const lower = name.toLowerCase();
-  return (
-    items.find((item) => item.name === name) ??
-    items.find((item) => item.name.toLowerCase() === lower)
-  );
-}
-
-/**
- * Those whose name contains the filter, case-sensitive, as the Launcher's
- * `includesSubstring:`.
- */
-export function filterByName<T extends { name: string }>(
-  items: readonly T[],
-  nameFilter: string | undefined,
-): T[] {
-  return nameFilter === undefined
-    ? [...items]
-    : items.filter((item) => item.name.includes(nameFilter));
-}
-
-/** What a directory lacks to be the image it is named after. */
-export function whatItLacks(
-  notAnImage: Pick<NotAnImage, "name" | "hasImage" | "hasChanges">,
-): string {
-  const { name, hasImage, hasChanges } = notAnImage;
-  if (!hasImage && !hasChanges) {
-    return `holds neither ${name}.image nor ${name}.changes`;
-  }
-
-  return hasImage ? `holds no ${name}.changes` : `holds no ${name}.image`;
+    const image = readImageDirectory(imagesDir, entry.name);
+    return image === undefined ? [] : [image];
+  });
 }
 
 // meta-inf.ston is read as the Launcher writes it, pretty-printed: `#key :
@@ -226,7 +100,7 @@ interface MetaInf {
 }
 
 /** What the Launcher records about an image, read from its meta-inf.ston. */
-export function readMetaInf(source: string): MetaInf {
+function readMetaInf(source: string): MetaInf {
   const open = firstObjectOpen(source);
   if (open < 0) {
     return {};
@@ -236,15 +110,15 @@ export function readMetaInf(source: string): MetaInf {
   const template = objectFields(fields.get("originTemplate"));
   const templateName = nonEmpty(stringValue(template?.get("name")));
   const templateUrl = nonEmpty(urlValue(template?.get("url")));
-  const configurations = fields.get("launchConfigurations");
-  const firstConfigurationOpen =
-    configurations === undefined ? -1 : firstObjectOpen(configurations);
-  const vm =
-    firstConfigurationOpen < 0
-      ? undefined
-      : objectFields(
-          stonFields(configurations!, firstConfigurationOpen).get("vm"),
-        );
+  // The configuration Pharo Launcher launches with: its `Default` one.
+  const configurations = listElements(fields.get("launchConfigurations")).flatMap((element) => {
+    const configuration = objectFields(element);
+    return configuration === undefined ? [] : [configuration];
+  });
+  const launchedWith =
+    configurations.find((configuration) => stringValue(configuration.get("name")) === "Default") ??
+    configurations[0];
+  const vm = objectFields(launchedWith?.get("vm"));
   const pharoVersion = nonEmpty(stringValue(fields.get("pharoVersion")));
   const architecture = nonEmpty(stringValue(fields.get("architecture")));
   const vmId = nonEmpty(stringValue(vm?.get("id")));
@@ -264,7 +138,7 @@ export function readMetaInf(source: string): MetaInf {
  * little-endian, are its format (`PhLVirtualMachineManager class>>imageFormat64bits`,
  * `imageFormat32bits`, `imageFormatPreSpur`).
  */
-export function headerArchitecture(imagePath: string): "64" | "32" | undefined {
+function headerArchitecture(imagePath: string): "64" | "32" | undefined {
   let descriptor: number | undefined;
   try {
     descriptor = fs.openSync(imagePath, "r");
@@ -297,11 +171,10 @@ export function pharoVersionText(raw: string | undefined): string | undefined {
 }
 
 /**
- * The full pass, for one image: what its meta-inf.ston, its pharo.version and
- * its header say. A missing or unreadable file leaves its fields out, and
- * `pids` is left out: no process is listed.
+ * What an image's files say of it: its meta-inf.ston, its pharo.version and
+ * its header. A missing or unreadable file leaves its fields out.
  */
-export function readLauncherImage(entry: ImageEntry): LauncherImage {
+export function readImageRecord(entry: ImageEntry): ImageRecord {
   const metaInfSource = readTextFile(path.join(entry.directory, "meta-inf.ston"));
   const metaInf = metaInfSource === undefined ? {} : readMetaInf(metaInfSource);
   const pharoVersion = pharoVersionText(
@@ -313,12 +186,10 @@ export function readLauncherImage(entry: ImageEntry): LauncherImage {
 
   return {
     name: entry.name,
-    imagePath: entry.imagePath,
     ...(pharoVersion ? { pharoVersion } : {}),
     ...(architecture ? { architecture } : {}),
     ...(metaInf.template ? { template: metaInf.template } : {}),
     ...(metaInf.vmId ? { vmId: metaInf.vmId } : {}),
-    modified: entry.modified,
   };
 }
 
@@ -375,17 +246,13 @@ function realPath(filePath: string): string | undefined {
  * path as the reader built it: a VM runs image `D` when its command line names
  * `<images>/D/D.image`, as built or as its real path. When it names several
  * images, it runs the first it names: a VM's own image comes before its
- * script and the script's arguments. In image name order, then pid.
+ * script and the script's arguments.
  */
 export function processesOfImages(
   images: readonly ImageEntry[],
   processes: readonly NativeProcess[],
   platform: NodeJS.Platform = process.platform,
 ): LauncherProcess[] {
-  if (processes.length === 0 || images.length === 0) {
-    return [];
-  }
-
   const spellings = images.map((image) => {
     const real = realPath(image.imagePath);
     return {
@@ -407,13 +274,7 @@ export function processesOfImages(
           }
         }
       }
-      return match
-        ? [{ ...process, imagePath: match.image.imagePath, imageName: match.image.name }]
-        : [];
+      return match ? [{ ...process, imagePath: match.image.imagePath }] : [];
     })
-    .sort(
-      (left, right) =>
-        compareCodePoints(left.imageName, right.imageName) ||
-        left.pid - right.pid,
-    );
+    .sort((left, right) => left.pid - right.pid);
 }

@@ -2,15 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  compareCodePoints,
-  filterByName,
-  findByName,
   pharoVersionText,
   processesOfImages,
   readImageDirectory,
-  readLauncherImage,
+  readImageRecord,
   scanImages,
-  whatItLacks,
   whereCommandLineNamesFile,
 } from "../../src/launcher/imageStore.js";
 import { tempHome } from "../support/fakeLauncher.js";
@@ -35,15 +31,13 @@ describe("the store's reader", () => {
       pharoVersion: "140\n",
     });
 
-    const [entry] = scanImages(imagesDir).images;
+    const [entry] = scanImages(imagesDir);
 
-    expect(readLauncherImage(entry!)).toEqual({
+    expect(readImageRecord(entry!)).toEqual({
       name: "base",
-      imagePath: path.join(imagesDir, "base", "base.image"),
       pharoVersion: "14.0",
       architecture: "64",
       template: { name: nextStable, url: nextStableUrl },
-      modified: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/),
     });
   });
 
@@ -62,7 +56,7 @@ describe("the store's reader", () => {
       format: 6521,
     });
 
-    const image = readLauncherImage(scanImages(imagesDir).images[0]!);
+    const image = readImageRecord(scanImages(imagesDir)[0]!);
 
     expect(image).toMatchObject({
       name: "gui",
@@ -74,15 +68,45 @@ describe("the store's reader", () => {
     });
   });
 
+  it("takes the VM of the Default launch configuration, as Pharo Launcher launches with it", () => {
+    const imagesDir = tempHome();
+    const metaInf = guiMetaInf({
+      imageName: "gui",
+      pharoVersion: "130",
+      architecture: "64",
+      templateName: "Pharo 13.0 - 64bit (stable)",
+      url: "https://files.pharo.org/image/130/latest-64.zip",
+      vmId: "130-x64",
+    }).replace(
+      "#launchConfigurations : OrderedCollection [",
+      "#launchConfigurations : OrderedCollection [\n\t\tPhLLaunchConfiguration { #name : 'Debug', #vm : PhLVirtualMachine { #id : '120-x64' } },",
+    );
+    writeImage(imagesDir, "gui", { metaInf });
+
+    expect(readImageRecord(scanImages(imagesDir)[0]!).vmId).toBe("130-x64");
+  });
+
+  it("reads STON's escapes, and the doubled quotes earlier PLexus wrote", () => {
+    const imagesDir = tempHome();
+    writeImage(imagesDir, "escaped", {
+      metaInf: "PhLImage { #originTemplate : PhLRemoteTemplate { #name : 'Ada\\'s \\\\ build', #url : URL [ 'https://x/it''s.zip' ] } }",
+    });
+
+    expect(readImageRecord(scanImages(imagesDir)[0]!).template).toEqual({
+      name: "Ada's \\ build",
+      url: "https://x/it's.zip",
+    });
+  });
+
   it("reads the architecture off the header when meta-inf.ston has none", () => {
     const imagesDir = tempHome();
     writeImage(imagesDir, "spur32", { format: 6521 });
     writeImage(imagesDir, "prespur", { format: 6505 });
     writeImage(imagesDir, "unknown", { format: 1234 });
 
-    const images = scanImages(imagesDir).images.map(readLauncherImage);
+    const images = scanImages(imagesDir).map(readImageRecord);
 
-    expect(images.map((image) => [image.name, image.architecture])).toEqual([
+    expect(images.map((image) => [image.name, image.architecture]).sort()).toEqual([
       ["prespur", "32"],
       ["spur32", "32"],
       ["unknown", undefined],
@@ -96,110 +120,28 @@ describe("the store's reader", () => {
     expect(pharoVersionText(undefined)).toBeUndefined();
   });
 
-  it("tells an image from a directory that is not one, and says what it lacks", () => {
+  it("takes only a directory holding the image and changes files named after it", () => {
     const imagesDir = tempHome();
     // A hand copy: the files keep the name they were copied from.
     fs.mkdirSync(path.join(imagesDir, "pricing-backup"));
     fs.writeFileSync(path.join(imagesDir, "pricing-backup", "pricing.image"), "");
     fs.writeFileSync(path.join(imagesDir, "pricing-backup", "pricing.changes"), "");
     writeImage(imagesDir, "D", { changes: false });
-    writeImage(imagesDir, "MCP14 debug");
-    // A temporary copy, which a dot hides.
+    const imagePath = writeImage(imagesDir, "MCP14 debug");
+    // A hidden directory.
     writeImage(imagesDir, ".tmp-import.copy-1-2-0.tmp");
     fs.writeFileSync(path.join(imagesDir, "loose.image"), "");
 
-    const scan = scanImages(imagesDir);
-
-    expect(scan.images.map((image) => image.name)).toEqual(["MCP14 debug"]);
-    expect(scan.notImages).toEqual([
-      {
-        name: "D",
-        directory: path.join(imagesDir, "D"),
-        hasImage: true,
-        hasChanges: false,
-      },
-      {
-        name: "pricing-backup",
-        directory: path.join(imagesDir, "pricing-backup"),
-        hasImage: false,
-        hasChanges: false,
-      },
+    expect(scanImages(imagesDir)).toEqual([
+      { name: "MCP14 debug", directory: path.join(imagesDir, "MCP14 debug"), imagePath },
     ]);
-    expect(scan.notImages.map(whatItLacks)).toEqual([
-      "holds no D.changes",
-      "holds neither pricing-backup.image nor pricing-backup.changes",
-    ]);
-    expect(whatItLacks({ name: "x", hasImage: false, hasChanges: true })).toBe("holds no x.image");
+    expect(readImageDirectory(imagesDir, "MCP14 debug")?.imagePath).toBe(imagePath);
+    expect(readImageDirectory(imagesDir, "D")).toBeUndefined();
+    expect(readImageDirectory(imagesDir, "absent")).toBeUndefined();
   });
 
-  it("reads one directory under exactly the name it is given", () => {
-    const imagesDir = tempHome();
-    const imagePath = writeImage(imagesDir, "pricing");
-    writeImage(imagesDir, "D", { image: false });
-
-    expect(readImageDirectory(imagesDir, "pricing")).toEqual({
-      kind: "image",
-      image: {
-        name: "pricing",
-        directory: path.join(imagesDir, "pricing"),
-        imagePath,
-        modified: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/),
-      },
-    });
-    expect(readImageDirectory(imagesDir, "D")).toEqual({
-      kind: "not-an-image",
-      notAnImage: { name: "D", directory: path.join(imagesDir, "D"), hasImage: false, hasChanges: true },
-    });
-    expect(readImageDirectory(imagesDir, "absent")).toEqual({
-      kind: "missing",
-      directory: path.join(imagesDir, "absent"),
-    });
-  });
-
-  it("reports a directory that does not exist", () => {
-    const imagesDir = path.join(tempHome(), "absent");
-
-    expect(scanImages(imagesDir)).toEqual({
-      imagesDir,
-      exists: false,
-      images: [],
-      notImages: [],
-    });
-  });
-
-  it("filters names as the Launcher's includesSubstring:, case-sensitive", () => {
-    const imagesDir = tempHome();
-    for (const name of ["pricing", "pricing-2025", "tmp-import", "tmp-scratch", "base"]) {
-      writeImage(imagesDir, name);
-    }
-    const { images } = scanImages(imagesDir);
-    const names = (filter: string) => filterByName(images, filter).map((image) => image.name);
-
-    expect(names("pricing")).toEqual(["pricing", "pricing-2025"]);
-    expect(names("tmp-")).toEqual(["tmp-import", "tmp-scratch"]);
-    expect(names("Pricing")).toEqual([]);
-    expect(filterByName(images, undefined)).toHaveLength(5);
-  });
-
-  it("finds a name exactly, else ignoring case, as imageNamed: does", () => {
-    const imagesDir = tempHome();
-    writeImage(imagesDir, "pricing");
-    writeImage(imagesDir, "pricing-2025");
-    const { images } = scanImages(imagesDir);
-
-    expect(findByName(images, "Pricing")?.name).toBe("pricing");
-    expect(findByName(images, "pricing")?.name).toBe("pricing");
-    expect(findByName(images, "pric")).toBeUndefined();
-  });
-
-  it("sorts names by code point", () => {
-    expect(["b", "a", "B", "\u{1F600}", "\uFF5E"].sort(compareCodePoints)).toEqual([
-      "B",
-      "a",
-      "b",
-      "\uFF5E",
-      "\u{1F600}",
-    ]);
+  it("finds no image in a directory that does not exist", () => {
+    expect(scanImages(path.join(tempHome(), "absent"))).toEqual([]);
   });
 });
 
@@ -234,7 +176,7 @@ describe("a VM runs an image", () => {
   it("whose name holds a space, which ps prints unquoted", () => {
     const imagesDir = tempHome();
     const imagePath = writeImage(imagesDir, "MCP debug");
-    const { images } = scanImages(imagesDir);
+    const images = scanImages(imagesDir);
 
     const running = processesOfImages(
       images,
@@ -247,7 +189,6 @@ describe("a VM runs an image", () => {
         pid: 123,
         commandLine: `/x/vms/130-x64/Pharo.app/Contents/MacOS/Pharo ${imagePath}`,
         imagePath,
-        imageName: "MCP debug",
       },
     ]);
   });
@@ -258,11 +199,11 @@ describe("a VM runs an image", () => {
     const imagesDir = tempHome();
     writeImage(imagesDir, "pricing");
     const other = writeImage(imagesDir, "pricing-2025");
-    const { images } = scanImages(imagesDir);
+    const images = scanImages(imagesDir);
 
     const running = processesOfImages(images, [vmProcess(7, `/vm/Pharo --headless ${other}`)], "linux");
 
-    expect(running.map((vm) => [vm.pid, vm.imageName])).toEqual([[7, "pricing-2025"]]);
+    expect(running.map((vm) => [vm.pid, vm.imagePath])).toEqual([[7, other]]);
   });
 
   // A VM's own image comes before its script and the script's arguments.
@@ -270,7 +211,7 @@ describe("a VM runs an image", () => {
     const imagesDir = tempHome();
     const alpha = writeImage(imagesDir, "alpha");
     const zeta = writeImage(imagesDir, "zeta");
-    const { images } = scanImages(imagesDir);
+    const images = scanImages(imagesDir);
 
     const running = processesOfImages(
       images,
@@ -281,9 +222,9 @@ describe("a VM runs an image", () => {
       "linux",
     );
 
-    expect(running.map((vm) => [vm.pid, vm.imageName, vm.imagePath])).toEqual([
-      [8, "alpha", alpha],
-      [7, "zeta", zeta],
+    expect(running.map((vm) => [vm.pid, vm.imagePath])).toEqual([
+      [7, zeta],
+      [8, alpha],
     ]);
   });
 
@@ -292,20 +233,20 @@ describe("a VM runs an image", () => {
     const linked = path.join(tempHome(), "images");
     fs.symlinkSync(real, linked, "junction");
     writeImage(real, "stuck");
-    const { images } = scanImages(linked);
+    const images = scanImages(linked);
     const realImage = path.join(fs.realpathSync.native(real), "stuck", "stuck.image");
 
     const running = processesOfImages(images, [vmProcess(9, `/vm/Pharo ${realImage}`)], process.platform);
 
     expect(running).toMatchObject([
-      { pid: 9, imageName: "stuck", imagePath: path.join(linked, "stuck", "stuck.image") },
+      { pid: 9, imagePath: path.join(linked, "stuck", "stuck.image") },
     ]);
   });
 
   it("for none of them when no VM runs or there is no image", () => {
     const imagesDir = tempHome();
     const imagePath = writeImage(imagesDir, "pricing");
-    const { images } = scanImages(imagesDir);
+    const images = scanImages(imagesDir);
 
     expect(processesOfImages(images, [], "linux")).toEqual([]);
     expect(processesOfImages([], [vmProcess(7, `/vm/Pharo ${imagePath}`)], "linux")).toEqual([]);

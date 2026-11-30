@@ -4,17 +4,19 @@
  * slot is filled from files.pharo.org, where Pharo Launcher, the zeroconf
  * scripts and smalltalkCI fetch theirs.
  */
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { download } from "./download.js";
-import type { LauncherImage } from "./models.js";
+import { download, DownloadError } from "./download.js";
+import { removeQuietly, renameRetrying } from "./files.js";
+import type { ImageRecord } from "./models.js";
 import { unzip } from "./unzip.js";
 
 /** The VM of a Pharo version for a host (`PhLVmProvider>>urlTemplate`). */
 export function vmUrl(
   pharoVersion: string,
   platform: NodeJS.Platform = process.platform,
-  arch: string = process.arch,
+  arch: string = hostArch(),
 ): string | undefined {
   const os = { darwin: "Darwin", linux: "Linux", win32: "Windows" }[platform as string];
   const cpu =
@@ -24,20 +26,40 @@ export function vmUrl(
     : `https://files.pharo.org/get-files/${pharoVersion}/pharo-vm-${os}-${cpu}-stable.zip`;
 }
 
+// A slot's name, as Pharo Launcher names them: `140-x64`. Anything else an
+// image's metadata says is not taken as a directory name.
+const slotName = /^\d{2,3}-[A-Za-z0-9_]+$/;
+
+// The processor, not Node's: an x64 Node on Apple silicon runs translated,
+// and a VM for arm64 runs there without (`MacOSXPlatform>>hostArchitecture`).
+function hostArch(): string {
+  if (process.platform === "darwin" && process.arch === "x64") {
+    try {
+      if (execFileSync("/usr/sbin/sysctl", ["-in", "sysctl.proc_translated"], { encoding: "utf8" }).trim() === "1") {
+        return "arm64";
+      }
+    } catch {
+      // No such key: an Intel Mac.
+    }
+  }
+  return process.arch;
+}
+
 /**
  * The slot of the VM an image needs, `<version>-x64`: the one its last launch
  * by Pharo Launcher used, else its Pharo version, else what its template's
  * URL or name says. Undefined for an image whose version nothing tells, and
  * for a 32-bit one, which no VM of files.pharo.org's current layout runs.
  */
-export function imageVmId(image: LauncherImage): string | undefined {
-  if (image.vmId) {
-    return image.vmId;
-  }
+export function imageVmId(image: ImageRecord): string | undefined {
   if (image.architecture === "32") {
     return undefined;
   }
-  const version = image.pharoVersion?.replace(/^(\d+)\.(\d+)$/, "$1$2") ?? versionFromTemplate(image);
+  if (image.vmId && slotName.test(image.vmId)) {
+    return image.vmId;
+  }
+  const version =
+    image.pharoVersion?.replace(/^(\d+)\.(\d+)$/, "$1$2") ?? (image.template && versionFromTemplate(image.template));
   return version === undefined ? undefined : `${version}-x64`;
 }
 
@@ -46,24 +68,17 @@ export function slotVersion(vmId: string): string | undefined {
   return /^(\d{2,3})-/.exec(vmId)?.[1];
 }
 
-function versionFromTemplate(image: LauncherImage): string | undefined {
-  const fromUrl = image.template?.url?.match(/(?:^|[/-])(\d{2,3})(?:[./-]|$)/)?.[1];
-  if (fromUrl) {
-    return normalizedVersion(fromUrl);
-  }
-  const fromName = image.template?.name?.match(/\b(?:Pharo|Moose)\D*(\d{2,3}(?:\.\d+)?)/i)?.[1];
-  return fromName ? normalizedVersion(fromName) : undefined;
-}
-
-// "14" and "14.0" are 140, as "140" is.
-function normalizedVersion(value: string): string {
-  const numeric = /^(\d{2,3})(?:\.(\d+))?$/.exec(value.trim());
+/** The Pharo version a template's URL, else its name, says: `140`. */
+export function versionFromTemplate(template: { name: string; url?: string }): string | undefined {
+  const fromUrl = template.url?.match(/(?:^|[/-])(\d{2,3})(?:[./-]|$)/)?.[1];
+  const fromName = template.name.match(/\b(?:Pharo|Moose)\D*(\d{2,3}(?:\.\d+)?)/i)?.[1];
+  const numeric = /^(\d{2,3})(?:\.(\d+))?$/.exec(fromUrl ?? fromName ?? "");
   if (!numeric) {
-    return value.trim();
+    return undefined;
   }
-  const major = numeric[1];
-  const minor = numeric[2] ?? (major.length === 2 ? "0" : "");
-  return `${major}${minor}`;
+  // "14" and "14.0" are 140, as "140" is.
+  const [, major, minor] = numeric;
+  return `${major}${minor ?? (major.length === 2 ? "0" : "")}`;
 }
 
 /** The executable of a filled slot, if it holds one. */
@@ -74,7 +89,7 @@ export function vmExecutable(vmDirectory: string): string | undefined {
     path.join(vmDirectory, "PharoConsole.exe"),
     path.join(vmDirectory, "pharo"),
     path.join(vmDirectory, "pharo-vm", "pharo"),
-  ].find((candidate) => isFile(candidate));
+  ].find((candidate) => isRunnable(candidate));
   return known ?? scanForExecutable(vmDirectory);
 }
 
@@ -87,45 +102,44 @@ export async function ensureVm(
   vmsDir: string,
   vmId: string,
   staging: string,
+  timeoutMs?: number,
 ): Promise<{ vmPath: string; vmDirectory: string; installed: boolean }> {
+  const version = slotName.test(vmId) ? slotVersion(vmId) : undefined;
+  if (version === undefined) {
+    throw new Error(`${vmId} names no VM slot.`);
+  }
   const vmDirectory = path.join(vmsDir, vmId);
   const present = vmExecutable(vmDirectory);
   if (present !== undefined) {
     return { vmPath: present, vmDirectory, installed: false };
   }
 
-  const version = slotVersion(vmId);
-  const url = version === undefined ? undefined : vmUrl(version);
-  if (url === undefined) {
-    throw new Error(
-      version === undefined
-        ? `Cannot tell which Pharo version VM ${vmId} is for.`
-        : `files.pharo.org has no VM for ${process.platform} on ${process.arch}.`,
-    );
+  const pharo = `Pharo ${version.slice(0, -1)}.${version.slice(-1)}`;
+  if (Number(version) < 90) {
+    // files.pharo.org keeps earlier VMs in another layout, for images no MCP runs in.
+    throw new Error(`PLexus runs no image older than Pharo 9.0, and this one is ${pharo}.`);
   }
-
+  const url = vmUrl(version);
+  if (url === undefined) {
+    throw new Error(`files.pharo.org has no VM for ${process.platform} on ${hostArch()}.`);
+  }
   const archive = path.join(staging, "vm.zip");
   const unpacked = path.join(staging, "unpacked");
   try {
-    fs.mkdirSync(vmsDir, { recursive: true });
-    await download(url, archive);
-    await unzip(archive, unpacked);
+    try {
+      await download(url, archive, timeoutMs);
+    } catch (error) {
+      throw error instanceof DownloadError && error.status === 404
+        ? new Error(`files.pharo.org has no VM of ${pharo} for ${process.platform} on ${hostArch()}: ${url} is not there.`)
+        : error;
+    }
+    await unzip(archive, unpacked, url);
     if (vmExecutable(unpacked) === undefined) {
       throw new Error(`${url} holds no Pharo executable.`);
     }
-    // A slot without a VM is replaced; one another start filled meanwhile is kept.
-    if (vmExecutable(vmDirectory) === undefined) {
-      fs.rmSync(vmDirectory, { recursive: true, force: true });
-    }
-    try {
-      fs.renameSync(unpacked, vmDirectory);
-    } catch (error) {
-      if (vmExecutable(vmDirectory) === undefined) {
-        throw error;
-      }
-    }
+    await fillSlot(unpacked, vmDirectory, path.join(staging, "replaced"));
   } finally {
-    fs.rmSync(staging, { recursive: true, force: true });
+    removeQuietly(staging);
   }
 
   const vmPath = vmExecutable(vmDirectory);
@@ -133,6 +147,28 @@ export async function ensureVm(
     throw new Error(`VM ${vmId} was installed into ${vmDirectory}, but no Pharo executable is in it.`);
   }
   return { vmPath, vmDirectory, installed: true };
+}
+
+/**
+ * Renames the VM into its slot, whole. A slot without a VM, what a removed
+ * VM left, is moved aside first; one another start filled meanwhile is kept.
+ */
+async function fillSlot(unpacked: string, vmDirectory: string, aside: string): Promise<void> {
+  fs.mkdirSync(path.dirname(vmDirectory), { recursive: true });
+  if (fs.existsSync(vmDirectory) && vmExecutable(vmDirectory) === undefined) {
+    try {
+      fs.renameSync(vmDirectory, aside);
+    } catch {
+      // Moved or filled by another start: the rename below says which.
+    }
+  }
+  try {
+    await renameRetrying(unpacked, vmDirectory);
+  } catch (error) {
+    if (vmExecutable(vmDirectory) === undefined) {
+      throw error;
+    }
+  }
 }
 
 function scanForExecutable(vmDirectory: string): string | undefined {
@@ -151,7 +187,7 @@ function scanForExecutable(vmDirectory: string): string | undefined {
       const entryPath = path.join(current, entry.name);
       if (entry.isDirectory()) {
         stack.push(entryPath);
-      } else if (entry.isFile() && /^(?:Pharo|PharoConsole|pharo)(?:\.exe)?$/i.test(entry.name)) {
+      } else if (/^(?:Pharo|PharoConsole|pharo)(?:\.exe)?$/i.test(entry.name) && isRunnable(entryPath)) {
         return entryPath;
       }
     }
@@ -159,9 +195,16 @@ function scanForExecutable(vmDirectory: string): string | undefined {
   return undefined;
 }
 
-function isFile(file: string): boolean {
+// A file the system can run: on Unix, one whose mode lets it.
+function isRunnable(file: string): boolean {
   try {
-    return fs.statSync(file).isFile();
+    if (!fs.statSync(file).isFile()) {
+      return false;
+    }
+    if (process.platform !== "win32") {
+      fs.accessSync(file, fs.constants.X_OK);
+    }
+    return true;
   } catch {
     return false;
   }

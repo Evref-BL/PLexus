@@ -13,7 +13,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { repairCopiedImageMetadataInDirectory } from "../launcher/imageMetadata.js";
 import * as texts from "../answers/texts.js";
 import { PlexusError } from "../errors.js";
 import { basesRoot, storeRoot, tmpRoot } from "../home.js";
@@ -105,7 +104,7 @@ function baseFailed(detail: string | undefined): ImageTelemetry {
   return { on: false, reason: "base-failed", ...(detail ? { detail } : {}) };
 }
 
-/** The longest a failure's own words are kept: a launcher's diagnostic can run to pages. */
+/** The longest a failure's own words are kept: a VM's output can run to pages. */
 const detailLength = 300;
 
 /** What a failure said, on one line, after the line saying which base failed. */
@@ -361,10 +360,7 @@ function copyTree(source: string, target: string): void {
   }
 }
 
-/**
- * Rename the image a directory holds: its files, and the path the launcher's
- * metadata names it by, which in a copy is still the image it was copied from.
- */
+/** Rename the image a directory holds: its image and changes files. */
 export function renameImage(dir: string, from: string, to: string): void {
   for (const extension of [".image", ".changes"]) {
     const source = path.join(dir, `${from}${extension}`);
@@ -372,5 +368,4 @@ export function renameImage(dir: string, from: string, to: string): void {
       fs.renameSync(source, path.join(dir, `${to}${extension}`));
     }
   }
-  repairCopiedImageMetadataInDirectory({ directory: dir, image: from, newImage: to });
 }

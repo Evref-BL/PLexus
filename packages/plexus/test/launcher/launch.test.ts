@@ -12,6 +12,7 @@ echo "cwd=$(pwd -P)"
 echo "args=$*"
 case "$*" in
   *fail*) echo "VM Error: it failed" >&2; exit 3 ;;
+  *stubborn*) trap '' TERM; sleep 30 ;;
   *hang*) sleep 30 ;;
 esac
 `;
@@ -50,7 +51,6 @@ describe("a start that waits", () => {
 
     expect(result.ok).toBe(true);
     expect(result.launch).toMatchObject({
-      imagePath,
       vmId: "140-x64",
       vmDirectory: path.join(profile.vmsDir, "140-x64"),
       vmUpdated: false,
@@ -84,7 +84,7 @@ describe("a start that waits", () => {
     expect(result.launch?.output?.stderr).toBe("VM Error: it failed\n");
   });
 
-  // The shell's sleep keeps the output open after the VM is killed, as a
+  // The shell's sleep keeps the output open after the VM stopped, as a
   // process a VM started can.
   it.runIf(posix)("stops a VM that runs past its time, though a process it started holds its output", async () => {
     const { profile, staging } = setup();
@@ -98,6 +98,19 @@ describe("a start that waits", () => {
     expect(result).toMatchObject({ ok: false, diagnostic: "The VM was stopped after 1 s." });
     expect(result.launch?.output?.stdout).toContain("args=");
   }, 10_000);
+
+  it.runIf(posix)("kills a VM that runs past its time and ignores the request to stop", async () => {
+    const { profile, staging } = setup();
+
+    const result = await startImage(
+      profile,
+      { image: "dev", script: "stubborn", detached: false, displayMode: "headless" },
+      { staging, timeoutMs: 1_000 },
+    );
+
+    expect(result).toMatchObject({ ok: false, diagnostic: "The VM was stopped after 1 s." });
+    expect(result.launch?.output?.stdout).toContain("args=");
+  }, 15_000);
 });
 
 describe("a detached start", () => {
@@ -155,6 +168,6 @@ describe("a start that cannot run", () => {
     );
 
     expect(result.ok).toBe(false);
-    expect(result.diagnostic).toMatch(/^Could not install VM 140-x64: Could not download https:\/\/files\.pharo\.org\//);
+    expect(result.diagnostic).toMatch(/^Could not install VM 140-x64: files\.pharo\.org has no VM of Pharo 14\.0 for /);
   });
 });

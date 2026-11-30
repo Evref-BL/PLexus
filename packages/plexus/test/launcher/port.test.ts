@@ -3,8 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { plexusHome, storeRoot } from "../../src/home.js";
-import type { StartImageResult } from "../../src/launcher/models.js";
-import { launcherFailureMessage, launchLogPaths, openLauncherPort } from "../../src/launcher/port.js";
+import { failureMessage, launchLogPaths, openLauncherPort } from "../../src/launcher/port.js";
 import { homeProfile, homeTemplateSources } from "../../src/launcher/profile.js";
 import { tempHome } from "../support/fakeLauncher.js";
 import { stubDownloads } from "../support/fetchStub.js";
@@ -31,73 +30,32 @@ describe("the home", () => {
   });
 });
 
-describe("launcher failures", () => {
-  it("say what went wrong, and what to do", () => {
-    expect(launcherFailureMessage({ ok: false, diagnostic: "Image not found.", action: "Create it first." })).toBe(
-      "Image not found. Create it first.",
-    );
-    expect(launcherFailureMessage({ ok: false })).toBe("The launcher failed without saying why.");
+describe("a failure's message", () => {
+  it("says what went wrong", () => {
+    expect(failureMessage({ diagnostic: "Image not found." })).toBe("Image not found.");
+    expect(failureMessage({})).toBe("It failed without saying why.");
   });
 
-  it("keep a VM's log out of the message", () => {
-    const message = launcherFailureMessage({ ok: false, diagnostic: "x".repeat(4_000) });
+  it("keeps a VM's log out", () => {
+    const message = failureMessage({ diagnostic: "x".repeat(4_000) });
     expect(message.length).toBeLessThan(600);
     expect(message.endsWith("…")).toBe(true);
   });
-});
 
-describe("a waited launch whose VM cannot run an image", () => {
-  // What the launcher answers for a waited launch, as preparing an image makes
-  // one: its report of the VM it ran, with what that VM wrote.
-  async function failedLaunch(options: {
-    stderr: string;
-    reported: boolean;
-    vmUpdated?: boolean;
-  }): Promise<StartImageResult> {
-    return {
-      ok: false,
+  it("says how to renew a VM that stopped with its own fatal error", () => {
+    const message = failureMessage({
       diagnostic: "The VM exited with code 1.",
-      ...(options.reported
-        ? {
-            launch: {
-              imagePath: "/home/me/.plexus/profiles/images/plexus-build-1/plexus-build-1.image",
-              displayMode: "headless" as const,
-              vmPath: "/home/me/.plexus/profiles/vms/140-x64/Pharo.app/Contents/MacOS/Pharo",
-              vmId: "140-x64",
-              vmDirectory: "/home/me/.plexus/profiles/vms/140-x64",
-              vmUpdated: options.vmUpdated ?? false,
-              output: { stdout: "", stderr: options.stderr },
-            },
-          }
-        : {}),
-    };
-  }
-  const staleVm = "allocateHeap: Could not allocate codeZone in the expected place\nVM Error Fri Nov 13 10:02:44 2026";
-
-  it("says how to renew the VM", async () => {
-    const message = launcherFailureMessage(await failedLaunch({ stderr: staleVm, reported: true }));
-    expect(message).toContain("The VM exited with code 1.");
-    expect(message).toContain("Remove /home/me/.plexus/profiles/vms/140-x64 and start again");
-  });
-
-  it("needs the launcher's report of the launch, which names the VM", async () => {
-    const message = launcherFailureMessage(await failedLaunch({ stderr: staleVm, reported: false }));
-    expect(message).not.toContain("Remove");
-  });
-
-  it("says renewing will not help when the launch just installed the VM", async () => {
-    const message = launcherFailureMessage(
-      await failedLaunch({ stderr: staleVm, reported: true, vmUpdated: true }),
+      launch: {
+        vmId: "140-x64",
+        vmDirectory: "/home/me/.plexus/profiles/vms/140-x64",
+        vmUpdated: false,
+        output: { stdout: "", stderr: "allocateHeap: Could not allocate codeZone\nVM Error Fri Nov 13 10:02:44 2026" },
+      },
+    });
+    expect(message).toBe(
+      "The VM exited with code 1.\nThe Pharo VM 140-x64 stopped before its image ran, which a VM older than this system can do."
+        + " Remove /home/me/.plexus/profiles/vms/140-x64 and start again: the current VM is installed in its place.",
     );
-    expect(message).toContain("was installed by this launch, so it is the current one");
-    expect(message).not.toContain("Remove");
-  });
-
-  it("says nothing more when the image failed rather than its VM", async () => {
-    const message = launcherFailureMessage(
-      await failedLaunch({ stderr: "Error: the script failed", reported: true }),
-    );
-    expect(message).not.toContain("Remove");
   });
 });
 
@@ -107,9 +65,6 @@ describe("a detached launch", () => {
       launchLogPaths({
         ok: true,
         launch: {
-          imagePath: "/images/a/a.image",
-          displayMode: "headless",
-          vmPath: "/vms/140-x64/Pharo",
           vmId: "140-x64",
           vmDirectory: "/vms/140-x64",
           vmUpdated: false,
@@ -153,15 +108,12 @@ describe("the port", () => {
     const { requested } = stubDownloads({});
 
     const kept = await openLauncherPort(home).catalog();
-    expect(kept.data?.catalog.groups.map((group) => group.name)).toEqual([
-      "Official distributions",
-      "Deprecated distributions",
-    ]);
+    expect(kept.data?.groups.map((group) => group.name)).toEqual(["Official distributions", "Deprecated distributions"]);
     expect(requested).toEqual([]);
 
+    // A refresh that fails keeps the list the home has.
     const refreshed = await openLauncherPort(home).catalog({ refresh: true });
-    expect(refreshed.ok).toBe(true);
-    expect(refreshed.data?.kept).toContain("it answered 404");
+    expect(refreshed).toEqual(kept);
     expect(requested).toEqual(["https://files.pharo.org/pharo-launcher/sources.list"]);
   });
 
@@ -194,12 +146,59 @@ describe("the port", () => {
     expect(fs.readdirSync(path.join(home, "tmp"))).toEqual([]);
   });
 
-  it("names a template the catalog lacks", async () => {
+  it("fetches the catalog again for a template it lacks", async () => {
     const home = homeWithCatalog();
+    const newer = sourcesList.replace("Pharo 14.0 - 64bit (stable)", "Pharo 15.0 - 64bit (stable)");
+    stubDownloads({
+      "https://files.pharo.org/pharo-launcher/sources.list": newer,
+      "https://files.pharo.org/image/140/latest-64.zip": zipArchive([{ name: "Pharo.image", content: "image" }]),
+    });
+
+    expect(
+      await openLauncherPort(home).createImage({
+        image: "dev",
+        template: "Pharo 15.0 - 64bit (stable)",
+        category: "Official distributions",
+      }),
+    ).toEqual({ ok: true });
+    expect(fs.readFileSync(homeTemplateSources(home), "utf8")).toBe(newer);
+  });
+
+  it("names a template the catalog lacks, fetched again", async () => {
+    const home = homeWithCatalog();
+    const { requested } = stubDownloads({});
 
     expect(
       await openLauncherPort(home).createImage({ image: "dev", template: "Pharo 99", category: "Official distributions" }),
     ).toEqual({ ok: false, diagnostic: "The catalog has no template Pharo 99 in Official distributions." });
+    expect(requested).toEqual(["https://files.pharo.org/pharo-launcher/sources.list"]);
+  });
+
+  it.skipIf(process.platform === "win32")("kills a VM it started only while it runs", async () => {
+    const home = tempHome();
+    const directory = path.join(storeRoot(home), "dev");
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(path.join(directory, "dev.image"), "");
+    fs.writeFileSync(path.join(directory, "dev.changes"), "");
+    fs.writeFileSync(path.join(directory, "pharo.version"), "140");
+    const vm = path.join(home, "profiles", "vms", "140-x64", "pharo");
+    fs.mkdirSync(path.dirname(vm), { recursive: true });
+    fs.writeFileSync(vm, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const port = openLauncherPort(home);
+
+    const started = await port.startImage({ image: "dev", detached: true, displayMode: "headless" });
+    const pid = started.launch!.pid!;
+    const deadline = Date.now() + 5_000;
+    while (isAlive(pid) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    // Its exit is told on the next turns of the event loop.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(await port.killProcess({ pid })).toEqual({
+      ok: false,
+      diagnostic: `No VM of an image of the store has pid ${pid}.`,
+    });
   });
 
   it("kills no process that is not a VM of the store's images", async () => {
@@ -209,3 +208,12 @@ describe("the port", () => {
     });
   });
 });
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
