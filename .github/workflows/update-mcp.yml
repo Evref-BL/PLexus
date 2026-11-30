@@ -85,8 +85,8 @@ jobs:
           PR_NUMBER: ${{ steps.proposal.outputs.pull-request-number }}
         run: |
           for _ in {1..60}; do
-            if gh pr checks "$PR_NUMBER" --json name --jq 'length' 2>/dev/null | grep -qx '[1-9][0-9]*'; then
-              gh pr checks "$PR_NUMBER" --watch --interval 10
+            if gh pr checks "$PR_NUMBER" --required --json name --jq 'length' 2>/dev/null | grep -qx '[1-9][0-9]*'; then
+              gh pr checks "$PR_NUMBER" --required --watch --interval 10
               # GitHub can refuse the merge for a few seconds after the last check
               # passes, and fail the branch deletion after a merge that worked: the
               # pull request's state says whether it merged.
@@ -100,5 +100,5 @@ jobs:
             fi
             sleep 5
           done
-          echo "No CI checks were reported for PR #$PR_NUMBER."
+          echo "No required check was reported for PR #$PR_NUMBER."
           exit 1
