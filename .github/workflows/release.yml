@@ -1,3 +1,14 @@
+# Written by pharo-release-tools, from its release/ directory: change it there.
+#
+# Releases the version this repository declares, once CI passes on main and
+# that version has no tag yet. A person decides the version and merges the
+# pull request that declares it; nothing else releases.
+#
+# What only this repository knows is under .github/release/:
+#   version        prints the declared version (required)
+#   before, after  run around the release's creation, with VERSION, TAG,
+#                  RELEASE_SHA and the app's token as GH_TOKEN
+#   repositories   one per line, what else that token may reach
 name: Release
 
 on:
@@ -42,74 +53,70 @@ jobs:
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          fetch-depth: 0
           ref: ${{ env.RELEASE_SHA }}
 
-      - name: Determine whether a release is needed
+      - name: Read the declared version
         id: version
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          plexus_version=$(node -p "require('./packages/plexus/package.json').version")
+        run: bash .github/release/check.sh release
 
-          if [[ "$plexus_version" == *-* ]]; then
-            echo "Prerelease version $plexus_version; skipping release."
-            printf 'should_release=false\n' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if ! [[ "$plexus_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "@evref-bl/plexus must use a release SemVer version: $plexus_version" >&2
-            exit 1
-          fi
-
-          tag="v$plexus_version"
-          if git ls-remote --exit-code --refs origin "refs/tags/$tag" >/dev/null; then
-            if [ "$EVENT_NAME" = "workflow_run" ]; then
-              echo "Release $tag already exists; nothing to release."
-              printf 'should_release=false\n' >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-
-            echo "Tag $tag already exists." >&2
-            exit 1
-          fi
-
-          {
-            printf 'tag=%s\n' "$tag"
-            printf 'should_release=true\n'
-          } >> "$GITHUB_OUTPUT"
-
+      # A run started by hand has no CI run behind it to have passed.
       - name: Verify CI
         if: steps.version.outputs.should_release == 'true' && github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          successful_runs="$(gh run list --commit "$RELEASE_SHA" --workflow CI --status completed --json conclusion --jq '[.[] | select(.conclusion == "success")] | length')"
-          if [ "$successful_runs" -eq 0 ]; then
-            echo "CI must succeed for this commit before releasing it." >&2
+          passed="$(gh run list --commit "$RELEASE_SHA" --workflow CI --status success --json databaseId --jq length)"
+          if [ "$passed" -eq 0 ]; then
+            echo "CI must pass on $RELEASE_SHA before it is released." >&2
             exit 1
           fi
 
-      # Created by the bot, the release is the bot's, and its `published`
-      # event starts Publish. Created with the workflow's own token, it was
-      # github-actions[bot]'s and started nothing, so Publish was started by
-      # hand; doing both now would publish twice.
+      - name: Name what the token reaches
+        if: steps.version.outputs.should_release == 'true'
+        id: reach
+        run: |
+          {
+            echo 'repositories<<END'
+            echo "${GITHUB_REPOSITORY#*/}"
+            if [ -f .github/release/repositories ]; then
+              grep -vE '^[[:space:]]*(#|$)' .github/release/repositories
+            fi
+            echo END
+          } >> "$GITHUB_OUTPUT"
+
+      # Made by the app, the release is the app's, and its `published` event
+      # starts the publish. Made with the workflow's own token, it would be
+      # github-actions[bot]'s and start nothing.
       - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
         if: steps.version.outputs.should_release == 'true'
         id: app-token
         with:
-          app-id: ${{ secrets.DEVNEXUS_AUTOMATION_APP_ID }}
-          private-key: ${{ secrets.DEVNEXUS_AUTOMATION_PRIVATE_KEY }}
-          owner: Evref-BL
-          repositories: PLexus
+          app-id: ${{ secrets.AUTOMATION_APP_ID }}
+          private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.reach.outputs.repositories }}
 
-      - name: Create GitHub release
+      - name: Before the release
+        if: steps.version.outputs.should_release == 'true' && hashFiles('.github/release/before') != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: bash .github/release/before
+
+      # No --title: --generate-notes names the release as well as writing its
+      # body.
+      - name: Create the release
         if: steps.version.outputs.should_release == 'true'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: |
-          gh release create "${{ steps.version.outputs.tag }}" \
-            --target "$RELEASE_SHA" \
-            --title "${{ steps.version.outputs.tag }}" \
-            --generate-notes
+          TAG: ${{ steps.version.outputs.tag }}
+        run: gh release create "$TAG" --target "$RELEASE_SHA" --generate-notes
+
+      - name: After the release
+        if: steps.version.outputs.should_release == 'true' && hashFiles('.github/release/after') != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: bash .github/release/after
