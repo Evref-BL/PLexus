@@ -1,0 +1,232 @@
+/**
+ * How PLexus makes and runs its images: the template catalog, the images of
+ * the store, their VMs and their processes, all on the home's profile.
+ *
+ * PLexus follows what Pharo Launcher's maintainers publish (the catalog, the
+ * VMs of files.pharo.org, the layout of an image directory) and runs none of
+ * the launcher's code.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { tmpRoot } from "../home.js";
+import { ownedName } from "../images/store.js";
+import { hasCatalog, readCatalog, findTemplate, updateCatalog } from "./catalog.js";
+import { createImageFromTemplate } from "./create.js";
+import { processesOfImages, scanImages } from "./imageStore.js";
+import { startImage } from "./launch.js";
+import { removeLaunchLogs } from "./launchLogs.js";
+import type {
+  Catalog,
+  CreateImageInput,
+  LauncherProcess,
+  LauncherResult,
+  LaunchReport,
+  StartImageInput,
+  StartImageResult,
+} from "./models.js";
+import { listNativeProcesses } from "./processTools.js";
+import { homeProfile, homeTemplateSources } from "./profile.js";
+import { vmRenewalHint } from "./vmRenewal.js";
+
+export type { LauncherProcess, LauncherResult } from "./models.js";
+
+/** What PLexus asks of its launcher. Tests give a fake one. */
+export interface LauncherPort {
+  /**
+   * The template catalog: the one the home keeps, fetched first when it has
+   * none or `refresh` asks for the current one. A refresh that fails keeps
+   * the list the home has, and `kept` says why it was not renewed.
+   */
+  catalog(input?: { refresh?: boolean }): Promise<LauncherResult<{ catalog: Catalog; kept?: string }>>;
+  createImage(input: CreateImageInput): Promise<LauncherResult>;
+  startImage(input: StartImageInput): Promise<StartImageResult>;
+  /** Deletes the logs of a deleted image's starts. */
+  deleteLaunchLogs(input: { image: string }): Promise<void>;
+  /** The VMs running an image of the store. */
+  listProcesses(): Promise<LauncherResult<{ processes: LauncherProcess[] }>>;
+  /** Kills a VM among those `listProcesses` sees. */
+  killProcess(input: { pid: number }): Promise<LauncherResult>;
+}
+
+// Downloading a template, or a start that waits while an image loads MCP and
+// saves, takes minutes.
+export const longCommandTimeoutMs = 60 * 60_000;
+
+export function openLauncherPort(home: string): LauncherPort {
+  const profile = homeProfile(home);
+  const sources = homeTemplateSources(home);
+  const staging = () => ownedName(path.join(tmpRoot(home), "launcher-"));
+
+  const catalog: LauncherPort["catalog"] = async (input = {}) => {
+    let kept: string | undefined;
+    if (input.refresh === true || !hasCatalog(sources)) {
+      try {
+        kept = (await updateCatalog(sources)).kept;
+      } catch (error) {
+        return failed(`Could not fetch the template catalog: ${message(error)}`);
+      }
+    }
+    try {
+      return {
+        ok: true,
+        data: { catalog: readCatalog(fs.readFileSync(sources, "utf8")), ...(kept === undefined ? {} : { kept }) },
+      };
+    } catch (error) {
+      return failed(`Could not read the template catalog ${sources}: ${message(error)}`);
+    }
+  };
+
+  const listProcesses: LauncherPort["listProcesses"] = async () => {
+    try {
+      const images = scanImages(profile.imagesDir).images;
+      const processes = images.length === 0 ? [] : processesOfImages(images, await listNativeProcesses());
+      return { ok: true, data: { processes } };
+    } catch (error) {
+      return failed(`Could not list the processes: ${message(error)}`);
+    }
+  };
+
+  return {
+    catalog,
+    createImage: async (input) => {
+      const current = await catalog();
+      if (!current.ok || current.data === undefined) {
+        return failed(current.diagnostic ?? "Could not read the template catalog.");
+      }
+      const template = findTemplate(current.data.catalog, input.template, input.category);
+      if (template === undefined) {
+        return failed(`The catalog has no template ${input.template} in ${input.category}.`);
+      }
+      try {
+        await createImageFromTemplate(profile.imagesDir, input.image, template, staging());
+        return { ok: true };
+      } catch (error) {
+        return failed(`Could not create ${input.image} from ${template.name}: ${message(error)}`);
+      }
+    },
+    startImage: (input) => startImage(profile, input, { staging, timeoutMs: longCommandTimeoutMs }),
+    deleteLaunchLogs: async (input) => removeLaunchLogs(profile.logsDir, profile.imagesDir, input.image),
+    listProcesses,
+    killProcess: async ({ pid }) => {
+      const listed = await listProcesses();
+      if (!listed.ok) {
+        return failed(listed.diagnostic ?? "Could not list the processes.");
+      }
+      if (!listed.data?.processes.some((process) => process.pid === pid)) {
+        return failed(`No VM of an image of the store has pid ${pid}.`);
+      }
+      try {
+        process.kill(pid);
+        return { ok: true };
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === "ESRCH"
+          ? { ok: true }
+          : failed(`Could not kill pid ${pid}: ${message(error)}`);
+      }
+    },
+  };
+}
+
+function failed(diagnostic: string): LauncherResult<never> {
+  return { ok: false, diagnostic };
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+const failureDetailLength = 500;
+
+function trimmed(text: string): string {
+  const value = text.trim();
+  return value.length > failureDetailLength ? `${value.slice(0, failureDetailLength)}…` : value;
+}
+
+/**
+ * What went wrong, trimmed. A start whose VM stopped with its own
+ * fatal-error report also says how to renew that VM.
+ */
+export function launcherFailureMessage(result: LauncherResult<unknown>): string {
+  const detail = [result.diagnostic, result.action]
+    .filter((part): part is string => part !== undefined && part.trim().length > 0)
+    .map(trimmed)
+    .join(" ");
+  const message = detail || "The launcher failed without saying why.";
+  const launch = launchOf(result);
+  const renewal = launch?.output
+    ? vmRenewalHint(`${launch.output.stdout}\n${launch.output.stderr}`, launch)
+    : undefined;
+  return renewal ? `${message}\n${renewal}` : message;
+}
+
+/** What a start ran: which VM, its pid, its logs, its output. */
+export function launchOf(result: unknown): LaunchReport | undefined {
+  return isRecord(result) && isRecord(result.launch) ? (result.launch as unknown as LaunchReport) : undefined;
+}
+
+/** The VM a detached start started. */
+export function launchedPid(result: unknown): number | undefined {
+  return launchOf(result)?.pid;
+}
+
+/**
+ * The end of what a waited start's VM wrote, where it says why it stopped:
+ * its errors first, then its output, each trimmed like a diagnostic.
+ */
+export function launchOutputTail(result: unknown): string[] {
+  const output = launchOf(result)?.output;
+  if (!output) {
+    return [];
+  }
+  const streams: Array<[string, string]> = [
+    ["Its error output ends with:", output.stderr],
+    ["Its output ends with:", output.stdout],
+  ];
+  return streams.flatMap(([label, text]) => {
+    const value = text.trim();
+    if (!value) {
+      return [];
+    }
+    const tail = value.length > failureDetailLength ? `…${value.slice(-failureDetailLength)}` : value;
+    return [`${label}\n${tail}`];
+  });
+}
+
+/** The log files a detached start writes the VM's output to. */
+export function launchLogPaths(result: unknown): string[] {
+  const logs = launchOf(result)?.logs;
+  return logs ? [...new Set([logs.stdout, logs.stderr])] : [];
+}
+
+/**
+ * What a detached start's logs say about a VM that stopped: the renewal hint
+ * when it stopped with its own fatal-error report, or nothing.
+ */
+export function exitedLaunchHint(result: unknown, logPaths: readonly string[]): string | undefined {
+  const launch = launchOf(result);
+  return launch ? vmRenewalHint(logPaths.map(logTail).join("\n"), launch) : undefined;
+}
+
+// The end of a log, where a VM that stopped wrote why. A log that is gone says
+// nothing.
+function logTail(logPath: string): string {
+  const tailLength = 64 * 1024;
+  try {
+    const size = fs.statSync(logPath).size;
+    const descriptor = fs.openSync(logPath, "r");
+    try {
+      const length = Math.min(size, tailLength);
+      const buffer = Buffer.alloc(length);
+      fs.readSync(descriptor, buffer, 0, length, size - length);
+      return buffer.toString("utf8");
+    } finally {
+      fs.closeSync(descriptor);
+    }
+  } catch {
+    return "";
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}

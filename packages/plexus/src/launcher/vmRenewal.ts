@@ -10,7 +10,7 @@
  * error from another cause would remove a VM that running images use.
  */
 
-import type { LauncherLaunchReport } from "@evref-bl/pharo-launcher-mcp";
+import type { LaunchReport } from "./models.js";
 
 // The Pharo VM's own report of a fatal error, printed before it exits, so
 // before any image code could have run.
@@ -19,14 +19,14 @@ const vmFatalErrorBanner = "VM Error";
 /**
  * The VM slot a launch ran, the directory of that VM under the profile's VMs,
  * and whether the launch installed that VM itself, which makes it the current
- * one. Only a launch that ran the VM itself names it.
+ * one.
  */
 export function launchedVmSlot(
-  launch: LauncherLaunchReport | undefined,
+  launch: LaunchReport | undefined,
 ): { vmId: string; slot: string; installedNow: boolean } | undefined {
-  return launch?.by === "vm"
-    ? { vmId: launch.vmId, slot: launch.vmDirectory, installedNow: launch.vmUpdated }
-    : undefined;
+  return launch === undefined
+    ? undefined
+    : { vmId: launch.vmId, slot: launch.vmDirectory, installedNow: launch.vmUpdated };
 }
 
 /**
@@ -38,7 +38,7 @@ export function launchedVmSlot(
  */
 export function vmRenewalHint(
   vmOutput: string,
-  launch: LauncherLaunchReport | undefined,
+  launch: LaunchReport | undefined,
 ): string | undefined {
   if (!vmOutput.includes(vmFatalErrorBanner)) {
     return undefined;

@@ -1,15 +1,10 @@
 #!/usr/bin/env node
 /**
- * What this machine can run PLexus with.
- *
- * The launcher's `--health` finds Pharo Launcher as its library does when
- * PLexus calls it, once the PHARO_LAUNCHER_* variables, which the library
- * never reads, are left out. So a discrepancy here is one that would break a
- * create.
+ * What this machine can run PLexus with: the commands, and the template
+ * catalog, which a create reads first.
  */
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -29,18 +24,13 @@ function commandVersion(command) {
   return result.status === 0 ? result.stdout.trim().split("\n")[0] : undefined;
 }
 
-function launcherHealth() {
-  const manifest = createRequire(import.meta.url).resolve("@evref-bl/pharo-launcher-mcp/package.json");
-  const { bin } = JSON.parse(fs.readFileSync(manifest, "utf8"));
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => !name.startsWith("PHARO_LAUNCHER_")),
-  );
-  const result = spawnSync(
-    process.execPath,
-    [path.join(path.dirname(manifest), bin["pharo-launcher-mcp"]), "--health"],
-    { encoding: "utf8", env },
-  );
-  return { ok: result.status === 0, report: `${result.stdout}${result.stderr}`.trim() };
+async function catalogReachable(url) {
+  try {
+    const response = await fetch(url, { method: "HEAD", signal: AbortSignal.timeout(30_000) });
+    return { ok: response.ok, detail: `${response.status} ${response.statusText}`.trim() };
+  } catch (error) {
+    return { ok: false, detail: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 async function main() {
@@ -61,11 +51,8 @@ async function main() {
   console.log("");
   console.log(`PLexus home: ${plexusHome()}`);
 
-  const health = launcherHealth();
-  ok = report("pharo launcher", health.ok) && ok;
-  if (!health.ok) {
-    console.log(health.report);
-  }
+  const catalog = await catalogReachable("https://files.pharo.org/pharo-launcher/sources.list");
+  ok = report("template catalog (files.pharo.org)", catalog.ok, catalog.ok ? "" : catalog.detail) && ok;
 
   console.log("");
   console.log(ok ? "Environment looks usable." : "Something above is missing.");

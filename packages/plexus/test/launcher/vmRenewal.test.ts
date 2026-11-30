@@ -1,5 +1,5 @@
-import type { LauncherLaunchReport } from "@evref-bl/pharo-launcher-mcp";
 import { describe, expect, it } from "vitest";
+import type { LaunchReport } from "../../src/launcher/models.js";
 import { launchedVmSlot, vmRenewalHint } from "../../src/launcher/vmRenewal.js";
 
 // What macOS 27 printed for a Pharo VM from 2025.
@@ -9,8 +9,7 @@ const staleVmOutput = [
   "VM Error Fri Nov 13 10:02:44 2026",
 ].join("\n");
 
-const report: LauncherLaunchReport = {
-  by: "vm",
+const report: LaunchReport = {
   imagePath: "/home/me/.plexus/profiles/images/Base/Base.image",
   displayMode: "headless",
   vmPath: "/home/me/.plexus/profiles/vms/140-x64/Pharo.app/Contents/MacOS/Pharo",
@@ -32,8 +31,7 @@ describe("a VM that cannot run an image", () => {
     expect(vmRenewalHint("MessageNotUnderstood: nil>>foo", report)).toBeUndefined();
   });
 
-  it("says nothing when the launch named no VM", () => {
-    expect(vmRenewalHint(staleVmOutput, { by: "launcher", pid: 42 })).toBeUndefined();
+  it("says nothing when no launch is known", () => {
     expect(vmRenewalHint(staleVmOutput, undefined)).toBeUndefined();
   });
 

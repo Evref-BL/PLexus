@@ -335,6 +335,6 @@ describe("list", () => {
     });
     const error = await list(testContext(home, launcher)).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(PlexusError);
-    expect(error).toMatchObject({ code: "launcher-failed", message: "Pharo Launcher listProcesses failed: ps failed" });
+    expect(error).toMatchObject({ code: "launcher-failed", message: "ps failed" });
   });
 });

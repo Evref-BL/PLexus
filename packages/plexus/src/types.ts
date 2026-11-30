@@ -161,8 +161,8 @@ export interface ImagesOptions {
   /** `~/.plexus` unless given; `plexusHome()` is where the `plexus` command keeps them. */
   home?: string;
   /**
-   * Where Pharo Launcher is installed, when not in its usual place for the
-   * platform. The `plexus` command takes it from `PHARO_LAUNCHER_DIR`.
+   * @deprecated Ignored: PLexus makes and runs its images without Pharo
+   * Launcher.
    */
   launcherDir?: string;
   /**

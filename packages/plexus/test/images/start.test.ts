@@ -187,7 +187,7 @@ describe("start", () => {
     const error = (await start(context, "dev", { timeoutMs: 60_000 }).catch((caught: unknown) => caught)) as Error;
     expect(error).toMatchObject({ code: "start-failed" });
     expect(error.message).toContain("Image dev did not answer within 60 s.");
-    expect(error.message).toContain(`Killing pid ${process.pid} failed: Pharo Launcher killProcess failed: kill EPERM`);
+    expect(error.message).toContain(`Killing pid ${process.pid} failed: kill EPERM`);
     expect(launcher.called("killProcess")).toEqual([{ pid: process.pid }]);
   });
 
@@ -207,7 +207,7 @@ describe("start", () => {
 
     await expect(start(context, "dev")).rejects.toMatchObject({
       code: "start-failed",
-      message: "Pharo Launcher startImage failed: Profile-scoped image launch could not find image file.",
+      message: "Profile-scoped image launch could not find image file.",
     });
   });
 

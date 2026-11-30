@@ -7,7 +7,7 @@ import {
   launcherFailureMessage,
   launchLogPaths,
   type LauncherProcess,
-} from "../launcher/pharoLauncherMcpClient.js";
+} from "../launcher/port.js";
 import type { Endpoint, ImageTelemetry, StartOptions, StartResult } from "../types.js";
 import { buildingState, readClaim, takeClaim, type ClaimHolder, type ClaimState } from "./claims.js";
 import type { ImagesContext } from "./context.js";
@@ -94,7 +94,7 @@ export async function start(
       script: files.startScript,
     });
     if (!launch.ok) {
-      throw new PlexusError("start-failed", launcherFailureMessage("startImage", launch));
+      throw new PlexusError("start-failed", launcherFailureMessage(launch));
     }
     // The VM the launcher started, which the process list may not show on
     // this image (a path it cannot read back), and which a failed start must

@@ -4,31 +4,26 @@ import {
   launcherFailureMessage,
   launchLogPaths,
   launchOutputTail,
-} from "../launcher/pharoLauncherMcpClient.js";
+} from "../launcher/port.js";
 import type { ImagesContext } from "./context.js";
 import { prepareScript, type PrepareSource } from "./scripts.js";
 import { readProperties, type ImageFiles } from "./store.js";
-import { ensureTemplateSources } from "./templates.js";
 
 /**
- * Make an image from a template in the store, under the name the launcher
- * knows it by. What failed, when it did.
+ * Make an image from a template of the catalog in the store, under its disk
+ * name. What failed, when it did.
  */
 export async function createFromTemplate(
   context: ImagesContext,
   files: ImageFiles,
   template: { name: string; category: string },
 ): Promise<string | undefined> {
-  const missing = await ensureTemplateSources(context);
-  if (missing !== undefined) {
-    return missing;
-  }
   const result = await context.launcher().createImage({
     image: files.diskName,
     template: template.name,
     category: template.category,
   });
-  return result.ok ? undefined : launcherFailureMessage("createImage", result);
+  return result.ok ? undefined : launcherFailureMessage(result);
 }
 
 /**
@@ -65,7 +60,7 @@ export async function prepare(
     status?.status === "failed"
       ? `Loading MCP failed: ${status.message || "the image gave no message"}`
       : undefined,
-    result.ok ? undefined : launcherFailureMessage("startImage", result),
+    result.ok ? undefined : launcherFailureMessage(result),
   ].filter((reason): reason is string => reason !== undefined);
   const logs = launchLogPaths(result);
   const failure = [

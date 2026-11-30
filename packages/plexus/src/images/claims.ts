@@ -5,7 +5,7 @@
  * process that was killed never blocks an image for good.
  */
 import fs from "node:fs";
-import { longCommandTimeoutMs } from "../launcher/pharoLauncherMcpClient.js";
+import { longCommandTimeoutMs } from "../launcher/port.js";
 import type { ImagesContext } from "./context.js";
 import { errorCode, isPidAlive, ownedName, type ImageFiles } from "./store.js";
 

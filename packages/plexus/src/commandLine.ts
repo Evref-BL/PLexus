@@ -180,7 +180,6 @@ function imagesOptions(parsed: Parsed, env: NodeJS.ProcessEnv, usage: string): I
     throw new UsageError("--home needs a directory", usage);
   }
   const home = parsed.values.get("home") ?? env.PLEXUS_HOME;
-  const launcherDir = env.PHARO_LAUNCHER_DIR;
   const project = parsed.values.get("project");
   const scope =
     parsed.values.get("scope") ??
@@ -188,7 +187,6 @@ function imagesOptions(parsed: Parsed, env: NodeJS.ProcessEnv, usage: string): I
     (project === undefined ? undefined : scopeOfProject(projectDirectory(project, usage)));
   return {
     ...(home ? { home } : {}),
-    ...(launcherDir ? { launcherDir } : {}),
     // An empty scope goes on to be refused: dropped, it would mean none, and
     // none reaches every image in the store.
     ...(scope === undefined ? {} : { scope }),
@@ -245,8 +243,6 @@ function help(): string {
     "               (PLEXUS_TELEMETRY=1). The settings file ~/.config/plexus/otel.env, when it",
     "               gives any, replaces every OTEL_* variable inherited, and turns this on unless",
     "               PLEXUS_TELEMETRY is set",
-    "",
-    "PHARO_LAUNCHER_DIR names where Pharo Launcher is installed, when not in its usual place.",
     "",
     "Results are JSON on stdout, exit 0. A refusal is {\"ok\":false,\"code\":...,\"error\":...} and exits 1.",
     "A command line that cannot be read is said on stderr, and exits 2.",

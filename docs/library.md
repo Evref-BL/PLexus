@@ -28,10 +28,9 @@ and gave no answer in time (`timeout`) or closed the connection (`closed`),
 its signal cancelled it (`cancelled`), or something else went wrong (`other`).
 
 The library reads none of PLexus's environment variables: `home` is
-`~/.plexus`, `launcherDir` Pharo Launcher's usual place for the platform, and
-`telemetry` off, unless given. `plexusHome()` is where the `plexus` command
-keeps its images, `PLEXUS_HOME` included, for a program that wants the same
-store. OpenTelemetry reads its own: the spans follow
+`~/.plexus` and `telemetry` off, unless given. `plexusHome()` is where the
+`plexus` command keeps its images, `PLEXUS_HOME` included, for a program that
+wants the same store. OpenTelemetry reads its own: the spans follow
 `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT`, and an image starts with the
 program's environment, `OTEL_*` included (see
 [Observability](observability.md)).

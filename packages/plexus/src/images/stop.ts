@@ -3,7 +3,7 @@ import * as texts from "../answers/texts.js";
 import { PlexusError } from "../errors.js";
 import { evaluationTool } from "../forward/index.js";
 import type { ForwardError } from "../forward/jsonRpc.js";
-import type { LauncherProcess } from "../launcher/pharoLauncherMcpClient.js";
+import type { LauncherProcess } from "../launcher/port.js";
 import type { Endpoint, ImageToolResult, StopOptions, StopResult } from "../types.js";
 import type { ImagesContext } from "./context.js";
 import { buildingState } from "./claims.js";
