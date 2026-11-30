@@ -127,15 +127,28 @@ function schema(
   return { type: "object", properties: json, required, additionalProperties: false };
 }
 
+/** A tool that changes nothing. */
+const readOnly = { readOnlyHint: true };
+
+/** A tool that changes nothing that exists: it only adds. */
+const additive = { destructiveHint: false };
+
+/** A tool that may lose what an image holds. */
+const destructive = { destructiveHint: true };
+
 export const imageTools: Tool[] = [
   {
     name: "image_templates",
+    title: "List Image Templates",
+    annotations: readOnly,
     description:
       "List the templates an image can be created from, by category. A template in several categories is taken from Official, else Deprecated distributions, and otherwise needs its category in image_create.",
     inputSchema: schema({}),
   },
   {
     name: "image_create",
+    title: "Create Image",
+    annotations: additive,
     description:
       "Create an image from a template, with MCP loaded and saved in it, and start it unless start is false; its tools are then listed here.",
     inputSchema: schema(
@@ -163,6 +176,8 @@ export const imageTools: Tool[] = [
   },
   {
     name: "image_start",
+    title: "Start Image",
+    annotations: additive,
     description:
       "Start an image and wait until its MCP server answers; its tools are then listed here. An image already running is left as it is.",
     inputSchema: schema(
@@ -179,6 +194,8 @@ export const imageTools: Tool[] = [
   },
   {
     name: "image_stop",
+    title: "Stop Images",
+    annotations: destructive,
     description:
       "Stop an image, or several, without saving: it starts again as it was last saved. With save: true, it saves itself first, keeping its changes. The image's save tool saves it without stopping it. A disposable image is deleted instead, and takes no save.",
     inputSchema: schema(
@@ -194,6 +211,8 @@ export const imageTools: Tool[] = [
   },
   {
     name: "image_delete",
+    title: "Delete Images",
+    annotations: destructive,
     description:
       "Delete an image and its directory, or several, for good: what it holds that is not exported or pushed is lost. It refuses a running image unless stop is true, which stops it without saving first.",
     inputSchema: schema(
@@ -213,6 +232,8 @@ export const imageTools: Tool[] = [
   },
   {
     name: "image_list",
+    title: "List Images",
+    annotations: readOnly,
     description:
       "List the images: whether each runs and takes calls, its Pharo version, and, for a stopped one, the day it was last used and the size of its image file. Name one to see only that one, with its template and path.",
     inputSchema: schema({
