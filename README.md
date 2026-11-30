@@ -1,7 +1,5 @@
 # PLexus
 
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Evref-BL/PLexus/badge)](https://scorecard.dev/viewer/?uri=github.com/Evref-BL/PLexus)
-
 PLexus makes, starts, stops and deletes Pharo images that answer MCP, and
 forwards tool calls to a running one.
 
