@@ -31,6 +31,11 @@ given `stop: true`, which stops it without saving first. `image_stop` and
 `image_delete` take one image or several: several are handled in turn, and
 the answer says what each did and why any was not done.
 
+Each of its own tools has a title and tells the host what it does to images:
+`image_templates` and `image_list` only read, `image_create` and
+`image_start` only add, and `image_stop` and `image_delete` can lose what an
+image holds, so a host may ask before calling them.
+
 Images outlive the project directory their scope was named after. Given
 `all: true`, `image_list` lists the images of every scope, each of another
 scope with its scope, and given that `scope`, `image_delete` deletes an image
