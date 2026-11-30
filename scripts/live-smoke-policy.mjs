@@ -28,7 +28,7 @@ export function defaultRunId(now = new Date()) {
 }
 
 /**
- * The smoke's options. The template may be the start of a name: the launcher
+ * The smoke's options. The template may be the start of a name: the catalog
  * suffixes Pharo versions with a lifecycle, "(next stable)" today and
  * something else later.
  *

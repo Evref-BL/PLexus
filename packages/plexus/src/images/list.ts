@@ -1,12 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import {
-  readImageDirectory,
-  readLauncherImage,
-  type LauncherImage,
-} from "@evref-bl/pharo-launcher-mcp";
+import { readImageDirectory, readImageRecord } from "../launcher/imageStore.js";
+import type { ImageRecord } from "../launcher/models.js";
 import { storeRoot } from "../home.js";
-import type { LauncherProcess } from "../launcher/pharoLauncherMcpClient.js";
+import type { LauncherProcess } from "../launcher/port.js";
 import type { Endpoint, ImageInfo, ImageState, ImageTelemetry } from "../types.js";
 import { buildingState, type ClaimState } from "./claims.js";
 import type { ImagesContext } from "./context.js";
@@ -141,7 +138,7 @@ function imagesInScope(context: ImagesContext): ImageFiles[] {
 export function describe(context: ImagesContext, files: ImageFiles, processes: readonly LauncherProcess[]): ImageInfo {
   const vms = vmsOn(files.imagePath, processes);
   const created = readProperties(files.created);
-  const recorded = launcherRecord(files);
+  const recorded = imageRecord(files);
   const template = recorded?.template?.name ?? created?.template;
   const pharoVersion = recorded?.pharoVersion;
   const mcp = mcpSourceOf(created?.mcp);
@@ -224,11 +221,8 @@ function stateOf(building: ClaimState["state"], observed: EndpointObservation | 
   return "endpoint" in observed ? "running" : "starting" in observed ? "starting" : "unreachable";
 }
 
-/**
- * What the launcher records about an image, read as the launcher reads it:
- * the template it came from and its Pharo version.
- */
-function launcherRecord(files: ImageFiles): LauncherImage | undefined {
-  const directory = readImageDirectory(path.dirname(files.dir), files.diskName);
-  return directory.kind === "image" ? readLauncherImage(directory.image) : undefined;
+/** What an image's directory records: the template it came from and its Pharo version. */
+function imageRecord(files: ImageFiles): ImageRecord | undefined {
+  const entry = readImageDirectory(path.dirname(files.dir), files.diskName);
+  return entry === undefined ? undefined : readImageRecord(entry);
 }

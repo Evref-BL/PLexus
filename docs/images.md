@@ -2,7 +2,7 @@
 
 ## Images are directories, running images are processes
 
-- **An image is a directory** of PLexus's Pharo Launcher profile:
+- **An image is a directory** of PLexus's store:
   `$PLEXUS_HOME/profiles/images/<name>/<name>.image`, with `PLEXUS_HOME`
   defaulting to `~/.plexus`. It exists when that file does. Nothing declares
   it first and nothing remembers it after.
@@ -44,13 +44,13 @@ process, and the next create removes it.
 ## Templates
 
 A create names its template, or takes the current stable Pharo: the mainline
-Pharo template the launcher's list labels `stable`, else the newest one
+Pharo template the catalog labels `stable`, else the newest one
 labelled neither development, latest nor next.
 
 A template is found by its exact name, else by that name in another case or
 spacing, a `-` or `_` read as a space.
 Only then is it read more loosely, and only for mainline Pharo and Moose,
-the templates the launcher names `Pharo <major>.<minor>[ - 64bit][ (<label>)]`
+the templates the catalog names `Pharo <major>.<minor>[ - 64bit][ (<label>)]`
 and `Moose Suite <major>[.<minor>][ (<label>)]`:
 
 - A version names the newest template of its major, or of its minor when
@@ -70,8 +70,27 @@ categories is taken from the category given, else from `Official
 distributions`, then `Deprecated distributions`; otherwise a name given whole
 is refused as ambiguous, and a version or a label takes the first category
 listing it. A template given with its category is taken as it is, without
-asking the launcher's list, so a create from a base already built needs no
+reading the catalog, so a create from a base already built needs no
 network.
+
+## Where templates and VMs come from
+
+PLexus follows what Pharo Launcher's maintainers publish and runs none of the
+launcher's code:
+
+- **The catalog** is the launcher's sources list,
+  `https://files.pharo.org/pharo-launcher/sources.list`: its groups are the
+  template categories, each template a name and the URL of a zip archive. Its
+  HTTP listings, which list every build of a version, are not read. A listing
+  of templates fetches it; when that fails, the list the home kept is used.
+- **A template** is unpacked into the image's directory, laid out as the
+  launcher lays one out: `<name>.image`, `<name>.changes`, the `.sources`,
+  `pharo.version` and a `meta-inf.ston` naming the template.
+- **A VM** is the one files.pharo.org publishes for the image's Pharo version
+  and the host, installed in `$PLEXUS_HOME/profiles/vms/<version>-x64` by the
+  first image of that version, and kept there. A home Pharo Launcher filled
+  keeps its VMs; its `profiles/launcher`, `profiles/init-scripts` and the
+  `.zip` files of `profiles/vms` are read by nothing now, and can be deleted.
 
 ## MCP in an image
 

@@ -6,9 +6,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { PlexusError } from "../errors.js";
 import {
-  launcherFailureMessage,
+  failureMessage,
   type LauncherProcess,
-} from "../launcher/pharoLauncherMcpClient.js";
+} from "../launcher/port.js";
 import type { Display } from "../types.js";
 import type { ImagesContext } from "./context.js";
 import { isPidAlive } from "./store.js";
@@ -18,7 +18,7 @@ export async function hostProcesses(context: ImagesContext): Promise<LauncherPro
   if (!result.ok) {
     throw new PlexusError(
       "launcher-failed",
-      launcherFailureMessage("listProcesses", result),
+      failureMessage(result),
     );
   }
   return result.data?.processes ?? [];
@@ -63,7 +63,7 @@ export async function killVms(
     let reason: string | undefined;
     try {
       const result = await context.launcher().killProcess({ pid });
-      reason = result.ok ? undefined : launcherFailureMessage("killProcess", result);
+      reason = result.ok ? undefined : failureMessage(result);
     } catch (error) {
       reason = error instanceof Error ? error.message : String(error);
     }

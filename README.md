@@ -9,11 +9,9 @@ and every call looks at both when it is made.
 ## Requirements
 
 - Node.js 22.15 or later.
-- [Pharo Launcher](https://pharo-project.github.io/pharo-launcher/), which is
-  where templates and VMs come from, in its usual place for the platform or
-  where `PHARO_LAUNCHER_DIR` says.
-- Network access to create an image: the template list, the templates and MCP
-  are downloaded.
+- Network access to create an image, and to start one whose VM is not
+  installed: the template catalog, the template, its VM and MCP are
+  downloaded.
 
 ## Install
 
@@ -65,7 +63,7 @@ await images.stop("dev");
 ```sh
 npm install
 npm run check            # typecheck, build, unit tests
-npm run verify:env       # whether the launcher is usable
+npm run verify:env       # whether the commands and the template catalog are there
 npm run smoke:start-route-stop -- --template "Pharo 14.0 - 64bit"
 ```
 

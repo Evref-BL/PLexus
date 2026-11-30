@@ -13,8 +13,7 @@ Every command takes `--home <dir>` (`PLEXUS_HOME`), `--scope <prefix>`
 (`PLEXUS_SCOPE`), `--project <dir>`, `--telemetry` (`PLEXUS_TELEMETRY`, see
 [Observability](observability.md)), and `--help`. The scope is `--scope`, else
 `PLEXUS_SCOPE`, else the one the `--project` directory's name makes (see
-[Images](images.md)), else none. `PHARO_LAUNCHER_DIR` names where Pharo
-Launcher is installed, when it is not in its usual place for the platform.
+[Images](images.md)), else none.
 
 ## Results
 
@@ -28,7 +27,7 @@ prints the version.
 
 ## Each command
 
-- **templates** lists the launcher's templates with their category. A name in
+- **templates** lists the catalog's templates with their category. A name in
   more than one category is marked `ambiguous`: a create from it takes the
   one in `Official distributions`, else in `Deprecated distributions`, and
   otherwise needs `--category`.
@@ -44,7 +43,7 @@ prints the version.
   (`starting`), and one that never will through PLexus too (`no-endpoint`).
   A start that finds another start at work on the image waits for it, within
   its own time. It fails as soon as the VM reports a failure or exits, naming
-  the launcher's logs, which the launcher keeps for the image's last few
+  the logs of its VM, which PLexus keeps for the image's last few
   starts. It never creates: a missing image is refused.
 - **stop** does not save: the image starts again as it was last saved. The
   image is asked to quit, by evaluating `Smalltalk snapshot: false andQuit:
@@ -63,7 +62,7 @@ prints the version.
   A disposable image is deleted once stopped, running or not, and answered
   with `deleted: true`; `--save` refuses it (`invalid-arguments`) and leaves
   it as it was.
-- **delete** removes the image's directory and the launcher's logs of its
+- **delete** removes the image's directory and the logs of its
   starts, and refuses while a VM runs it or a create or a start is still at
   work on it.
 - **list** shows each image, its state, its pids, its endpoint, its

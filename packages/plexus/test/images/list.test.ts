@@ -171,10 +171,9 @@ describe("list", () => {
         pid: 11,
         commandLine: "11 Pharo --headless",
         imagePath: path.join(linked, "profiles", "images", "dev", "dev.image"),
-        imageName: "dev",
       },
-      { pid: 12, commandLine: `12 Pharo ${imagePath(launcher, "dev")} eval x.st`, imagePath: imagePath(launcher, "dev"), imageName: "dev" },
-      { pid: 13, commandLine: "13 Pharo dev.image", imagePath: "dev.image", imageName: "dev" },
+      { pid: 12, commandLine: `12 Pharo ${imagePath(launcher, "dev")} eval x.st`, imagePath: imagePath(launcher, "dev") },
+      { pid: 13, commandLine: "13 Pharo dev.image", imagePath: "dev.image" },
     );
 
     const [row] = await list(testContext(home, launcher));
@@ -335,6 +334,6 @@ describe("list", () => {
     });
     const error = await list(testContext(home, launcher)).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(PlexusError);
-    expect(error).toMatchObject({ code: "launcher-failed", message: "Pharo Launcher listProcesses failed: ps failed" });
+    expect(error).toMatchObject({ code: "launcher-failed", message: "ps failed" });
   });
 });

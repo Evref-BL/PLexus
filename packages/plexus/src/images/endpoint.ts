@@ -5,7 +5,7 @@ import {
   parseEndpointHandoff,
   type EndpointHandoff,
 } from "../forward/endpointHandoffFormat.js";
-import type { LauncherProcess } from "../launcher/pharoLauncherMcpClient.js";
+import type { LauncherProcess } from "../launcher/port.js";
 import type { Endpoint, ImageInfo, ImageTelemetry } from "../types.js";
 import { parseProperties, telemetryOf, type ImageFiles } from "./store.js";
 

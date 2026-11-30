@@ -5,7 +5,7 @@
  * process that was killed never blocks an image for good.
  */
 import fs from "node:fs";
-import { longCommandTimeoutMs } from "../launcher/pharoLauncherMcpClient.js";
+import { longCommandTimeoutMs } from "../launcher/port.js";
 import type { ImagesContext } from "./context.js";
 import { errorCode, isPidAlive, ownedName, type ImageFiles } from "./store.js";
 
@@ -134,7 +134,7 @@ function parseHolder(content: string): ClaimHolder | undefined {
   }
 }
 
-// A create runs at most two long launcher commands, one making the image from
+// A create runs at most two long steps, one making the image from
 // its template and one preparing it. A building marker older than that
 // outlived its create, whatever process its pid names by now.
 const createMaxMs = 2 * longCommandTimeoutMs + 10 * 60_000;

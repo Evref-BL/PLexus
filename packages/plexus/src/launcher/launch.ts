@@ -1,0 +1,213 @@
+/**
+ * Starting an image: its VM, installed first when its slot is empty, run on
+ * the image file, with the script given. A detached start writes the VM's
+ * output to log files and answers at once; one that waits answers what the VM
+ * wrote, once it ended.
+ */
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { readImageDirectory, readImageRecord } from "./imageStore.js";
+import { launchLogPaths, pruneLaunchLogs, sweepLaunchLogs } from "./launchLogs.js";
+import type { LaunchReport, StartImageInput, StartImageResult } from "./models.js";
+import type { Profile } from "./profile.js";
+import { ensureVm, imageVmId } from "./vms.js";
+
+export async function startImage(
+  profile: Profile,
+  input: StartImageInput,
+  options: {
+    staging: () => string;
+    timeoutMs: number;
+    /** Told when a detached VM this start started ends. */
+    onExit?: (pid: number) => void;
+  },
+): Promise<StartImageResult> {
+  const startTime = Date.now();
+  const entry = readImageDirectory(profile.imagesDir, input.image);
+  if (entry === undefined) {
+    return failed(`There is no image ${input.image} in ${profile.imagesDir}.`);
+  }
+  const image = readImageRecord(entry);
+  const vmId = imageVmId(image);
+  if (vmId === undefined) {
+    return failed(
+      image.architecture === "32"
+        ? `${image.name} is a 32-bit image, which PLexus does not run.`
+        : `Cannot tell which VM ${image.name} needs: neither its pharo.version, its meta-inf.ston nor its template gives a Pharo version.`,
+    );
+  }
+
+  let vm: Awaited<ReturnType<typeof ensureVm>>;
+  try {
+    vm = await ensureVm(profile.vmsDir, vmId, options.staging(), input.timeoutMs);
+  } catch (error) {
+    return failed(`Could not install VM ${vmId}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  const report: LaunchReport = {
+    vmId,
+    vmDirectory: vm.vmDirectory,
+    vmUpdated: vm.installed,
+  };
+  const args = [
+    ...(input.displayMode === "headless" ? ["--headless"] : []),
+    entry.imagePath,
+    ...(input.script ? ["eval", input.script] : []),
+  ];
+  const cwd = path.dirname(entry.imagePath);
+  return input.detached
+    ? runDetached(profile, entry.name, startTime, vm.vmPath, args, cwd, report, input.displayMode, options.onExit)
+    : runWaited(vm.vmPath, args, cwd, report, options.timeoutMs);
+}
+
+// A detached child outlives this call, so the start answers once the system
+// started it, or said why it could not.
+async function runDetached(
+  profile: Profile,
+  imageName: string,
+  startTime: number,
+  command: string,
+  args: string[],
+  cwd: string,
+  report: LaunchReport,
+  displayMode: StartImageInput["displayMode"],
+  onExit: ((pid: number) => void) | undefined,
+): Promise<StartImageResult> {
+  const logs = launchLogPaths(profile.logsDir, imageName, startTime);
+  fs.mkdirSync(profile.logsDir, { recursive: true });
+  const stdoutFd = fs.openSync(logs.stdoutPath, "a");
+  let stderrFd: number | undefined;
+  let result: StartImageResult;
+  try {
+    stderrFd = fs.openSync(logs.stderrPath, "a");
+    let child: ReturnType<typeof spawn> | undefined;
+    let failure: Error | undefined;
+    try {
+      child = spawn(command, args, {
+        cwd,
+        detached: true,
+        stdio: ["ignore", stdoutFd, stderrFd],
+        // Hidden, a Windows VM would hide the window an interactive start shows.
+        windowsHide: displayMode === "headless",
+      });
+      const spawned = child;
+      failure = await new Promise<Error | undefined>((resolve) => {
+        spawned.once("spawn", () => resolve(undefined));
+        spawned.once("error", resolve);
+      });
+    } catch (error) {
+      failure = error instanceof Error ? error : new Error(String(error));
+    }
+    const pid = child?.pid;
+    if (child !== undefined && pid !== undefined && failure === undefined) {
+      child.once("exit", () => onExit?.(pid));
+      child.unref();
+    }
+    result =
+      failure !== undefined || pid === undefined
+        ? failed(`The VM ${command} did not start${failure ? `: ${failure.message}` : "."}`)
+        : {
+            ok: true,
+            launch: { ...report, pid, logs: { stdout: logs.stdoutPath, stderr: logs.stderrPath } },
+          };
+  } finally {
+    fs.closeSync(stdoutFd);
+    if (stderrFd !== undefined) {
+      fs.closeSync(stderrFd);
+    }
+  }
+  pruneLaunchLogs(profile.logsDir, imageName, logs);
+  sweepLaunchLogs(profile.logsDir, profile.imagesDir);
+  return result;
+}
+
+/** How long a waited start reads the output of a VM that ended. */
+const outputGraceMs = 2_000;
+/** How long a VM asked to stop has before it is killed. */
+const killGraceMs = 5_000;
+/** How much of each output a waited start keeps: its end, where the VM says why it stopped. */
+const outputKeptChars = 64 * 1024;
+
+function runWaited(
+  command: string,
+  args: string[],
+  cwd: string,
+  report: LaunchReport,
+  timeoutMs: number,
+): Promise<StartImageResult> {
+  return new Promise((resolve) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(command, args, { cwd, windowsHide: true });
+    } catch (error) {
+      resolve(failed(`The VM ${command} did not start: ${error instanceof Error ? error.message : String(error)}`));
+      return;
+    }
+    const output = { stdout: "", stderr: "" };
+    const keep = (stream: "stdout" | "stderr") => (chunk: string) => {
+      const text = output[stream] + chunk;
+      output[stream] = text.length > outputKeptChars ? text.slice(-outputKeptChars) : text;
+    };
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+    child.stdout?.on("data", keep("stdout"));
+    child.stderr?.on("data", keep("stderr"));
+
+    let settled = false;
+    let timedOut = false;
+    const timers: NodeJS.Timeout[] = [];
+    const later = (ms: number, action: () => void) => timers.push(setTimeout(action, ms));
+    // The pipes go with the answer: a process the VM started may hold them.
+    const settle = (result: StartImageResult) => {
+      if (!settled) {
+        settled = true;
+        timers.forEach(clearTimeout);
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        resolve(result);
+      }
+    };
+    const finish = (exitCode: number | null, signal: NodeJS.Signals | null) => {
+      const launch = { ...report, output: { ...output } };
+      if (timedOut) {
+        settle({ ...failed(`The VM was stopped after ${duration(timeoutMs)}.`), launch });
+      } else if (exitCode !== 0) {
+        settle({
+          ...failed(exitCode === null ? `The VM was stopped by ${signal}.` : `The VM exited with code ${exitCode}.`),
+          launch,
+        });
+      } else {
+        settle({ ok: true, launch });
+      }
+    };
+    // Asked to stop first, then killed: a VM may ignore the request, and the
+    // answer comes whatever it does.
+    later(timeoutMs, () => {
+      timedOut = true;
+      child.kill();
+      later(killGraceMs, () => {
+        child.kill("SIGKILL");
+        later(outputGraceMs, () => finish(null, "SIGKILL"));
+      });
+    });
+    child.on("error", (error) => {
+      settle(failed(`The VM ${command} did not start: ${error.message}`));
+    });
+    // Its output ends once every process holding it ends: a process the VM
+    // started may outlive it, so the answer does not wait for that long.
+    child.on("exit", (exitCode, signal) => {
+      later(outputGraceMs, () => finish(exitCode, signal));
+    });
+    child.on("close", finish);
+  });
+}
+
+function duration(ms: number): string {
+  const minutes = Math.round(ms / 60_000);
+  return minutes >= 1 ? `${minutes} minute${minutes === 1 ? "" : "s"}` : `${Math.round(ms / 1_000)} s`;
+}
+
+function failed(diagnostic: string): StartImageResult {
+  return { ok: false, diagnostic };
+}

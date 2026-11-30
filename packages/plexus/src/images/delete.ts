@@ -9,8 +9,8 @@ import { exists, imageFiles, noSuchImage, removeDirectory, type ImageFiles } fro
 
 /**
  * Remove the image's directory, complete or not, unless a VM runs it, or a
- * create or a start is still working on it, and then the launcher's logs of
- * its starts. An image whose create ended before it was done is removed like
+ * create or a start is still working on it, and then the logs of its
+ * starts. An image whose create ended before it was done is removed like
  * any other.
  */
 export async function deleteImage(

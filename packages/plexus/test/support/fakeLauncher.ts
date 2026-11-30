@@ -1,27 +1,20 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type {
-  CreateImageInput,
-  KillProcessResult,
-  LauncherCommandResult,
-  LauncherImage,
-  LauncherProcess,
-  MadeImageResult,
-  ProcessListResult,
-  StartImageInput,
-  StartImageResult,
-  TemplateCategoriesResult,
-  TemplateListResult,
-  TemplateUpdateResult,
-} from "@evref-bl/pharo-launcher-mcp";
 import { afterEach } from "vitest";
 import { storeRoot } from "../../src/home.js";
-import { homeTemplateSources } from "../../src/launcher/pharoLauncherProfile.js";
 import type { ImagesContext } from "../../src/images/context.js";
 import type { InternalImagesOptions } from "../../src/images/context.js";
 import { Images } from "../../src/images/index.js";
-import type { LauncherPort } from "../../src/launcher/pharoLauncherMcpClient.js";
+import type {
+  Catalog,
+  CreateImageInput,
+  LauncherProcess,
+  LauncherResult,
+  StartImageInput,
+  StartImageResult,
+} from "../../src/launcher/models.js";
+import type { LauncherPort } from "../../src/launcher/port.js";
 
 const tempDirs: string[] = [];
 
@@ -37,25 +30,12 @@ export function tempHome(): string {
   return dir;
 }
 
-export function ok<T = undefined>(data?: T): LauncherCommandResult<T> {
-  return {
-    ok: true,
-    ...(data === undefined ? {} : { data }),
-    command: { durationMs: 0, exitCode: 0, timedOut: false },
-  };
+export function ok<T = undefined>(data?: T): LauncherResult<T> {
+  return { ok: true, ...(data === undefined ? {} : { data }) };
 }
 
-/** A create or copy that made its image. */
-export function made(): MadeImageResult {
-  return ok<{ image?: LauncherImage }>();
-}
-
-export function failed(diagnostic: string): LauncherCommandResult<never> {
-  return {
-    ok: false,
-    diagnostic,
-    command: { durationMs: 0, exitCode: 1, timedOut: false },
-  };
+export function failed(diagnostic: string): LauncherResult<never> {
+  return { ok: false, diagnostic };
 }
 
 type Answer<I> = (input: I) => StartImageResult | Promise<StartImageResult>;
@@ -68,17 +48,17 @@ type Answer<I> = (input: I) => StartImageResult | Promise<StartImageResult>;
 export class FakeLauncher implements LauncherPort {
   readonly calls: Array<{ method: keyof LauncherPort; input: unknown }> = [];
   processes: LauncherProcess[] = [];
-  categories: string[] = ["Official distributions"];
   templatesByCategory: Record<string, string[]> = {
     "Official distributions": ["Pharo 14.0 - 64bit"],
   };
   /** Pids a kill does not end. */
   immortal = new Set<number>();
   nextPid = 4_000;
-  createAnswer?: (input: CreateImageInput) => MadeImageResult | Promise<MadeImageResult>;
+  createAnswer?: (input: CreateImageInput) => LauncherResult | Promise<LauncherResult>;
   prepareAnswer?: Answer<StartImageInput>;
   launchAnswer?: Answer<StartImageInput>;
-  updateAnswer?: () => TemplateUpdateResult;
+  /** What fetching the catalog answers, instead of `templatesByCategory`. */
+  catalogAnswer?: () => LauncherResult<Catalog>;
 
   constructor(readonly home: string) {}
 
@@ -101,19 +81,18 @@ export class FakeLauncher implements LauncherPort {
       pid,
       commandLine: `${pid} "${commandLine}"`,
       imagePath,
-      imageName: path.basename(imagePath, ".image"),
     };
     this.processes.push(vm);
     return vm;
   }
 
-  async createImage(input: CreateImageInput): Promise<MadeImageResult> {
+  async createImage(input: CreateImageInput): Promise<LauncherResult> {
     this.calls.push({ method: "createImage", input });
     if (this.createAnswer) {
       return this.createAnswer(input);
     }
     writeLauncherImage(this.imageDir(input.image), input.image, input.template);
-    return made();
+    return ok();
   }
 
   async startImage(input: StartImageInput): Promise<StartImageResult> {
@@ -149,56 +128,30 @@ export class FakeLauncher implements LauncherPort {
     }
   }
 
-  async listProcesses(): Promise<ProcessListResult> {
+  async listProcesses(): Promise<LauncherResult<{ processes: LauncherProcess[] }>> {
     this.calls.push({ method: "listProcesses", input: undefined });
     return ok({ processes: [...this.processes] });
   }
 
-  async killProcess(
-    input: Parameters<LauncherPort["killProcess"]>[0],
-  ): Promise<KillProcessResult> {
+  async killProcess(input: { pid: number }): Promise<LauncherResult> {
     this.calls.push({ method: "killProcess", input });
-    const pid = "pid" in input ? input.pid : undefined;
-    if (pid !== undefined && !this.immortal.has(pid)) {
-      this.processes = this.processes.filter((vm) => vm.pid !== pid);
+    if (!this.immortal.has(input.pid)) {
+      this.processes = this.processes.filter((vm) => vm.pid !== input.pid);
     }
-    return ok({ killed: pid === undefined ? [] : [pid], failures: [] });
+    return ok();
   }
 
-  async listTemplateCategories(): Promise<TemplateCategoriesResult> {
-    this.calls.push({ method: "listTemplateCategories", input: undefined });
-    return ok({ categories: [...this.categories] });
-  }
-
-  async listTemplates(
-    input?: Parameters<LauncherPort["listTemplates"]>[0],
-  ): Promise<TemplateListResult> {
-    this.calls.push({ method: "listTemplates", input });
-    const category = input?.category ?? "";
-    const names = this.templatesByCategory[category];
-    return names === undefined
-      ? {
-          ...failed(`Image template category '${category}' not found`),
-          failure: { kind: "unknown-category" },
-        }
-      : ok({ templates: names.map((name) => ({ name, category })) });
-  }
-
-  /**
-   * Fetches the profile's sources list when it has none, as the launcher's update does. It
-   * names no group, so the categories still come from the launcher.
-   */
-  async updateTemplates(): Promise<TemplateUpdateResult> {
-    this.calls.push({ method: "updateTemplates", input: undefined });
-    const answer = this.updateAnswer?.() ?? ok();
-    if (answer.ok) {
-      const sources = homeTemplateSources(this.home);
-      fs.mkdirSync(path.dirname(sources), { recursive: true });
-      if (!fs.existsSync(sources)) {
-        fs.writeFileSync(sources, "OrderedCollection [ ]\n");
-      }
-    }
-    return answer;
+  async catalog(input?: { refresh?: boolean }): Promise<LauncherResult<Catalog>> {
+    this.calls.push({ method: "catalog", input });
+    return (
+      this.catalogAnswer?.() ??
+      ok({
+        groups: Object.entries(this.templatesByCategory).map(([name, templates]) => ({
+          name,
+          templates: templates.map((template) => ({ name: template, url: `https://example.org/${template}.zip` })),
+        })),
+      })
+    );
   }
 
   called(method: keyof LauncherPort): unknown[] {
@@ -211,10 +164,6 @@ export function launched(pid: number, home: string): StartImageResult {
   return {
     ...ok(),
     launch: {
-      by: "vm",
-      imagePath: path.join(home, "profiles", "images", "x", "x.image"),
-      displayMode: "headless",
-      vmPath: "/vms/140-x64/Pharo",
       vmId: "140-x64",
       vmDirectory: "/vms/140-x64",
       vmUpdated: false,

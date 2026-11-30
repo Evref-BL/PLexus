@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { StartImageInput } from "@evref-bl/pharo-launcher-mcp";
 import { describe, expect, it } from "vitest";
 import { defaultPharoMcpVersion } from "../../src/config/pharoMcpVersion.js";
 import { basesRoot, storeRoot, tmpRoot } from "../../src/home.js";
@@ -14,11 +13,11 @@ import {
 } from "../../src/images/bases.js";
 import { create } from "../../src/images/create.js";
 import { readProperties } from "../../src/images/store.js";
+import type { StartImageInput } from "../../src/launcher/models.js";
 import { plexusVersion } from "../../src/version.js";
 import {
   failed,
   FakeLauncher,
-  made,
   ok,
   tempHome,
   testContext,
@@ -91,9 +90,6 @@ describe("create without a script", () => {
       "plexus",
     ]);
     expect(fs.readFileSync(path.join(dir, "pharo-local", "iceberg", "clone.txt"), "utf8")).toBe("clone");
-    expect(fs.readFileSync(path.join(dir, "meta-inf.ston"), "utf8")).toContain(
-      "RelativePath [ 'Scope-dev', 'Scope-dev.image' ]",
-    );
     expect(readProperties(path.join(dir, "plexus", "created.properties"))).toMatchObject({
       template: template.name,
       category: template.category,
@@ -157,9 +153,6 @@ describe("create without a script", () => {
       "meta-inf.ston",
       "pharo.version",
     ]);
-    expect(fs.readFileSync(path.join(storeRoot(home), "dev", "meta-inf.ston"), "utf8")).toContain(
-      "RelativePath [ 'dev', 'dev.image' ]",
-    );
 
     const second = await create(context, "other", { ...options });
     expect(second.fromBase).toBe(true);
@@ -193,11 +186,10 @@ describe("create without a script", () => {
   it("takes the category from the template list when none is given", async () => {
     const { home, launcher, context } = setup();
     launcher.templatesByCategory = { "Official distributions": [template.name], Deprecated: ["Pharo 9.0"] };
-    launcher.categories = Object.keys(launcher.templatesByCategory);
     writeBase(home, key);
 
     await create(context, "dev", { template: template.name });
-    expect(launcher.called("updateTemplates")).toHaveLength(1);
+    expect(launcher.called("catalog")).toHaveLength(1);
     expect(launcher.called("createImage")).toEqual([]);
     expect(readProperties(path.join(storeRoot(home), "dev", "plexus", "created.properties"))).toMatchObject({
       category: template.category,
@@ -209,7 +201,6 @@ describe("create without a script", () => {
     launcher.templatesByCategory = {
       "Official distributions": ["Pharo 15.0 - 64bit (development version, latest)", template.name],
     };
-    launcher.categories = Object.keys(launcher.templatesByCategory);
     writeBase(home, key);
 
     for (const [name, options] of [
@@ -229,7 +220,6 @@ describe("create without a script", () => {
   it("refuses an ambiguous or unknown template before making anything", async () => {
     const { home, launcher, context } = setup();
     launcher.templatesByCategory = { A: ["Pharo 14.0"], B: ["Pharo 14.0"] };
-    launcher.categories = ["A", "B"];
 
     await expect(create(context, "dev", { template: "Pharo 14.0" })).rejects.toMatchObject({
       code: "ambiguous-template",
@@ -296,24 +286,21 @@ describe("create without a script", () => {
     expect(error.message).toContain("xLoaded nothing");
   });
 
-  it("fetches the template list before its first build, when the profile has none", async () => {
+  it("lists no template when it is given with its category", async () => {
     const { launcher, context } = setup();
 
     await create(context, "dev", { ...options });
-    await create(context, "other", { ...options, template: "Pharo 14.0 - 64bit", category: "Other" });
 
-    const methods = launcher.calls.map((call) => call.method).filter((method) => method !== "startImage");
-    expect(methods.slice(0, 2)).toEqual(["updateTemplates", "createImage"]);
-    expect(launcher.called("updateTemplates")).toHaveLength(1);
-    expect(launcher.called("createImage")).toHaveLength(2);
+    expect(launcher.called("catalog")).toEqual([]);
+    expect(launcher.called("createImage")).toHaveLength(1);
   });
 
-  it("says why when the template list cannot be fetched, and makes nothing", async () => {
+  it("says why when the catalog cannot be fetched, and makes nothing", async () => {
     const { home, launcher, context } = setup();
-    launcher.updateAnswer = () => failed("no network");
+    launcher.catalogAnswer = () => failed("no network");
 
-    await expect(create(context, "dev", { ...options })).rejects.toMatchObject({
-      code: "create-failed",
+    await expect(create(context, "dev", { template: template.name })).rejects.toMatchObject({
+      code: "launcher-failed",
       message: expect.stringContaining("no network"),
     });
     expect(launcher.called("createImage")).toEqual([]);
@@ -326,7 +313,7 @@ describe("create without a script", () => {
 
     await expect(create(context, "dev", { ...options })).rejects.toMatchObject({
       code: "create-failed",
-      message: expect.stringContaining("Pharo Launcher createImage failed: Cannot download the template."),
+      message: expect.stringContaining("Cannot download the template."),
     });
     expect(listing(storeRoot(home))).toEqual([]);
   });
@@ -425,7 +412,7 @@ describe("create without a script", () => {
     const said = {
       on: false,
       reason: "base-failed",
-      detail: "Loading MCP failed: Error: Could not resolve: BaselineOfOpenTelemetry Pharo Launcher startImage failed: exit 1",
+      detail: "Loading MCP failed: Error: Could not resolve: BaselineOfOpenTelemetry exit 1",
     };
     expect(created.telemetry).toEqual(said);
     expect(readProperties(path.join(storeRoot(home), "dev", "plexus", "created.properties"))).toMatchObject({
@@ -454,7 +441,7 @@ describe("create without a script", () => {
     expect(second.telemetry).toEqual({
       on: false,
       reason: "base-failed",
-      detail: "Loading MCP failed: offline Pharo Launcher startImage failed: exit 1",
+      detail: "Loading MCP failed: offline exit 1",
     });
     expect(launcher.called("createImage")).toHaveLength(1);
 
@@ -647,9 +634,6 @@ describe("create with a script", () => {
       "pharo.version",
       "plexus",
     ]);
-    expect(fs.readFileSync(path.join(dir, "meta-inf.ston"), "utf8")).toContain(
-      "RelativePath [ 'Scope-mcp', 'Scope-mcp.image' ]",
-    );
     expect(listing(path.join(dir, "plexus"))).toEqual(["created.properties"]);
     expect(listing(storeRoot(home))).toEqual(["Scope-mcp"]);
     expect(bases(home)).toEqual([]);
@@ -680,7 +664,7 @@ describe("create with a script", () => {
       writeLauncherImage(launcher.imageDir(input.image), input.image);
       writeLauncherImage(launcher.imageDir("mcp"), "mcp");
       fs.writeFileSync(path.join(launcher.imageDir("mcp"), "mcp.image"), "theirs");
-      return made();
+      return ok();
     };
 
     await expect(create(context, "mcp", { ...options, script: script(home) })).rejects.toMatchObject({
@@ -701,7 +685,7 @@ describe("create with a script", () => {
 
     await expect(create(context, "mcp", { ...options, script: script(home) })).rejects.toMatchObject({
       code: "create-failed",
-      message: expect.stringContaining("Pharo Launcher createImage failed: Cannot download the template."),
+      message: expect.stringContaining("Cannot download the template."),
     });
     expect(listing(storeRoot(home))).toEqual([]);
   });

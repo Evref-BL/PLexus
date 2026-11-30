@@ -4,7 +4,7 @@ import { defaultHome } from "../home.js";
 import {
   openLauncherPort,
   type LauncherPort,
-} from "../launcher/pharoLauncherMcpClient.js";
+} from "../launcher/port.js";
 import type { Endpoint, ImagesOptions, ImageToolResult } from "../types.js";
 import { checkScope } from "./names.js";
 
@@ -53,7 +53,7 @@ const listingWaitMs = 10_000;
 /**
  * The options of an `Images`, with what only tests pass: a launcher that
  * runs no Pharo. It is not exported from the package, so no program depends
- * on pharo-launcher-mcp's types through PLexus's.
+ * on the launcher's types.
  */
 export interface InternalImagesOptions extends ImagesOptions {
   launcher?: LauncherPort;
@@ -64,15 +64,12 @@ export function imagesContext(options: InternalImagesOptions = {}): ImagesContex
   // with them, so they are absolute whatever the caller's directory.
   const home = options.home === undefined ? defaultHome() : path.resolve(options.home);
   const scope = checkScope(options.scope);
-  const launcherDir = options.launcherDir === undefined ? undefined : path.resolve(options.launcherDir);
   let launcher = options.launcher;
   return {
     home,
     ...(scope === undefined ? {} : { scope }),
     telemetry: options.telemetry === true,
-    // Opening resolves the launcher installation, which an operation that
-    // never reaches the launcher has no reason to pay for.
-    launcher: () => (launcher ??= openLauncherPort(home, launcherDir)),
+    launcher: () => (launcher ??= openLauncherPort(home)),
     ping: (endpoint) => ping(endpoint),
     listTools: (endpoint) => listTools(endpoint, { timeoutMs: listingWaitMs }),
     callTool: (endpoint, name, args, callOptions) => callTool(endpoint, name, args, callOptions),

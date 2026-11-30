@@ -41,9 +41,9 @@
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\""
   },
   "dependencies": {
-    "@evref-bl/pharo-launcher-mcp": "1.1.0",
     "@modelcontextprotocol/server": "^2.4.0",
-    "@opentelemetry/api": "1.10.0"
+    "@opentelemetry/api": "1.10.0",
+    "yauzl": "3.4.0"
   },
   "optionalDependencies": {
     "@opentelemetry/context-async-hooks": "3.1.1",
@@ -54,6 +54,7 @@
     "@opentelemetry/sdk-trace": "3.1.1"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "^2.4.0"
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@types/yauzl": "3.4.0"
   }
 }

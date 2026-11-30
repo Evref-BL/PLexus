@@ -94,10 +94,10 @@ describe("plexus", () => {
     expect(cli.printed().slice(0, 3).map((text) => JSON.parse(text))).toEqual([[], [], []]);
   });
 
-  it("takes where Pharo Launcher is from PHARO_LAUNCHER_DIR", async () => {
+  it("reads no Pharo Launcher directory: PLexus runs without it", async () => {
     const cli = harness({ PHARO_LAUNCHER_DIR: "/opt/pharo-launcher" });
     await cli.run("image", "list");
-    expect(cli.opened).toEqual([{ launcherDir: "/opt/pharo-launcher" }]);
+    expect(cli.opened).toEqual([{}]);
   });
 
   it("says its version", async () => {

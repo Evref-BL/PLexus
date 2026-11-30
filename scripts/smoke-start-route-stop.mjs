@@ -9,7 +9,7 @@
  *     [--tool class_search --arguments '{"query":"MCPToolRegistry"}' --expect MCPToolRegistry]
  *     [--keep]
  *
- * It runs on the real launcher and starts a real VM, so it is never part of
+ * It downloads real templates and starts a real VM, so it is never part of
  * `npm test`. The first run of a template builds its base, which takes
  * minutes; later runs copy it.
  */

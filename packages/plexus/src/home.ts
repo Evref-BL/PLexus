@@ -12,7 +12,7 @@ export function defaultHome(): string {
   return path.join(os.homedir(), ".plexus");
 }
 
-/** The one Pharo Launcher profile: its images, VMs and templates. */
+/** The profile: the images, and the VMs, templates and logs they share. */
 export function profileRoot(home: string): string {
   return path.join(home, "profiles");
 }

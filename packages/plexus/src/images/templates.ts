@@ -1,53 +1,27 @@
-import fs from "node:fs";
-import path from "node:path";
 import * as texts from "../answers/texts.js";
 import { PlexusError } from "../errors.js";
-import { launcherFailureMessage } from "../launcher/pharoLauncherMcpClient.js";
-import { homeTemplateSources } from "../launcher/pharoLauncherProfile.js";
+import { failureMessage } from "../launcher/port.js";
 import type { Template } from "../types.js";
 import type { ImagesContext } from "./context.js";
 
-// A group of the sources list is one template category.
-const sourcesGroupName =
-  /#type\s*:\s*#(?:URLGroup|Cache)\s*,\s*#name\s*:\s*'((?:[^']|'')*)'/g;
-
 /**
- * The launcher's templates with their category, refreshed from the Pharo
- * Launcher's own list first.
- *
- * A template listed without a category comes from the launcher's default
- * group only, so every category is walked. A name in two categories is marked
- * ambiguous: a create from it has to say which.
+ * The catalog's templates with their category, from the current catalog,
+ * fetched first. A name in two categories is marked ambiguous: a create from
+ * it has to say which.
  */
 export async function templates(context: ImagesContext): Promise<Template[]> {
-  const launcher = context.launcher();
-  const update = await launcher.updateTemplates();
-  if (!update.ok) {
-    throw new PlexusError("launcher-failed", launcherFailureMessage("updateTemplates", update));
+  const result = await context.launcher().catalog({ refresh: true });
+  if (!result.ok || result.data === undefined) {
+    throw new PlexusError("launcher-failed", failureMessage(result));
   }
 
   const listed: Template[] = [];
-  let failure: string | undefined;
-  for (const category of await categories(context)) {
-    const result = await launcher.listTemplates({ category });
-    if (!result.ok) {
-      // A group the sources list names but this launcher cannot open, unless
-      // no group opens at all.
-      failure ??= launcherFailureMessage("listTemplates", result);
-      continue;
-    }
-    for (const template of result.data?.templates ?? []) {
-      if (
-        template.name &&
-        !listed.some((seen) => seen.name === template.name && seen.category === category)
-      ) {
-        listed.push({ name: template.name, category });
+  for (const group of result.data.groups) {
+    for (const template of group.templates) {
+      if (!listed.some((seen) => seen.name === template.name && seen.category === group.name)) {
+        listed.push({ name: template.name, category: group.name });
       }
     }
-  }
-
-  if (listed.length === 0 && failure !== undefined) {
-    throw new PlexusError("launcher-failed", failure);
   }
 
   return listed.map((template) =>
@@ -58,7 +32,7 @@ export async function templates(context: ImagesContext): Promise<Template[]> {
 }
 
 /**
- * The template a create uses: the one given, found in the launcher's list
+ * The template a create uses: the one given, found in the catalog
  * (see `chooseTemplate`), or the current stable Pharo when none is given. A
  * name given with its category is taken as it is, without listing, so that a
  * create from a base already built needs no network.
@@ -87,7 +61,7 @@ type Family = "pharo" | "moose";
 
 const families: readonly Family[] = ["pharo", "moose"];
 
-// The Launcher's own names: "Pharo 14.0 - 64bit (stable)", "Pharo 5.0",
+// The catalog's names: "Pharo 14.0 - 64bit (stable)", "Pharo 5.0",
 // "Moose Suite 13 (stable)", "Moose Suite 8.0". A suffix such as
 // " - Pharo 14" makes a variant, which only its exact name finds.
 const pharoName = /^pharo (\d+)\.(\d+)(?: - (32|64)bit)?(?: \(([^()]*)\))?$/i;
@@ -179,7 +153,7 @@ function pharoMajor(digits: number): number | undefined {
 }
 
 /**
- * The template a create names, from the launcher's list:
+ * The template a create names, from the catalog:
  *
  * 1. a template of that exact name;
  * 2. else of that name in another case;
@@ -307,62 +281,4 @@ function byPreference(found: readonly Template[], orFirst = true): Template | un
     }
   }
   return orFirst && found.length > 0 ? { name: found[0].name, category: found[0].category } : undefined;
-}
-
-/**
- * Fetches the launcher's sources list when the profile has none, which only
- * a template update does: until then the launcher knows no category, and a
- * create naming one fails. What failed, when it did.
- */
-export async function ensureTemplateSources(context: ImagesContext): Promise<string | undefined> {
-  if (nonEmpty(sourcesListPath(context.home))) {
-    return undefined;
-  }
-  const update = await context.launcher().updateTemplates();
-  return update.ok ? undefined : launcherFailureMessage("updateTemplates", update);
-}
-
-function sourcesListPath(home: string): string {
-  return homeTemplateSources(home);
-}
-
-function nonEmpty(file: string): boolean {
-  try {
-    return fs.statSync(file).size > 0;
-  } catch {
-    return false;
-  }
-}
-
-// The launcher's category listing names every group, the HTTP listings among
-// them, which list every build of a Pharo version as a template, hundreds
-// each. So the groups come from the sources list it reads, its URL groups and
-// its cache, and from the launcher only when that names none.
-async function categories(context: ImagesContext): Promise<string[]> {
-  const fromSources = sourcesListGroups(context.home);
-  if (fromSources.length > 0) {
-    return fromSources;
-  }
-  const result = await context.launcher().listTemplateCategories();
-  if (!result.ok) {
-    throw new PlexusError(
-      "launcher-failed",
-      launcherFailureMessage("listTemplateCategories", result),
-    );
-  }
-  return [...new Set(result.data?.categories ?? [])];
-}
-
-function sourcesListGroups(home: string): string[] {
-  let sources: string;
-  try {
-    sources = fs.readFileSync(sourcesListPath(home), "utf8");
-  } catch {
-    return [];
-  }
-  return [
-    ...new Set(
-      [...sources.matchAll(sourcesGroupName)].map((match) => match[1].replaceAll("''", "'")),
-    ),
-  ];
 }

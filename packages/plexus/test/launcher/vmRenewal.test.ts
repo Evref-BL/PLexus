@@ -1,6 +1,6 @@
-import type { LauncherLaunchReport } from "@evref-bl/pharo-launcher-mcp";
 import { describe, expect, it } from "vitest";
-import { launchedVmSlot, vmRenewalHint } from "../../src/launcher/vmRenewal.js";
+import type { LaunchReport } from "../../src/launcher/models.js";
+import { vmRenewalHint } from "../../src/launcher/vmRenewal.js";
 
 // What macOS 27 printed for a Pharo VM from 2025.
 const staleVmOutput = [
@@ -9,11 +9,7 @@ const staleVmOutput = [
   "VM Error Fri Nov 13 10:02:44 2026",
 ].join("\n");
 
-const report: LauncherLaunchReport = {
-  by: "vm",
-  imagePath: "/home/me/.plexus/profiles/images/Base/Base.image",
-  displayMode: "headless",
-  vmPath: "/home/me/.plexus/profiles/vms/140-x64/Pharo.app/Contents/MacOS/Pharo",
+const report: LaunchReport = {
   vmId: "140-x64",
   vmDirectory: "/home/me/.plexus/profiles/vms/140-x64",
   vmUpdated: false,
@@ -32,25 +28,10 @@ describe("a VM that cannot run an image", () => {
     expect(vmRenewalHint("MessageNotUnderstood: nil>>foo", report)).toBeUndefined();
   });
 
-  it("says nothing when the launch named no VM", () => {
-    expect(vmRenewalHint(staleVmOutput, { by: "launcher", pid: 42 })).toBeUndefined();
-    expect(vmRenewalHint(staleVmOutput, undefined)).toBeUndefined();
-  });
-
   it("says renewing will not help when the launch just installed it", () => {
     const hint = vmRenewalHint(staleVmOutput, { ...report, vmUpdated: true });
 
     expect(hint).toContain("was installed by this launch, so it is the current one");
     expect(hint).not.toContain("Remove");
-  });
-
-  it("names the slot as the launcher reports it, on Windows too", () => {
-    expect(
-      launchedVmSlot({
-        ...report,
-        vmPath: "C:\\Users\\me\\.plexus\\profiles\\vms\\140-x64\\Pharo.exe",
-        vmDirectory: "C:\\Users\\me\\.plexus\\profiles\\vms\\140-x64",
-      }),
-    ).toEqual({ vmId: "140-x64", slot: "C:\\Users\\me\\.plexus\\profiles\\vms\\140-x64", installedNow: false });
   });
 });

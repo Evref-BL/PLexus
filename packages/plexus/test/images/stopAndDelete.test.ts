@@ -70,7 +70,7 @@ describe("stop", () => {
 
     await expect(stop(context, "dev")).rejects.toMatchObject({
       code: "stop-failed",
-      message: `Image dev still runs as pid ${process.pid}.\nKilling pid ${process.pid} failed: Pharo Launcher killProcess failed: kill EPERM`,
+      message: `Image dev still runs as pid ${process.pid}.\nKilling pid ${process.pid} failed: kill EPERM`,
       details: { pids: [process.pid] },
     });
     expect(context.clock.now - Date.parse("2026-11-13T12:00:00Z")).toBe(0);

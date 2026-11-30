@@ -1,29 +1,16 @@
-import fs from "node:fs";
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { chooseTemplate, resolveTemplate, templates } from "../../src/images/templates.js";
 import type { Template } from "../../src/types.js";
 import { failed, FakeLauncher, tempHome, testContext } from "../support/fakeLauncher.js";
 
-function writeSourcesList(home: string, groups: string[]): void {
-  const dir = path.join(home, "profiles", "templates");
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(
-    path.join(dir, "sources.list"),
-    groups
-      .map((group) => `{ #type : #URLGroup, #name : '${group.replaceAll("'", "''")}', #templates : [ ] }`)
-      .join(",\n"),
-  );
-}
-
 describe("templates", () => {
-  it("walks the sources list's categories and marks a name in two as ambiguous", async () => {
+  it("lists the catalog's templates by category and marks a name in two as ambiguous", async () => {
     const home = tempHome();
     const launcher = new FakeLauncher(home);
-    writeSourcesList(home, ["Official distributions", "Moose's", "Retired"]);
     launcher.templatesByCategory = {
       "Official distributions": ["Pharo 14.0 - 64bit", "Pharo 13.0 - 64bit"],
       "Moose's": ["Pharo 13.0 - 64bit", "Moose 12"],
+      Retired: [],
     };
 
     expect(await templates(testContext(home, launcher))).toEqual([
@@ -32,49 +19,17 @@ describe("templates", () => {
       { name: "Pharo 13.0 - 64bit", category: "Moose's", ambiguous: true },
       { name: "Moose 12", category: "Moose's" },
     ]);
-    expect(launcher.called("updateTemplates")).toHaveLength(1);
-    expect(launcher.called("listTemplateCategories")).toEqual([]);
-    expect(launcher.called("listTemplates")).toEqual([
-      { category: "Official distributions" },
-      { category: "Moose's" },
-      { category: "Retired" },
-    ]);
+    expect(launcher.called("catalog")).toEqual([{ refresh: true }]);
   });
 
-  it("asks the launcher for categories when there is no sources list", async () => {
+  it("says why it could not read the catalog", async () => {
     const home = tempHome();
     const launcher = new FakeLauncher(home);
-
-    expect(await templates(testContext(home, launcher))).toEqual([
-      { name: "Pharo 14.0 - 64bit", category: "Official distributions" },
-    ]);
-    expect(launcher.called("listTemplateCategories")).toHaveLength(1);
-  });
-
-  it("skips a category the launcher cannot list, unless it can list none", async () => {
-    const home = tempHome();
-    const launcher = new FakeLauncher(home);
-    writeSourcesList(home, ["Official distributions", "Retired"]);
-
-    expect(await templates(testContext(home, launcher))).toEqual([
-      { name: "Pharo 14.0 - 64bit", category: "Official distributions" },
-    ]);
-
-    launcher.listTemplates = async () => failed("The launcher timed out.");
-    await expect(templates(testContext(home, launcher))).rejects.toMatchObject({
-      code: "launcher-failed",
-      message: "Pharo Launcher listTemplates failed: The launcher timed out.",
-    });
-  });
-
-  it("says what the launcher said when it could not refresh", async () => {
-    const home = tempHome();
-    const launcher = new FakeLauncher(home);
-    launcher.updateTemplates = async () => failed("Could not reach files.pharo.org");
+    launcher.catalogAnswer = () => failed("Could not fetch the template catalog: Could not reach files.pharo.org");
 
     await expect(templates(testContext(home, launcher))).rejects.toMatchObject({
       code: "launcher-failed",
-      message: "Pharo Launcher updateTemplates failed: Could not reach files.pharo.org",
+      message: "Could not fetch the template catalog: Could not reach files.pharo.org",
     });
   });
 
@@ -86,14 +41,12 @@ describe("templates", () => {
       name: "Pharo 9.0",
       category: "Elsewhere",
     });
-    expect(launcher.called("updateTemplates")).toEqual([]);
-    expect(launcher.called("listTemplates")).toEqual([]);
+    expect(launcher.called("catalog")).toEqual([]);
   });
 
   it("names the category of a template in one, and refuses one in several outside the official ones", async () => {
     const home = tempHome();
     const launcher = new FakeLauncher(home);
-    writeSourcesList(home, ["Official distributions", "Moose's", "Retired"]);
     launcher.templatesByCategory = {
       "Official distributions": ["Pharo 14.0 - 64bit", "Pharo 13.0 - 64bit"],
       "Moose's": ["Pharo 13.0 - 64bit", "Pharo 9.0"],

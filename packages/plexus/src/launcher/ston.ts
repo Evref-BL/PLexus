@@ -1,0 +1,169 @@
+/**
+ * Reading STON as Pharo Launcher writes it, compact (`#key:'value'`) or
+ * pretty-printed (`#key : 'value'`), with `\'` for one quote and `\\` for a
+ * backslash; `''` for one quote, which earlier PLexus wrote, is read too. Only what a
+ * field needs is read, so a field this reader does not know never makes the
+ * source unreadable.
+ */
+
+/** The index just past the string whose opening quote is at `index`. */
+function skipString(source: string, index: number): number {
+  let i = index + 1;
+  while (i < source.length) {
+    if (source[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (source[i] === "'") {
+      if (source[i + 1] === "'") {
+        i += 2;
+        continue;
+      }
+      return i + 1;
+    }
+    i += 1;
+  }
+
+  return i;
+}
+
+/** Where the value starting at `index` ends: a `,` or a closing bracket at its depth. */
+function endOfValue(source: string, index: number): number {
+  let depth = 0;
+  let i = index;
+  while (i < source.length) {
+    const char = source[i];
+    if (char === "'") {
+      i = skipString(source, i);
+      continue;
+    }
+    if (char === "{" || char === "[" || char === "(") {
+      depth += 1;
+    } else if (char === "}" || char === "]" || char === ")") {
+      if (depth === 0) {
+        return i;
+      }
+      depth -= 1;
+    } else if (char === "," && depth === 0) {
+      return i;
+    }
+    i += 1;
+  }
+
+  return i;
+}
+
+/** The first `{` that opens an object, outside any string. */
+export function firstObjectOpen(source: string): number {
+  let i = 0;
+  while (i < source.length) {
+    if (source[i] === "'") {
+      i = skipString(source, i);
+      continue;
+    }
+    if (source[i] === "{") {
+      return i;
+    }
+    i += 1;
+  }
+
+  return -1;
+}
+
+/** The fields of the object whose `{` is at `open`, as their source. */
+export function stonFields(source: string, open: number): Map<string, string> {
+  const fields = new Map<string, string>();
+  const key = /\s*#([A-Za-z_][A-Za-z0-9_]*)\s*:/y;
+  let i = open + 1;
+
+  while (i < source.length) {
+    while (/[\s,]/.test(source[i] ?? "")) {
+      i += 1;
+    }
+    key.lastIndex = i;
+    const match = key.exec(source);
+    if (!match) {
+      break;
+    }
+
+    const valueStart = key.lastIndex;
+    const valueEnd = endOfValue(source, valueStart);
+    fields.set(match[1]!, source.slice(valueStart, valueEnd).trim());
+    i = valueEnd;
+  }
+
+  return fields;
+}
+
+/** The fields of a value that is an object, `Class { … }`. */
+export function objectFields(value: string | undefined): Map<string, string> | undefined {
+  if (value === undefined || !/^[A-Za-z]\w*\s*\{/.test(value)) {
+    return undefined;
+  }
+
+  return stonFields(value, value.indexOf("{"));
+}
+
+/** A string value, `'…'`, its escapes read. */
+export function stringValue(value: string | undefined): string | undefined {
+  const match = value === undefined ? null : /^'((?:\\.|''|[^'\\])*)'$/s.exec(value);
+  return match?.[1]!.replace(/\\u([0-9a-fA-F]{4})|\\(.)|''/gs, (_, code?: string, escaped?: string) =>
+    code !== undefined
+      ? String.fromCharCode(parseInt(code, 16))
+      : escaped !== undefined
+        ? (escapes[escaped] ?? escaped)
+        : "'",
+  );
+}
+
+const escapes: Record<string, string> = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+
+/** A string as STON writes it. */
+export function stonString(value: string): string {
+  return `'${value.replace(/[\\']/g, (char) => `\\${char}`)}'`;
+}
+
+/** A URL value, `URL [ '…' ]`, or a plain string. */
+export function urlValue(value: string | undefined): string | undefined {
+  const url =
+    value === undefined
+      ? null
+      : /^URL\s*\[\s*('(?:\\.|''|[^'\\])*')\s*\]$/s.exec(value);
+  return stringValue(url ? url[1] : value);
+}
+
+/** A symbol value, `#name` or `#'name'`. */
+export function symbolValue(value: string | undefined): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const plain = /^#([A-Za-z_][\w:]*)$/.exec(value);
+  return plain ? plain[1] : stringValue(/^#('.*')$/s.exec(value)?.[1]);
+}
+
+/** The elements of a list value, `[ … ]` or `Class [ … ]`, as their source. */
+export function listElements(value: string | undefined): string[] {
+  const open = value === undefined ? null : /^(?:[A-Za-z]\w*\s*)?\[/.exec(value);
+  if (value === undefined || open === null) {
+    return [];
+  }
+
+  const elements: string[] = [];
+  let i = open[0].length;
+  while (i < value.length) {
+    while (/[\s,]/.test(value[i] ?? "")) {
+      i += 1;
+    }
+    if (i >= value.length || value[i] === "]") {
+      break;
+    }
+    const end = endOfValue(value, i);
+    const element = value.slice(i, end).trim();
+    if (element.length > 0) {
+      elements.push(element);
+    }
+    i = end;
+  }
+
+  return elements;
+}
