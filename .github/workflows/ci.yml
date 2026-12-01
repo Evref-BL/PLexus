@@ -3,7 +3,6 @@ name: CI
 # Every push and pull request runs this workflow, so its gate always reports.
 # changes.yml tells whether the change touches anything a check reads; when it
 # does not, the checks are skipped whole and take no runner.
-# The jobs no merge waits for run in optional.yml.
 
 on:
   pull_request:
