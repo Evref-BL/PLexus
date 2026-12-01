@@ -42,7 +42,7 @@ interface CommandSpec {
   positionals: { min: number; max: number };
 }
 
-const globalUsage = "[--home <dir>] [--scope <prefix> | --project <dir>] [--telemetry]";
+const globalUsage = "[--home <dir>] [--scope <prefix> | --project <dir> | --project-env <name>] [--telemetry]";
 
 const imageCommands: Record<Verb, CommandSpec> = {
   templates: {
@@ -94,7 +94,7 @@ const imageCommands: Record<Verb, CommandSpec> = {
 const mcpCommand: CommandSpec = {
   usage: "plexus mcp",
   summary:
-    "Serve the image tools and the running images' own tools over stdio, in the scope given at launch. A host passes --project <its project directory>.",
+    "Serve the image tools and the running images' own tools over stdio, in the scope given at launch. A host passes --project <its project directory>, or --project-env <the variable that holds it>.",
   values: [],
   flags: [],
   positionals: { min: 0, max: 0 },
@@ -121,7 +121,7 @@ function parse(args: readonly string[], spec: CommandSpec): Parsed {
   const flags = new Set<string>();
   const positionals: string[] = [];
   let help = false;
-  const allowedValues = new Set(["home", "scope", "project", ...spec.values]);
+  const allowedValues = new Set(["home", "scope", "project", "project-env", ...spec.values]);
   const allowedFlags = new Set(["telemetry", ...spec.flags]);
 
   for (let index = 0; index < args.length; index += 1) {
@@ -180,11 +180,8 @@ function imagesOptions(parsed: Parsed, env: NodeJS.ProcessEnv, usage: string): I
     throw new UsageError("--home needs a directory", usage);
   }
   const home = parsed.values.get("home") ?? env.PLEXUS_HOME;
-  const project = parsed.values.get("project");
-  const scope =
-    parsed.values.get("scope") ??
-    env.PLEXUS_SCOPE ??
-    (project === undefined ? undefined : scopeOfProject(projectDirectory(project, usage)));
+  const project = projectGiven(parsed, env, usage);
+  const scope = parsed.values.get("scope") ?? env.PLEXUS_SCOPE ?? (project === undefined ? undefined : scopeOfProject(project()));
   return {
     ...(home ? { home } : {}),
     // An empty scope goes on to be refused: dropped, it would mean none, and
@@ -193,6 +190,28 @@ function imagesOptions(parsed: Parsed, env: NodeJS.ProcessEnv, usage: string): I
     ...(parsed.flags.has("telemetry") || plexusTelemetry(env) ? { telemetry: true } : {}),
   };
 }
+
+/**
+ * How the command line gives the project directory, read only when the scope
+ * is taken from it: as --project, or as the environment variable --project-env
+ * names, which a host sets in the server's environment.
+ */
+function projectGiven(parsed: Parsed, env: NodeJS.ProcessEnv, usage: string): (() => string) | undefined {
+  const project = parsed.values.get("project");
+  const variable = parsed.values.get("project-env");
+  if (project !== undefined && variable !== undefined) {
+    throw new UsageError("--project and --project-env both give the project: give one", usage);
+  }
+  if (project !== undefined) {
+    return () => projectDirectory(project, usage);
+  }
+  if (variable !== undefined) {
+    return () => projectInEnvironment(variable, env, usage);
+  }
+  return undefined;
+}
+
+const unexpanded = /\$\{[^}]*\}/;
 
 /**
  * The project directory a scope is taken from. A host that does not expand a
@@ -204,8 +223,35 @@ function projectDirectory(project: string, usage: string): string {
   if (project.trim() === "") {
     throw new UsageError("--project needs a directory", usage);
   }
-  if (/\$\{[^}]*\}/.test(project)) {
+  if (unexpanded.test(project)) {
     throw new UsageError(`--project ${project} is a variable the host did not expand: pass the project's directory`, usage);
+  }
+  return project;
+}
+
+
+/**
+ * The project directory in the variable --project-env names, refused for the
+ * same reasons as --project's. A host that expanded the name it was given
+ * passes the directory itself, which --project takes.
+ */
+function projectInEnvironment(variable: string, env: NodeJS.ProcessEnv, usage: string): string {
+  if (variable.trim() === "") {
+    throw new UsageError("--project-env needs a variable's name", usage);
+  }
+  if (/[/\\]/.test(variable)) {
+    throw new UsageError(`--project-env ${variable} is a directory, not a variable's name: pass it with --project`, usage);
+  }
+  // process.env answers Object.prototype's names too, with no string.
+  const project = env[variable];
+  if (typeof project !== "string") {
+    throw new UsageError(`--project-env ${variable} names a variable the host did not set: pass the one that holds the project's directory`, usage);
+  }
+  if (project.trim() === "") {
+    throw new UsageError(`--project-env ${variable} is empty: the host gave no project directory`, usage);
+  }
+  if (unexpanded.test(project)) {
+    throw new UsageError(`--project-env ${variable} holds ${project}, a variable the host did not expand`, usage);
   }
   return project;
 }
@@ -238,6 +284,8 @@ function help(): string {
     "  --scope      a name prefix, without dashes: image dev is the directory <scope>-dev (PLEXUS_SCOPE).",
     "               Without one, an image is named by its directory and every image is reached",
     "  --project    the scope is this directory's name, unless --scope or PLEXUS_SCOPE gives one",
+    "  --project-env",
+    "               the same, with the directory this environment variable holds",
     "  --telemetry  enroll images in OpenTelemetry: a create loads MCP's Telemetry group, and a",
     "               start switches the image's server to it, configured by the OTEL_* environment",
     "               (PLEXUS_TELEMETRY=1). The settings file ~/.config/plexus/otel.env, when it",

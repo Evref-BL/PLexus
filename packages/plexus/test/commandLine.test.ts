@@ -203,6 +203,17 @@ describe("plexus", () => {
         ["mcp", "--project", "${CLAUDE_PROJECT_DIR}"],
         "--project ${CLAUDE_PROJECT_DIR} is a variable the host did not expand: pass the project's directory",
       ],
+      [["mcp", "--project", "/work/a", "--project-env", "PROJECT_DIR"], "--project and --project-env both give the project: give one"],
+      [["mcp", "--project-env", ""], "--project-env needs a variable's name"],
+      [
+        ["mcp", "--project-env", "PROJECT_DIR"],
+        "--project-env PROJECT_DIR names a variable the host did not set: pass the one that holds the project's directory",
+      ],
+      [
+        ["mcp", "--project-env", "constructor"],
+        "--project-env constructor names a variable the host did not set: pass the one that holds the project's directory",
+      ],
+      [["mcp", "--project-env", "/work/a"], "--project-env /work/a is a directory, not a variable's name: pass it with --project"],
       [["image", "create", "dev", "--every-start"], "--every-start needs --script"],
     ];
     for (const [argv, message] of cases) {
@@ -230,7 +241,7 @@ describe("plexus", () => {
 
     const start = harness();
     expect(await start.run("image", "start", "--help")).toBe(0);
-    expect(start.stdout()).toMatch(/^Usage: plexus image start <name> \[--display interactive\] \[--timeout <seconds>\] \[--home <dir>\] \[--scope <prefix> \| --project <dir>\]/);
+    expect(start.stdout()).toMatch(/^Usage: plexus image start <name> \[--display interactive\] \[--timeout <seconds>\] \[--home <dir>\] \[--scope <prefix> \| --project <dir> \| --project-env <name>\]/);
 
     const bare = harness();
     expect(await bare.run()).toBe(2);
@@ -256,6 +267,29 @@ describe("plexus", () => {
       {},
     ]);
     expect(env.opened).toEqual([{ scope: "EnvScope" }, { scope: "EnvScope" }]);
+  });
+
+  it("takes the project's directory from the environment variable --project-env names", async () => {
+    const cli = harness({ PROJECT_DIR: "/work/Pharo4Agents" });
+    expect(await cli.run("mcp", "--project-env", "PROJECT_DIR")).toBe(0);
+    expect(await cli.run("image", "list", "--project-env=PROJECT_DIR")).toBe(0);
+    expect(cli.opened).toEqual([{ scope: "Pharo4Agents" }, { scope: "Pharo4Agents" }]);
+
+    const blank = harness({ PROJECT_DIR: " " });
+    expect(await blank.run("mcp", "--project-env", "PROJECT_DIR")).toBe(2);
+    expect(blank.stderr()).toContain("plexus: --project-env PROJECT_DIR is empty: the host gave no project directory\n");
+
+    const unexpanded = harness({ PROJECT_DIR: "${workspaceFolder}" });
+    expect(await unexpanded.run("mcp", "--project-env", "PROJECT_DIR")).toBe(2);
+    expect(unexpanded.stderr()).toContain("plexus: --project-env PROJECT_DIR holds ${workspaceFolder}, a variable the host did not expand\n");
+
+    // The variable is not read when the scope is given another way.
+    const scoped = harness({ PLEXUS_SCOPE: "EnvScope" });
+    expect(await scoped.run("mcp", "--project-env", "PROJECT_DIR")).toBe(0);
+    expect(scoped.opened).toEqual([{ scope: "EnvScope" }]);
+    const given = harness();
+    expect(await given.run("mcp", "--project-env", "PROJECT_DIR", "--scope", "Given")).toBe(0);
+    expect(given.opened).toEqual([{ scope: "Given" }]);
   });
 
   it("serves MCP in the scope given at launch, saying whether it enrolls the images in telemetry", async () => {
