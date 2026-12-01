@@ -4,11 +4,12 @@
  * decision written down there.
  */
 export { defaultPharoMcpVersion } from "./config/pharoMcpVersion.js";
-export { PlexusError, type PlexusErrorCode, type PlexusErrorDetails } from "./errors.js";
+export { PlexusError, plexusErrorCodes, type PlexusErrorCode, type PlexusErrorDetails } from "./errors.js";
 export { callTool, listTools, type CallToolOptions } from "./forward/index.js";
 export type { ForwardError } from "./forward/jsonRpc.js";
 export { plexusHome } from "./home.js";
 export { Images } from "./images/index.js";
+export { refusalCodes } from "./mcp/server.js";
 export type {
   CreateOptions,
   CreateResult,

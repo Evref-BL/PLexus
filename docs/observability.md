@@ -57,7 +57,7 @@ until the program running PLexus installs an SDK:
     before any image saw the call: `invalid-arguments`, `no-image-running`,
     `several-images` (the call must name one), `none-takes-calls`, the
     `code` an image tool's refusal carries, as the command's do, or
-    `_OTHER`.
+    `_OTHER`. The library's `refusalCodes` lists every one but `_OTHER`.
 
 A call PLexus forwards to an image makes, in the image, a SERVER span under
 PLexus's CLIENT span. When there is none, the call's SERVER span says why, or

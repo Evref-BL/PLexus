@@ -1,35 +1,41 @@
 /**
- * Why PLexus refused. A minor release may add a code, so a program that
- * switches on them keeps a default branch.
+ * Every code PLexus refuses with, which a caller branches on. A minor
+ * release may add one, so a program that switches on them keeps a default
+ * branch.
  */
-export type PlexusErrorCode =
+export const plexusErrorCodes = [
   // An option or argument a call cannot run with, such as everyStart without
   // a script.
-  | "invalid-arguments"
-  | "invalid-name"
-  | "no-such-image"
-  | "image-exists"
-  | "image-running"
-  | "being-started"
-  | "building"
-  | "not-running"
+  "invalid-arguments",
+  "invalid-name",
+  "no-such-image",
+  "image-exists",
+  "image-running",
+  "being-started",
+  "building",
+  "not-running",
   // A start of this PLexus launched the image, and its server has not said
   // where it answers yet: asking again shortly will do.
-  | "starting"
+  "starting",
   // A VM runs the image and it takes no calls through PLexus.
-  | "no-endpoint"
-  | "unknown-template"
-  | "ambiguous-template"
-  | "script-not-found"
-  | "create-failed"
-  | "start-failed"
-  | "stop-failed"
+  "no-endpoint",
+  "unknown-template",
+  "ambiguous-template",
+  "script-not-found",
+  "create-failed",
+  "start-failed",
+  "stop-failed",
   // A stop asked to save: the image did not save and still runs, or its VM
   // has gone without writing its image file.
-  | "save-failed"
-  | "stopped-unsaved"
-  /** The template catalog could not be fetched or read, or the host's processes listed. */
-  | "launcher-failed";
+  "save-failed",
+  "stopped-unsaved",
+  // The template catalog could not be fetched or read, or the host's
+  // processes listed.
+  "launcher-failed",
+] as const;
+
+/** Why PLexus refused: one of `plexusErrorCodes`. */
+export type PlexusErrorCode = (typeof plexusErrorCodes)[number];
 
 /** What a refusal adds for a program, when it has it. */
 export interface PlexusErrorDetails {
