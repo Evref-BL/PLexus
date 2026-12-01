@@ -10,10 +10,11 @@ plexus image stop dev --save
 ```
 
 Every command takes `--home <dir>` (`PLEXUS_HOME`), `--scope <prefix>`
-(`PLEXUS_SCOPE`), `--project <dir>`, `--telemetry` (`PLEXUS_TELEMETRY`, see
-[Observability](observability.md)), and `--help`. The scope is `--scope`, else
-`PLEXUS_SCOPE`, else the one the `--project` directory's name makes (see
-[Images](images.md)), else none.
+(`PLEXUS_SCOPE`), `--project <dir>` or `--project-env <name>`, `--telemetry`
+(`PLEXUS_TELEMETRY`, see [Observability](observability.md)), and `--help`. The
+scope is `--scope`, else `PLEXUS_SCOPE`, else the one the project directory's
+name makes (see [Images](images.md)), else none. `--project-env` names the
+environment variable that holds the project directory.
 
 ## Results
 
