@@ -25,7 +25,9 @@ const publicNames = [
   "callTool",
   "defaultPharoMcpVersion",
   "listTools",
+  "plexusErrorCodes",
   "plexusHome",
+  "refusalCodes",
 ];
 
 describe("the published surface", () => {

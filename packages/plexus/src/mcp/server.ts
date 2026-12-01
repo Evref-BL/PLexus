@@ -9,7 +9,7 @@ import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { randomUUID } from "node:crypto";
 import { context, SpanKind } from "@opentelemetry/api";
 import * as answers from "../answers/index.js";
-import { PlexusError, type PlexusErrorCode } from "../errors.js";
+import { PlexusError, plexusErrorCodes } from "../errors.js";
 import { callTool, listTools } from "../forward/index.js";
 import { endpointOf } from "../images/endpoint.js";
 import type { Images } from "../images/index.js";
@@ -257,12 +257,14 @@ type ListedSchemas = Map<string, Map<string, Tool["inputSchema"]>>;
  * images it could go to, or the failure of one of its own tools, by its
  * PlexusError code, or `_OTHER` for any other error.
  */
-export type RefusalCode =
-  | PlexusErrorCode
-  | "no-image-running"
-  | "several-images"
-  | "none-takes-calls"
-  | "_OTHER";
+export type RefusalCode = (typeof refusalCodes)[number] | "_OTHER";
+
+/**
+ * Every code but `_OTHER` this server refuses a call with, which its span
+ * records as `plexus.error.code`: a `PlexusError`'s, and its own refusals of
+ * where a call goes.
+ */
+export const refusalCodes = [...plexusErrorCodes, "no-image-running", "several-images", "none-takes-calls"] as const;
 
 /** A refusal with its code, which only the call's span records. */
 class Refusal extends Error {

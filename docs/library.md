@@ -45,7 +45,8 @@ program's environment, `OTEL_*` included (see
 
 A minor release may add a refusal code, an image state, a telemetry reason, a
 `ForwardError` kind or an optional field, so a program that switches on one
-keeps a branch for the others.
+keeps a branch for the others. `plexusErrorCodes` lists the refusal codes of
+the release in hand.
 
 The spans PLexus records follow OpenTelemetry's semantic conventions for MCP
 and generative AI, which are still in development: a minor release may follow
