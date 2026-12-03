@@ -172,7 +172,7 @@ export async function request(
  * The params with the per-request fields of the modern revision in their
  * `_meta`, beside what it already carries.
  */
-function withProtocolMeta(params: Record<string, unknown> | undefined, client: ClientIdentity): Record<string, unknown> {
+export function withProtocolMeta(params: Record<string, unknown> | undefined, client: ClientIdentity): Record<string, unknown> {
   const meta = isRecord(params?._meta) ? params._meta : {};
   return {
     ...params,
@@ -186,7 +186,7 @@ function withProtocolMeta(params: Record<string, unknown> | undefined, client: C
 }
 
 /** The headers a modern request mirrors from its body: the revision, the method, and the name or URI it is about. */
-function modernHeaders(method: string, params: Record<string, unknown> | undefined): Record<string, string> {
+export function modernHeaders(method: string, params: Record<string, unknown> | undefined): Record<string, string> {
   const named = method === "resources/read" ? params?.uri : method === "tools/call" || method === "prompts/get" ? params?.name : undefined;
   return {
     "MCP-Protocol-Version": modernProtocolVersion,
@@ -269,7 +269,7 @@ function requestAttributes(method: string, tool: string | undefined, id: string,
 }
 
 /** A URL's host as a socket takes it: URL keeps an IPv6 address in brackets. */
-function bareHost(url: URL): string {
+export function bareHost(url: URL): string {
   return url.hostname.replace(/^\[(.*)\]$/, "$1");
 }
 
