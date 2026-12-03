@@ -13,6 +13,7 @@ import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@open
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import * as texts from "../../src/answers/texts.js";
 import { defaultPharoMcpVersion } from "../../src/config/pharoMcpVersion.js";
@@ -1401,5 +1402,141 @@ describe("plexus mcp", () => {
     expect(await listChanged()).toBe(6);
     // Without an SDK there is no trace context to pass.
     expect(changes).toEqual(Array(6).fill(undefined));
+  });
+});
+
+/**
+ * A server given no images, which learns its project from the host: a client
+ * of the 2025 era, declaring `roots` when it is given some, which it answers
+ * with. Each scope's images are recorded as the server opens them.
+ */
+async function connectLearning(roots?: string[]) {
+  const opened: string[] = [];
+  const images = new FakeImages([row("dev", { port: 7001 })]);
+  const forwarded: Forwarded[] = [];
+  const server = createPlexusMcpServer({
+    imagesIn: (scope) => {
+      opened.push(scope ?? "(every scope)");
+      return images;
+    },
+    listTools: async () => [tool("class_search")],
+    callTool: async (endpoint, name, args, options) => {
+      forwarded.push({ endpoint, name, args, options });
+      return { content: [{ type: "text", text: `${name} answered` }] };
+    },
+  });
+  const client = new Client({ name: "test", version: "1.0.0" }, roots === undefined ? {} : { capabilities: { roots: {} } });
+  let asked = 0;
+  if (roots !== undefined) {
+    client.setRequestHandler("roots/list", async () => {
+      asked += 1;
+      return { roots: roots.map((uri) => ({ uri })) };
+    });
+  }
+  let listChanged = 0;
+  client.setNotificationHandler("notifications/tools/list_changed", () => {
+    listChanged += 1;
+  });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  return {
+    client,
+    opened,
+    images,
+    forwarded,
+    asked: () => asked,
+    listChanged: async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      return listChanged;
+    },
+    call: async (name: string, args: Record<string, unknown> = {}) =>
+      (await client.callTool({ name, arguments: args })) as CallToolResult,
+  };
+}
+
+function projectDirectory(name: string): string {
+  return path.join(fs.mkdtempSync(path.join(os.tmpdir(), "plexus-learn-")), name);
+}
+
+describe("plexus mcp learning its project from the host", () => {
+  it("takes the first root that is a directory as the project, asking once", async () => {
+    const project = projectDirectory("HelloWorld");
+    fs.mkdirSync(project);
+    const { call, opened, asked, listChanged } = await connectLearning([
+      pathToFileURL(path.join(project, "missing")).href,
+      pathToFileURL(project).href,
+    ]);
+
+    const listed = await call("image_list");
+    expect(textOf(listed)).toContain("dev");
+    expect(listed.isError).toBeUndefined();
+    expect(opened).toEqual(["HelloWorld"]);
+    expect(asked()).toBe(1);
+    expect(await listChanged()).toBe(1);
+    await call("image_list");
+    expect(asked()).toBe(1);
+  });
+
+  it("lists only its own tools until it knows its project, then the running images' too", async () => {
+    const project = projectDirectory("HelloWorld");
+    fs.mkdirSync(project);
+    const { client, call, opened } = await connectLearning([pathToFileURL(project).href]);
+
+    expect((await client.listTools()).tools.map((each) => each.name)).toEqual(imageToolNames);
+    expect(opened).toEqual([]);
+    await call("image_list");
+    expect((await client.listTools()).tools.map((each) => each.name)).toEqual([...imageToolNames, "class_search"]);
+  });
+
+  it("asks for the project when the host names none, and takes it from the call", async () => {
+    const project = projectDirectory("HelloWorld");
+    fs.mkdirSync(project);
+    const { call, opened, forwarded, listChanged } = await connectLearning();
+
+    expect(textOf(await call("image_list"))).toBe(texts.noProject());
+    expect(textOf(await call("class_search", { image: "dev" }))).toBe(texts.noProjectYet());
+    expect(forwarded).toEqual([]);
+    expect(textOf(await call("image_list", { project: "HelloWorld" }))).toBe(texts.projectNotAbsolute("HelloWorld"));
+    const missing = path.join(project, "missing");
+    expect(textOf(await call("image_list", { project: missing }))).toBe(texts.projectNotDirectory(missing));
+    expect(textOf(await call("image_list", { project: 7 }))).toBe(texts.projectNeeded());
+    expect(opened).toEqual([]);
+
+    const listed = await call("image_list", { project: `${project}${path.sep}` });
+    expect(listed.isError).toBeUndefined();
+    expect(opened).toEqual(["HelloWorld"]);
+    expect(await listChanged()).toBe(1);
+    // The same project again is taken; another one is not.
+    expect((await call("image_list", { project: pathToFileURL(project).href })).isError).toBeUndefined();
+    const other = projectDirectory("Other");
+    fs.mkdirSync(other);
+    expect(textOf(await call("image_list", { project: other }))).toBe(texts.servesAnotherProject(project));
+    expect(textOf(await call("class_search", { image: "dev" }))).toBe("class_search answered");
+    expect(opened).toEqual(["HelloWorld"]);
+  });
+
+  it("asks for the project in the call when no root the host names is a directory, or its answer fails", async () => {
+    const missing = await connectLearning([pathToFileURL(projectDirectory("Missing")).href]);
+    expect(textOf(await missing.call("image_list"))).toBe(texts.noProject());
+    expect(textOf(await missing.call("image_list"))).toBe(texts.noProject());
+    expect(missing.asked()).toBe(1);
+
+    // A root that is not a file URI fails the host's answer, and the call
+    // with it; the host is not asked again.
+    const failing = await connectLearning(["https://example.com/workspace"]);
+    expect((await failing.call("image_list")).isError).toBe(true);
+    expect(textOf(await failing.call("image_list"))).toBe(texts.noProject());
+    expect(failing.asked()).toBe(1);
+  });
+
+  it("attaches the checkout holding the project it learned to an image it creates", async () => {
+    const checkout = projectDirectory("hello-world");
+    fs.mkdirSync(path.join(checkout, ".git"), { recursive: true });
+    const { call, forwarded } = await connectLearning();
+
+    await call("image_create", { image: "dev2", project: checkout });
+    expect(forwarded).toContainEqual(
+      expect.objectContaining({ name: "repository_attach", args: { repository: "hello-world", location: checkout } }),
+    );
   });
 });

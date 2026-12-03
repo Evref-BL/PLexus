@@ -287,6 +287,36 @@ export function projectNotAttached(root: string, reason: string): string {
   return `It did not attach this project's checkout, ${root}: ${reason}`;
 }
 
+/** A call to an image tool while the server knows no project, which the host did not name. */
+export function noProject(): string {
+  return "This server does not know the project you work in: the host did not say. Call again with project, the absolute path of the directory you work in.";
+}
+
+/** A call to an image's tool while the server knows no project, so no image of its own. */
+export function noProjectYet(): string {
+  return "This server does not know the project you work in yet: call image_list with project, the absolute path of the directory you work in.";
+}
+
+/** A `project` argument that names no directory. */
+export function projectNeeded(): string {
+  return "project is the absolute path of the directory you work in.";
+}
+
+/** A `project` argument that is not an absolute path. */
+export function projectNotAbsolute(given: string): string {
+  return `project ${given} is not an absolute path: pass the absolute path of the directory you work in.`;
+}
+
+/** A `project` argument that names no directory there is. */
+export function projectNotDirectory(given: string): string {
+  return `project ${given} is not a directory.`;
+}
+
+/** A `project` argument naming another directory than the project the server learned. */
+export function servesAnotherProject(project: string): string {
+  return `This server serves the project in ${project}: a session has one project.`;
+}
+
 /** A start that asked for the window of an image already running without it. */
 export function runsHeadless(): string {
   return "It runs without its window, which only a restart opens: image_stop with save: true, then image_start with display: interactive.";

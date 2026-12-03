@@ -4,10 +4,23 @@
  * trace context its `_meta` carries, so what it forwards continues the host's
  * trace.
  */
-import { CLIENT_INFO_META_KEY, Server, type CallToolResult, type ServerContext, type Tool } from "@modelcontextprotocol/server";
+import {
+  CLIENT_CAPABILITIES_META_KEY,
+  CLIENT_INFO_META_KEY,
+  inputRequired,
+  inputResponse,
+  Server,
+  type CallToolResult,
+  type ClientCapabilities,
+  type InputRequiredResult,
+  type ServerContext,
+  type Tool,
+} from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { context, SpanKind } from "@opentelemetry/api";
 import * as answers from "../answers/index.js";
 import { PlexusError, plexusErrorCodes } from "../errors.js";
@@ -46,7 +59,12 @@ export interface ForwardOptions {
 }
 
 export interface PlexusMcpServerOptions {
-  images: ImagesApi;
+  /**
+   * The images the server serves. Absent, the server learns its project from
+   * the host on the first call: the host's roots, else the call's `project`
+   * argument. Its images are then those of the project's scope.
+   */
+  images?: ImagesApi;
   /** The scope `images` is in; none when they are every image of the store. */
   scope?: string;
   /**
@@ -363,9 +381,75 @@ function requestClient(server: Server, ctx: ServerContext): unknown {
 /** The VMs a server's own creates and starts launched, by image name. */
 export type Launched = Map<string, readonly number[]>;
 
-/** A server; the images its creates and starts launch go in `launched`. */
-export function createPlexusMcpServer(options: PlexusMcpServerOptions, launched: Launched = new Map()): Server {
-  const images = options.images;
+/** What a server serves: the images of its scope, and the project that named it, when one did. */
+export interface Serving {
+  images: ImagesApi;
+  scope?: string;
+  project?: string;
+}
+
+/** What a server serves, once it knows: from the start, or once it learned its project. */
+export type Served = { current?: Serving };
+
+/**
+ * The capabilities the client that sent a request declares: in the
+ * 2026-07-28 revision, its own `_meta`'s; before it, those it declared at
+ * initialize.
+ */
+function requestCapabilities(server: Server, ctx: ServerContext): ClientCapabilities | undefined {
+  const envelope = ctx.mcpReq.envelope as Record<string, unknown> | undefined;
+  return (envelope?.[CLIENT_CAPABILITIES_META_KEY] as ClientCapabilities | undefined) ?? server.getClientCapabilities();
+}
+
+/**
+ * The project directory a `project` argument or a root names: an absolute
+ * path to a directory, or a file URI of one. Otherwise, why it is refused.
+ */
+export function projectDirectoryNamed(given: unknown): { directory: string } | { refusal: string } {
+  if (typeof given !== "string" || given.trim() === "") {
+    return { refusal: answers.texts.projectNeeded() };
+  }
+  let directory = given.trim();
+  if (/^file:/i.test(directory)) {
+    try {
+      directory = fileURLToPath(directory);
+    } catch {
+      return { refusal: answers.texts.projectNotAbsolute(given) };
+    }
+  }
+  if (!path.isAbsolute(directory)) {
+    return { refusal: answers.texts.projectNotAbsolute(given) };
+  }
+  try {
+    if (!fs.statSync(directory).isDirectory()) {
+      return { refusal: answers.texts.projectNotDirectory(given) };
+    }
+  } catch {
+    return { refusal: answers.texts.projectNotDirectory(given) };
+  }
+  return { directory: path.resolve(directory) };
+}
+
+/**
+ * A server; the images its creates and starts launch go in `launched`, and
+ * what it serves, once it knows, in `served`.
+ */
+export function createPlexusMcpServer(
+  options: PlexusMcpServerOptions,
+  launched: Launched = new Map(),
+  served: Served = {},
+): Server {
+  const learning = options.images === undefined;
+  if (!learning) {
+    served.current = {
+      images: options.images as ImagesApi,
+      ...(options.scope === undefined ? {} : { scope: options.scope }),
+      ...(options.project === undefined ? {} : { project: options.project }),
+    };
+  }
+  // Whether the host was asked for its roots, which it is only once: an
+  // answer that fails or names no directory leaves the project to the call.
+  let rootsAsked = false;
   const ownTools = imageToolsStarting(options.display ?? "headless");
   // The forwarding answers what the image sent, which is what the protocol says.
   const listToolsOf = options.listTools ?? ((endpoint: Endpoint) => listTools(endpoint) as Promise<Tool[]>);
@@ -391,7 +475,7 @@ export function createPlexusMcpServer(options: PlexusMcpServerOptions, launched:
   }
 
   // The listings forwarded calls are fetching, by image.
-  const learning = new Map<string, Promise<void>>();
+  const fetchingListings = new Map<string, Promise<void>>();
 
   /**
    * Fetches the listing of an image a call goes to before the host listed
@@ -403,7 +487,7 @@ export function createPlexusMcpServer(options: PlexusMcpServerOptions, launched:
     if (listedSchemas.has(image)) {
       return undefined;
     }
-    let fetching = learning.get(image);
+    let fetching = fetchingListings.get(image);
     if (fetching === undefined) {
       fetching = listToolsOf(endpoint)
         .then((tools) => {
@@ -412,8 +496,8 @@ export function createPlexusMcpServer(options: PlexusMcpServerOptions, launched:
           }
         })
         .catch(() => undefined)
-        .finally(() => learning.delete(image));
-      learning.set(image, fetching);
+        .finally(() => fetchingListings.delete(image));
+      fetchingListings.set(image, fetching);
     }
     return fetching;
   }
@@ -465,11 +549,81 @@ export function createPlexusMcpServer(options: PlexusMcpServerOptions, launched:
       context.with(withSession(context.active(), currentSession().id), () => listAll()),
     ),
   );
-  server.setRequestHandler("tools/call", (request, ctx) =>
-    context.with(contextFromMeta(request.params._meta), () =>
-      served(request.params, ctx, () => call(request.params, ctx.mcpReq.signal)),
-    ),
-  );
+  server.setRequestHandler("tools/call", (request, ctx) => {
+    const asked = askRoots(request.params, ctx);
+    if (asked !== undefined) {
+      return asked;
+    }
+    return context.with(contextFromMeta(request.params._meta), () =>
+      servedCall(request.params, ctx, () => call(request.params, ctx.mcpReq.signal)),
+    );
+  });
+
+  /** Serves the project in `directory` from now on, and tells the host its tools may have changed. */
+  function serveProject(directory: string): void {
+    const scope = scopeOfProject(directory);
+    served.current = { images: options.imagesIn(scope), scope, project: directory };
+    void toolListChanged().catch(() => undefined);
+  }
+
+  /**
+   * While the server does not know its project, asks the host for its roots,
+   * once, when it declares them and the call gives no `project`; the call
+   * then comes again with the answer, whose first root that is a directory
+   * becomes the project. Nothing to ask otherwise. A host of the 2025 era is
+   * asked by the SDK, which answers the call with an error when the host's
+   * answer fails.
+   */
+  function askRoots(
+    params: { name: string; arguments?: Record<string, unknown> },
+    ctx: ServerContext,
+  ): InputRequiredResult | undefined {
+    if (!learning || served.current !== undefined) {
+      return undefined;
+    }
+    if (imageToolNames.has(params.name) && params.arguments?.project !== undefined) {
+      return undefined;
+    }
+    if (requestCapabilities(server, ctx)?.roots === undefined) {
+      return undefined;
+    }
+    if (ctx.mcpReq.inputResponses === undefined) {
+      if (rootsAsked) {
+        return undefined;
+      }
+      rootsAsked = true;
+      return inputRequired({ inputRequests: { roots: inputRequired.listRoots() } });
+    }
+    const answered = inputResponse(ctx.mcpReq.inputResponses, "roots");
+    if (answered.kind === "roots") {
+      for (const root of answered.roots) {
+        const named = projectDirectoryNamed(root.uri);
+        if ("directory" in named) {
+          serveProject(named.directory);
+          break;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Takes the project a call to an image tool gives while the server learns
+   * its project: it becomes the project, or, once one is known, must be the
+   * same. Says why it is refused, if it is.
+   */
+  function projectGiven(given: unknown): string | undefined {
+    const named = projectDirectoryNamed(given);
+    if (!("directory" in named)) {
+      return named.refusal;
+    }
+    if (served.current === undefined) {
+      serveProject(named.directory);
+      return undefined;
+    }
+    const project = served.current.project as string;
+    return path.relative(project, named.directory) === "" ? undefined : answers.texts.servesAnotherProject(project);
+  }
 
   /**
    * The arguments a tool declares: an image tool's schema's, or, for an
@@ -505,7 +659,7 @@ export function createPlexusMcpServer(options: PlexusMcpServerOptions, launched:
    * call makes carries the session, and what it forwards carries it in its
    * baggage.
    */
-  function served(
+  function servedCall(
     params: { name: string; arguments?: Record<string, unknown> },
     ctx: ServerContext,
     run: () => Promise<Answered>,
@@ -572,6 +726,11 @@ export function createPlexusMcpServer(options: PlexusMcpServerOptions, launched:
   }
 
   async function listAll(): Promise<{ tools: Tool[] }> {
+    // Until the server knows its project, no image is its own.
+    const images = served.current?.images;
+    if (images === undefined) {
+      return { tools: ownTools };
+    }
     const running = answering(await images.list().catch(() => []));
     const listings = await Promise.allSettled(
       running.map((image) => listToolsOf(image.endpoint)),
@@ -600,7 +759,8 @@ export function createPlexusMcpServer(options: PlexusMcpServerOptions, launched:
    * it is. Nothing without a project, or for one outside any checkout.
    */
   async function attachProject(endpoint: Endpoint): Promise<answers.ToolAnswer | undefined> {
-    const root = options.project === undefined ? undefined : checkoutHolding(options.project);
+    const project = served.current?.project;
+    const root = project === undefined ? undefined : checkoutHolding(project);
     if (root === undefined) {
       return undefined;
     }
@@ -620,8 +780,22 @@ export function createPlexusMcpServer(options: PlexusMcpServerOptions, launched:
     signal: AbortSignal,
   ): Promise<Answered> {
     const name = params.name;
-    const args = (params.arguments ?? {}) as Record<string, unknown>;
+    let args = (params.arguments ?? {}) as Record<string, unknown>;
     const imageTool = ownTools.find((tool) => tool.name === name);
+    if (learning && imageTool !== undefined && Object.hasOwn(args, "project")) {
+      const { project: given, ...rest } = args;
+      args = rest;
+      const refusal = projectGiven(given);
+      if (refusal !== undefined) {
+        return { result: text(refusal, true), refusal: "invalid-arguments" };
+      }
+    }
+    const serving = served.current;
+    if (serving === undefined) {
+      const refusal = imageTool === undefined ? answers.texts.noProjectYet() : answers.texts.noProject();
+      return { result: text(refusal, true), refusal: "invalid-arguments" };
+    }
+    const images = serving.images;
     if (imageTool === undefined) {
       const callOn = async (endpoint: Endpoint, image: string, forwarded: Record<string, unknown>) => {
         const listing = learnListing(image, endpoint);
@@ -651,11 +825,11 @@ export function createPlexusMcpServer(options: PlexusMcpServerOptions, launched:
       const answer = await answerImageTool(images, name, given, {
         enrolled: options.telemetry === true,
         ...(options.endpointNamed === undefined ? {} : { endpointNamed: options.endpointNamed }),
-      }, startedHere, options, launched, attachProject);
+      }, startedHere, { ...serving, imagesIn: options.imagesIn, ...(options.display === undefined ? {} : { display: options.display }) }, launched, attachProject);
       if (
         name === "image_start" ||
         name === "image_stop" ||
-        (name === "image_delete" && otherScope(given.scope, options.scope) === undefined) ||
+        (name === "image_delete" && otherScope(given.scope, serving.scope) === undefined) ||
         (name === "image_create" && given.start !== false)
       ) {
         await toolListChanged();
@@ -683,10 +857,13 @@ export async function runPlexusMcpServer(options: PlexusMcpServerOptions): Promi
     process.stdin.once("close", resolve);
   });
   const launched: Launched = new Map();
+  const served: Served = {};
   // The opening message pins the connection to its era, and to one server.
-  serveStdio(() => createPlexusMcpServer(options, launched));
+  serveStdio(() => createPlexusMcpServer(options, launched, served));
   await closed;
-  await stopDisposables(options.images, launched);
+  if (served.current !== undefined) {
+    await stopDisposables(served.current.images, launched);
+  }
 }
 
 /**

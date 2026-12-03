@@ -120,7 +120,7 @@ describe("plexus", () => {
   it("enrolls images in telemetry with --telemetry, else with PLEXUS_TELEMETRY at 1 or true", async () => {
     const cases: Array<[string[], NodeJS.ProcessEnv, ImagesOptions]> = [
       [["image", "list", "--telemetry"], {}, { telemetry: true }],
-      [["mcp", "--telemetry"], {}, { telemetry: true }],
+      [["mcp", "--telemetry", "--scope", "S"], {}, { scope: "S", telemetry: true }],
       [["image", "start", "dev"], { PLEXUS_TELEMETRY: "1" }, { telemetry: true }],
       [["image", "create", "dev", "--template", "T"], { PLEXUS_TELEMETRY: "True" }, { telemetry: true }],
       [["image", "list"], { PLEXUS_TELEMETRY: "0" }, {}],
@@ -134,6 +134,19 @@ describe("plexus", () => {
     }
     const flagged = harness();
     expect(await flagged.run("image", "list", "--telemetry=yes")).toBe(2);
+  });
+
+  it("has plexus mcp, given no project nor scope, learn its project from the host", async () => {
+    const cli = harness();
+    expect(await cli.run("mcp", "--telemetry")).toBe(0);
+    expect(cli.opened).toEqual([]);
+    const [served] = cli.served;
+    expect(served.images).toBeUndefined();
+    expect(served.scope).toBeUndefined();
+    expect(served.project).toBeUndefined();
+    // The images of the project it learns keep what the command line said.
+    served.imagesIn("HelloWorld");
+    expect(cli.opened).toEqual([{ scope: "HelloWorld", telemetry: true }]);
   });
 
   it("refuses an empty scope rather than reading it as none", async () => {

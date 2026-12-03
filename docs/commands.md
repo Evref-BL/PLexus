@@ -13,8 +13,10 @@ Every command takes `--home <dir>` (`PLEXUS_HOME`), `--scope <prefix>`
 (`PLEXUS_SCOPE`), `--project <dir>` or `--project-env <name>`, `--telemetry`
 (`PLEXUS_TELEMETRY`, see [Observability](observability.md)), and `--help`. The
 scope is `--scope`, else `PLEXUS_SCOPE`, else the one the project directory's
-name makes (see [Images](images.md)), else none. `--project-env` names the
-environment variable that holds the project directory.
+name makes (see [Images](images.md)), else none, except for `plexus mcp`,
+which then learns the project from the host (see
+[MCP server](mcp-server.md)). `--project-env` names the environment variable
+that holds the project directory.
 
 ## Results
 
