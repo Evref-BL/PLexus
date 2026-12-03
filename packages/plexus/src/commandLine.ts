@@ -55,10 +55,10 @@ const imageCommands: Record<Verb, CommandSpec> = {
     positionals: { min: 0, max: 0 },
   },
   create: {
-    usage: "plexus image create <name> [--template <t> [--category <c>]] [--script <file> [--every-start]] [--disposable] [--fresh]",
+    usage: "plexus image create <name> [--template <t> [--category <c>] | --from <image>] [--script <file> [--every-start]] [--disposable] [--fresh]",
     summary:
-      "Create an image with MCP in it, not started, from the current stable Pharo unless a template is named; a Pharo or Moose version such as 14 names its template. A script is filed in instead of loading the pinned MCP; --every-start files it in at every start too. A disposable image is deleted by every stop, which refuses --save. --fresh builds from the template's archive as it is now rather than copying the image kept from an earlier build, as a development template does whenever its archive changed.",
-    values: ["template", "category", "script"],
+      "Create an image with MCP in it, not started, from the current stable Pharo unless a template is named; a Pharo or Moose version such as 14 names its template. --from copies another image instead: its .image file, the directory holding it, such as a Pharo Launcher image's, or the name of an image of this scope; the copy keeps an MCP that image has, and gets the pinned one otherwise, and the image copied is only read. A script is filed in instead of loading the pinned MCP; --every-start files it in at every start too. A disposable image is deleted by every stop, which refuses --save. --fresh builds from the template's archive as it is now rather than copying the image kept from an earlier build, as a development template does whenever its archive changed.",
+    values: ["template", "category", "from", "script"],
     flags: ["every-start", "disposable", "fresh"],
     positionals: { min: 1, max: 1 },
   },
@@ -421,11 +421,13 @@ export async function runCli(
       case "create": {
         const template = parsed.values.get("template");
         const category = parsed.values.get("category");
+        const from = parsed.values.get("from");
         const script = parsed.values.get("script");
         print(
           await images.create(name, {
             ...(template === undefined ? {} : { template }),
             ...(category === undefined ? {} : { category }),
+            ...(from === undefined ? {} : { from }),
             ...(script === undefined ? {} : { script }),
             ...(parsed.flags.has("every-start") ? { everyStart: true } : {}),
             ...(parsed.flags.has("disposable") ? { disposable: true } : {}),

@@ -143,6 +143,14 @@ export class FakeLauncher implements LauncherPort {
     return ok({ processes: [...this.processes] });
   }
 
+  /** Image files outside the store a VM runs, as the host's process list shows them. */
+  runningFiles = new Set<string>();
+
+  async runsImageFile(imagePath: string): Promise<boolean> {
+    this.calls.push({ method: "runsImageFile", input: imagePath });
+    return this.runningFiles.has(imagePath) || this.processes.some((vm) => vm.imagePath === imagePath);
+  }
+
   async killProcess(input: { pid: number }): Promise<LauncherResult> {
     this.calls.push({ method: "killProcess", input });
     if (!this.immortal.has(input.pid)) {

@@ -272,14 +272,72 @@ export function recordedNowhereToSend(): string {
 /** A create, which the caller named the template of. */
 export function created(
   name: string,
-  from: { script?: string; everyStart?: boolean; template?: string; started?: boolean; disposable?: boolean },
+  from: {
+    script?: string;
+    everyStart?: boolean;
+    template?: string;
+    from?: string;
+    keptMcp?: string;
+    loadedMcp?: string;
+    started?: boolean;
+    disposable?: boolean;
+  },
 ): string {
-  const template = from.template === undefined ? "" : ` from ${from.template}`;
+  const template =
+    from.from !== undefined
+      ? ` as a copy of ${from.from}${
+          from.keptMcp !== undefined
+            ? `, keeping its MCP (${from.keptMcp})`
+            : from.loadedMcp !== undefined
+              ? `, with MCP ${from.loadedMcp} loaded`
+              : ""
+        }`
+      : from.template === undefined
+        ? ""
+        : ` from ${from.template}`;
   const script =
     from.script === undefined
       ? ""
       : `, with ${from.script} filed in instead of the pinned MCP${from.everyStart ? ", and again at every start" : ""}`;
   return `Created ${from.disposable ? "disposable " : ""}image ${name}${template}${script}${from.started ? "." : "; image_start starts it."}`;
+}
+
+/** A copy kept an MCP older than the one images are created with now, or one that does not say its version. */
+export function keptOlderMcp(names: readonly string[], version: string, current: string): string {
+  const held = version === "unknown" ? "a Pharo MCP that does not say its version" : `Pharo MCP ${version}`;
+  return names.length === 1
+    ? `Image ${names[0]} holds ${held}, kept from the image it was copied from, and images are created with ${current} now, so its tools may differ from the current ones. Loading the current MCP in it brings them.`
+    : `Images ${andList(names)} hold ${held}, kept from the images they were copied from, and images are created with ${current} now, so their tools may differ from the current ones. Loading the current MCP in them brings them.`;
+}
+
+/** A copy given a template as well, which the image copied decides. */
+export function fromTakesNoTemplate(): string {
+  return "from copies an image, which decides its Pharo: it takes no template, category or fresh.";
+}
+
+/** A path given to copy that holds no image. */
+export function noImageAt(given: string): string {
+  return `There is no image at ${given}: from takes an image's .image file, the directory holding it, or the name of an image of this project.`;
+}
+
+/** A directory given to copy that holds several images, none named after it. */
+export function severalImagesIn(dir: string, images: readonly string[]): string {
+  return `${dir} holds several images, ${andList(images)}, and none is named after it: give the .image file to copy.`;
+}
+
+/** An image a copy refuses before copying anything, for `reason`. */
+export function cannotCopy(imagePath: string, reason: string): string {
+  return `${imagePath} cannot be copied: ${reason}.`;
+}
+
+/** The image copied was saved while it was copied, so the copy may hold half of each save. */
+export function savedWhileCopied(imagePath: string): string {
+  return `${imagePath} was saved while it was copied, so nothing was kept: create again once it is not saving.`;
+}
+
+/** A copy made while a VM ran the image copied: it holds that image's last save. */
+export function copiedWhileRunning(source: string): string {
+  return `A VM runs ${source}: the copy holds what it last saved, not what it holds now.`;
 }
 
 /** A create that copied an earlier build of its template, since building the current one failed for `reason`. */

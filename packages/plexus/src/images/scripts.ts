@@ -16,7 +16,15 @@ export function pharoMcpRepository(version: string) {
 
 export type PrepareSource =
   | { kind: "pin"; version: string; telemetry?: boolean }
-  | { kind: "script"; script: string };
+  | { kind: "script"; script: string }
+  | {
+      kind: "copy";
+      /** The directory copied, as given and as its real path: its clones are the copy's now. */
+      sources: readonly string[];
+      /** Loaded when the image has no MCP, unless a script is filed in instead. */
+      pin: { version: string; telemetry?: boolean };
+      script?: string;
+    };
 
 function smalltalkString(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
@@ -74,38 +82,11 @@ function failureWriter(file: string, indent: string): string {
  * stays.
  */
 export function prepareScript(source: PrepareSource): string {
-  const load =
-    source.kind === "pin"
-      ? (() => {
-          const repository = pharoMcpRepository(source.version);
-          return [
-            `  Metacello new`,
-            `    githubUser: ${smalltalkString(repository.githubUser)} project: ${smalltalkString(repository.project)} commitish: ${smalltalkString(repository.commitish)} path: ${smalltalkString(repository.path)};`,
-            `    baseline: ${smalltalkString(repository.baseline)};`,
-            source.telemetry ? `    load: #( 'default' 'Telemetry' ).` : `    load.`,
-            ...(source.telemetry
-              ? [
-                  `  (Smalltalk globals at: #MCP ifAbsent: [ nil ]) ifNotNil: [ :class |`,
-                  `    (class canUnderstand: #useOpenTelemetryObservability)`,
-                  `      ifFalse: [ Error signal: 'MCP has no OpenTelemetry backend after loading its Telemetry group.' ] ].`,
-                ]
-              : []),
-          ].join("\n");
-        })()
-      : `  ${smalltalkPath(source.script)} asFileReference fileIn.`;
-  const forget =
-    source.kind === "pin"
-      ? [
-          `  (Smalltalk globals at: #IceRepository ifAbsent: [ nil ]) ifNotNil: [ :class |`,
-          `    (class registry reject: [ :each | repositoriesBefore includes: each ]) do: [ :each |`,
-          `      | location |`,
-          `      location := [ each location ifNotNil: [ :place | place asFileReference ] ]`,
-          `        on: Error do: [ :error | nil ].`,
-          `      (location isNil or: [ FileLocator imageDirectory asFileReference contains: location ]) ifTrue: [`,
-          `        class registry remove: each ifAbsent: [ ].`,
-          `        location ifNotNil: [ clones add: location fullName ] ] ] ].`,
-        ].join("\n")
-      : "";
+  if (source.kind === "copy") {
+    return copyScript(source);
+  }
+  const load = source.kind === "pin" ? pinLoad(source) : `  ${smalltalkPath(source.script)} asFileReference fileIn.`;
+  const forget = source.kind === "pin" ? forgetNewClones : "";
 
   return `"Written by PLexus to prepare this image. Do not edit."
 | dir status repositoriesBefore clones |
@@ -114,8 +95,7 @@ dir ensureCreateDirectory.
 status := dir / 'prepare-status.properties'.
 clones := OrderedCollection new.
 [
-  (Smalltalk globals at: #Iceberg ifAbsent: [ nil ]) ifNotNil: [ :class |
-    (class respondsTo: #remoteTypeSelector:) ifTrue: [ class remoteTypeSelector: #httpsUrl ] ].
+${httpsClones}
 ${ownClones}
   repositoriesBefore := (Smalltalk globals at: #IceRepository ifAbsent: [ nil ])
     ifNil: [ #() ] ifNotNil: [ :class | class registry copy ].
@@ -125,10 +105,7 @@ ${load}
 ${forget}
   status ensureDelete.
   status writeStreamDo: [ :stream |
-    stream nextPutAll: 'status=ok'; cr;
-      nextPutAll: 'telemetry=';
-      nextPutAll: (((Smalltalk globals at: #MCP) canUnderstand: #useOpenTelemetryObservability)
-        ifTrue: [ 'on' ] ifFalse: [ 'off' ]); cr.
+${statusLines}
     clones do: [ :each | stream nextPutAll: 'clone='; nextPutAll: each; cr ] ].
   Smalltalk snapshot: true andQuit: true ]
     on: Error
@@ -136,6 +113,109 @@ ${forget}
 ${failureWriter("status", "      ")}
       Smalltalk exitFailure ]
 `;
+}
+
+/**
+ * Make a copy of another image the copy's own, save it and quit. Repositories
+ * whose clone is in the directory copied are pointed at the copy's clones;
+ * those elsewhere, the clones of the user's own images, are forgotten, so the
+ * copy writes only its own. An MCP the image has is kept, and the status says
+ * its version (`mcp.version`) where it says one; an image without MCP gets
+ * the pinned release, whose new clones are forgotten and named as a base's
+ * are (`mcp.loaded=true`). A script is filed in instead of that load.
+ */
+function copyScript(source: Extract<PrepareSource, { kind: "copy" }>): string {
+  const load =
+    source.script === undefined
+      ? [
+          `  (Smalltalk globals includesKey: #MCP) ifFalse: [`,
+          pinLoad({ kind: "pin", ...source.pin }),
+          `    loaded := true ].`,
+        ].join("\n")
+      : `  ${smalltalkPath(source.script)} asFileReference fileIn.`;
+  return `"Written by PLexus to prepare this copy of another image. Do not edit."
+| dir status repositoriesBefore clones here sources loaded |
+dir := FileLocator imageDirectory asFileReference / 'plexus'.
+dir ensureCreateDirectory.
+status := dir / 'prepare-status.properties'.
+clones := OrderedCollection new.
+loaded := false.
+[
+${httpsClones}
+${ownClones}
+  here := FileLocator imageDirectory asFileReference.
+  sources := { ${source.sources.map((each) => `${smalltalkPath(each)} asFileReference`).join(". ")} }.
+  (Smalltalk globals at: #IceRepository ifAbsent: [ nil ]) ifNotNil: [ :class |
+    class registry copy do: [ :each |
+      | location copied |
+      location := [ each location ifNotNil: [ :place | place asFileReference ] ]
+        on: Error do: [ :error | nil ].
+      location ifNotNil: [
+        copied := sources detect: [ :one | one contains: location ] ifNone: [ nil ].
+        copied
+          ifNotNil: [ each location: (here resolve: (location relativeTo: copied)) ]
+          ifNil: [ (here contains: location) ifFalse: [ class registry remove: each ifAbsent: [ ] ] ] ] ] ].
+  repositoriesBefore := (Smalltalk globals at: #IceRepository ifAbsent: [ nil ])
+    ifNil: [ #() ] ifNotNil: [ :class | class registry copy ].
+${load}
+  (Smalltalk globals includesKey: #MCP)
+    ifFalse: [ Error signal: 'MCP is not in the image after loading.' ].
+  loaded ifTrue: [
+${forgetNewClones}
+    ].
+  status ensureDelete.
+  status writeStreamDo: [ :stream |
+${statusLines}
+    stream nextPutAll: 'mcp.loaded='; nextPutAll: loaded printString; cr.
+    ((Smalltalk globals at: #MCP) class includesSelector: #version) ifTrue: [
+      stream nextPutAll: 'mcp.version='; nextPutAll: (Smalltalk globals at: #MCP) version asString; cr ].
+    clones do: [ :each | stream nextPutAll: 'clone='; nextPutAll: each; cr ] ].
+  Smalltalk snapshot: true andQuit: true ]
+    on: Error
+    do: [ :error |
+${failureWriter("status", "      ")}
+      Smalltalk exitFailure ]
+`;
+}
+
+const httpsClones = [
+  `  (Smalltalk globals at: #Iceberg ifAbsent: [ nil ]) ifNotNil: [ :class |`,
+  `    (class respondsTo: #remoteTypeSelector:) ifTrue: [ class remoteTypeSelector: #httpsUrl ] ].`,
+].join("\n");
+
+const forgetNewClones = [
+  `  (Smalltalk globals at: #IceRepository ifAbsent: [ nil ]) ifNotNil: [ :class |`,
+  `    (class registry reject: [ :each | repositoriesBefore includes: each ]) do: [ :each |`,
+  `      | location |`,
+  `      location := [ each location ifNotNil: [ :place | place asFileReference ] ]`,
+  `        on: Error do: [ :error | nil ].`,
+  `      (location isNil or: [ FileLocator imageDirectory asFileReference contains: location ]) ifTrue: [`,
+  `        class registry remove: each ifAbsent: [ ].`,
+  `        location ifNotNil: [ clones add: location fullName ] ] ] ].`,
+].join("\n");
+
+const statusLines = [
+  `    stream nextPutAll: 'status=ok'; cr;`,
+  `      nextPutAll: 'telemetry=';`,
+  `      nextPutAll: (((Smalltalk globals at: #MCP) canUnderstand: #useOpenTelemetryObservability)`,
+  `        ifTrue: [ 'on' ] ifFalse: [ 'off' ]); cr.`,
+].join("\n");
+
+function pinLoad(source: Extract<PrepareSource, { kind: "pin" }>): string {
+  const repository = pharoMcpRepository(source.version);
+  return [
+    `  Metacello new`,
+    `    githubUser: ${smalltalkString(repository.githubUser)} project: ${smalltalkString(repository.project)} commitish: ${smalltalkString(repository.commitish)} path: ${smalltalkString(repository.path)};`,
+    `    baseline: ${smalltalkString(repository.baseline)};`,
+    source.telemetry ? `    load: #( 'default' 'Telemetry' ).` : `    load.`,
+    ...(source.telemetry
+      ? [
+          `  (Smalltalk globals at: #MCP ifAbsent: [ nil ]) ifNotNil: [ :class |`,
+          `    (class canUnderstand: #useOpenTelemetryObservability)`,
+          `      ifFalse: [ Error signal: 'MCP has no OpenTelemetry backend after loading its Telemetry group.' ] ].`,
+        ]
+      : []),
+  ].join("\n");
 }
 
 /**

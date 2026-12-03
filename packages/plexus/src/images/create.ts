@@ -14,6 +14,7 @@ import {
 } from "./bases.js";
 import { claimContent, type ClaimHolder } from "./claims.js";
 import type { ImagesContext } from "./context.js";
+import { createFromImage } from "./copy.js";
 import { removeLeftovers } from "./leftovers.js";
 import { describe } from "./list.js";
 import { createFromTemplate, prepare } from "./prepare.js";
@@ -37,8 +38,10 @@ export type Created = CreateResult & { fromBase: boolean };
 /**
  * A new image with MCP in it, saved and not started. Without a script it is a
  * copy of the base for its template; with one, it is built from the template
- * and the script is filed in once. Its record says whether a start that
- * enrolls it in OpenTelemetry records its calls, and why not.
+ * and the script is filed in once. From another image, it is a copy of that
+ * image instead, which keeps its MCP or gets the pinned one. Its record says
+ * whether a start that enrolls it in OpenTelemetry records its calls, and why
+ * not.
  */
 export async function create(
   context: ImagesContext,
@@ -51,6 +54,24 @@ export async function create(
     throw new PlexusError("image-exists", texts.imageExists(name));
   }
   const script = checkedScript(options);
+  const from = given(options.from);
+  if (from !== undefined) {
+    if (given(options.template) !== undefined || given(options.category) !== undefined || options.fresh === true) {
+      throw new PlexusError("invalid-arguments", texts.fromTakesNoTemplate());
+    }
+    removeLeftovers(context.home);
+    const copied = await createFromImage(context, files, from, {
+      ...(script === undefined ? {} : { script }),
+      everyStart: options.everyStart === true,
+      disposable: options.disposable === true,
+    });
+    return {
+      ...describe(context, files, []),
+      ...(copied.sourceRunning ? { sourceRunning: true as const } : {}),
+      fromBase: false,
+      seconds: Math.round((context.now() - startedAt) / 100) / 10,
+    };
+  }
   const template = await resolveTemplate(context, given(options.template), given(options.category));
   removeLeftovers(context.home);
 

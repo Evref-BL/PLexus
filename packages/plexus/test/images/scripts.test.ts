@@ -69,6 +69,47 @@ describe("the preparation script", () => {
   });
 });
 
+describe("the preparation of a copy", () => {
+  const copy = (script?: string) =>
+    prepareScript({
+      kind: "copy",
+      sources: ["/images/It's", "/private/images/It's"],
+      pin: { version: "3.7.0" },
+      ...(script === undefined ? {} : { script }),
+    });
+
+  it("points the clones of the directory copied at the copy's, as given or as its real path, and forgets the others", () => {
+    const source = copy();
+    expect(source).toContain("sources := { '/images/It''s' asFileReference. '/private/images/It''s' asFileReference }.");
+    expect(source).toContain("ifNotNil: [ each location: (here resolve: (location relativeTo: copied)) ]");
+    expect(source).toContain("ifNil: [ (here contains: location) ifFalse: [ class registry remove: each ifAbsent: [ ] ] ]");
+    expect(source.indexOf("class registry copy do: [ :each |")).toBeLessThan(source.indexOf("repositoriesBefore := "));
+  });
+
+  it("loads the pinned MCP only when the image has none, forgets that load's clones, and says which MCP it holds", () => {
+    const source = copy();
+    const order = [
+      "(Smalltalk globals includesKey: #MCP) ifFalse: [",
+      "commitish: 'v3.7.0'",
+      "loaded := true ].",
+      "loaded ifTrue: [",
+      "(class registry reject: [ :each | repositoriesBefore includes: each ]) do: [ :each |",
+      "nextPutAll: 'mcp.loaded='; nextPutAll: loaded printString",
+      "((Smalltalk globals at: #MCP) class includesSelector: #version) ifTrue: [",
+      "Smalltalk snapshot: true andQuit: true",
+    ].map((part) => source.indexOf(part));
+    expect(order.every((index) => index >= 0)).toBe(true);
+    expect([...order].sort((left, right) => left - right)).toEqual(order);
+  });
+
+  it("files a script in instead of that load", () => {
+    const source = copy("/load.st");
+    expect(source).toContain("  '/load.st' asFileReference fileIn.");
+    expect(source).not.toContain("Metacello new");
+    expect(source).toContain("shareRepositoriesBetweenImages: false");
+  });
+});
+
 describe("the user's stored settings", () => {
   const off = "(class respondsTo: #shareRepositoriesBetweenImages:) ifTrue: [ class shareRepositoriesBetweenImages: false ]";
 

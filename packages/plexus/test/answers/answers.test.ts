@@ -317,6 +317,27 @@ describe("image_create, image_start, image_stop and image_delete", () => {
     ]);
   });
 
+  it("says what a copy is of, which MCP it holds, and that it holds the last save of an image a VM ran", () => {
+    expect(
+      render(created(row("work", { from: "/images/Work/Work.image", mcp: { source: "image", version: defaultPharoMcpVersion } }))),
+    ).toBe(`Created image work as a copy of /images/Work/Work.image, keeping its MCP (${defaultPharoMcpVersion}); image_start starts it.`);
+    expect(created(row("work", { from: "/images/Work/Work.image", mcp: pinned }), {}, { started: true }).summary).toBe(
+      `Created image work as a copy of /images/Work/Work.image, with MCP ${defaultPharoMcpVersion} loaded.`,
+    );
+    const answer = created({
+      ...row("old", { from: "/images/Old/Old.image", mcp: { source: "image", version: "3.0.0" } }),
+      sourceRunning: true,
+    });
+    expect(answer.warnings).toEqual([
+      "A VM runs /images/Old/Old.image: the copy holds what it last saved, not what it holds now.",
+      `Image old holds Pharo MCP 3.0.0, kept from the image it was copied from, and images are created with ${defaultPharoMcpVersion} now, so its tools may differ from the current ones. Loading the current MCP in it brings them.`,
+    ]);
+    expect(created(row("mute", { from: "/i/M/M.image", mcp: { source: "image" } })).warnings).toEqual([
+      `Image mute holds a Pharo MCP that does not say its version, kept from the image it was copied from, and images are created with ${defaultPharoMcpVersion} now, so its tools may differ from the current ones. Loading the current MCP in it brings them.`,
+    ]);
+    expect(created(row("new", { from: "/i/N/N.image", mcp: { source: "image", version: "99.0.0" } })).warnings).toEqual([]);
+  });
+
   it("says an image a start found running was already running, as a start would say the rest", () => {
     expect(render(started({ name: "p13", display: "headless", alreadyRunning: true }, row("p13", { mcp: pinned })))).toBe(
       "Image p13 was already running.",
@@ -440,7 +461,7 @@ describe("checkArguments", () => {
     [
       "image_create",
       { extra: 1, template: 3 },
-      "image is required. template must be string, not integer. extra is not accepted here; expected one of category, display, disposable, fresh, image, start, template.",
+      "image is required. template must be string, not integer. extra is not accepted here; expected one of category, display, disposable, fresh, from, image, start, template.",
     ],
   ])("%s %j", (name, args, violations) => {
     expect(checkArguments(tool(name), args)).toBe(

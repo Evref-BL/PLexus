@@ -164,6 +164,7 @@ export function describe(context: ImagesContext, files: ImageFiles, processes: r
     ...(observed && "endpoint" in observed ? { endpoint: observed.endpoint } : {}),
     ...(observed && "problem" in observed ? { endpointProblem: observed.problem } : {}),
     ...(template === undefined ? {} : { template }),
+    ...(created?.from ? { from: created.from } : {}),
     ...(pharoVersion === undefined ? {} : { pharoVersion }),
     ...(mcp === undefined ? {} : { mcp: mcp.source === "script" && everyStart ? { ...mcp, everyStart: true } : mcp }),
     ...(telemetry === undefined ? {} : { telemetry }),

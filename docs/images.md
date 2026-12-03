@@ -151,3 +151,35 @@ in once instead, which is how an image gets MCP from a checkout or an older
 Pharo gets a version that loads on it. With `--every-start` as well, every
 start files the script in again before the server starts, so an image follows
 the checkout it loads from.
+
+## Copies of other images
+
+`create` with `from` copies an image rather than a template: a Pharo
+Launcher image, any directory that holds one image, or an image of the same
+scope, named by its `.image` file, its directory, or its name. The image
+copied is only read, never written, started, stopped or saved.
+
+- **What is copied**: the directory holding the image, everything in it but
+  a `plexus` folder and the other images there, cloning blocks where the
+  filesystem can. The image and changes files take the new image's name.
+  Given a directory, the image is the one named after it, as Pharo Launcher
+  names it beside the images "Save as" leaves there, else the only one; a
+  directory holding several, none named after it, is refused, naming them,
+  as is one that holds PLexus's own home.
+- **What is refused first**: a 32-bit image, one whose Pharo version nothing
+  says (its `pharo.version`, its `meta-inf.ston`, its template), and one older
+  than Pharo 10, on which MCP does not load. A copy takes no template,
+  category or `fresh`: the image decides them.
+- **An image a VM runs** is copied as it was last saved, and the answer says
+  so: PLexus reads the process list, as for its own images, and acts on
+  nothing. One saved while it was copied is refused, and nothing is kept.
+- **Clones**: in the copy, repositories whose clone is in the directory
+  copied are pointed at the copy's clones; those elsewhere, which other
+  images may use, are forgotten, so the copy writes only its own clones and
+  the checkout attached to it.
+- **MCP**: an MCP the image has is kept, and recorded with its version when
+  it says one; the answer warns when it is older than the pinned release.
+  An image without one gets the pinned release, loaded as a base loads it.
+  `--script` files a script in instead, as for a template.
+- **Its record** names the image copied (`from`), and the template that
+  image recorded, if any.

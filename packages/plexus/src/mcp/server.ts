@@ -221,13 +221,18 @@ export const imageTools: Tool[] = [
     title: "Create Image",
     annotations: additive,
     description:
-      "Create an image from a template, with MCP loaded and saved in it, and start it unless start is false; its tools are then listed here.",
+      "Create an image from a template, or as a copy of another image, with MCP loaded and saved in it, and start it unless start is false; its tools are then listed here.",
     inputSchema: schema(
       {
         image: newNameProperty,
         template: {
           type: "string",
           description: "The template's name, as image_templates lists it; the current stable Pharo when absent.",
+        },
+        from: {
+          type: "string",
+          description:
+            "An image to copy instead of a template, such as one the user made with Pharo Launcher: its .image file or the directory holding it, or the name of an image of this project. The copy keeps an MCP the image has; the image copied is only read.",
         },
         category: {
           type: "string",
@@ -995,6 +1000,7 @@ async function answerImageTool(
       const result = await images.create(image, {
         ...(args.template === undefined ? {} : { template: args.template as string }),
         ...(args.category === undefined ? {} : { category: args.category as string }),
+        ...(args.from === undefined ? {} : { from: args.from as string }),
         ...(args.disposable === true ? { disposable: true } : {}),
         ...(args.fresh === true ? { fresh: true } : {}),
       });

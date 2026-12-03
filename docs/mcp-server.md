@@ -51,7 +51,9 @@ Its own tools name the image with an `image` argument too. `image_create`
 starts the image it made unless given `start: false`, and creates from the
 current stable Pharo unless given a template, which it finds as
 [Images](images.md#templates) says; its answer names the template when the
-call named another or none. `image_delete` refuses a running image unless
+call named another or none. Given `from`, it copies that image instead, as
+[Images](images.md#copies-of-other-images) says, and its answer names the
+image copied, the MCP the copy holds, and whether a VM ran the image copied. `image_delete` refuses a running image unless
 given `stop: true`, which stops it without saving first. `image_stop` and
 `image_delete` take one image or several: several are handled in turn, and
 the answer says what each did and why any was not done.

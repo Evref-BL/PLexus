@@ -84,14 +84,43 @@ function everyStartScript(row: Pick<ImageInfo, "mcp">): string | undefined {
   return row.mcp?.source === "script" && row.mcp.everyStart ? row.mcp.script : undefined;
 }
 
-/** Said of an image pinned to an MCP other than the one images are created with now. */
+/** Said of an image pinned to an MCP other than the one images are created with now, or that kept an older one from the image it was copied from. */
 export function olderMcp(row: Pick<ImageInfo, "name" | "mcp">): string | undefined {
   const version = olderPin(row);
-  return version === undefined ? undefined : texts.olderMcp([row.name], version, defaultPharoMcpVersion);
+  if (version !== undefined) {
+    return texts.olderMcp([row.name], version, defaultPharoMcpVersion);
+  }
+  const kept = keptOlder(row);
+  return kept === undefined ? undefined : texts.keptOlderMcp([row.name], kept, defaultPharoMcpVersion);
 }
 
 function olderPin(row: Pick<ImageInfo, "mcp">): string | undefined {
   return row.mcp?.source === "pin" && row.mcp.version !== defaultPharoMcpVersion ? row.mcp.version : undefined;
+}
+
+/** The MCP a copy kept, as its record says it, when it is older than the pin or does not say: `unknown` then. */
+function keptOlder(row: Pick<ImageInfo, "mcp">): string | undefined {
+  if (row.mcp?.source !== "image") {
+    return undefined;
+  }
+  const version = row.mcp.version;
+  return version === undefined ? "unknown" : olderVersion(version, defaultPharoMcpVersion) ? version : undefined;
+}
+
+/** Whether release `version` comes before `than`, compared number by number. */
+export function olderVersion(version: string, than: string): boolean {
+  const numbers = (text: string) => text.replace(/^v/, "").split(/[.-]/).map((part) => Number.parseInt(part, 10));
+  const [left, right] = [numbers(version), numbers(than)];
+  for (let at = 0; at < Math.max(left.length, right.length); at += 1) {
+    const [a, b] = [left[at] ?? 0, right[at] ?? 0];
+    if (Number.isNaN(a) || Number.isNaN(b)) {
+      return false;
+    }
+    if (a !== b) {
+      return a < b;
+    }
+  }
+  return false;
 }
 
 /** One warning per problem that keeps images from taking calls, naming every image it keeps, in record order. */
@@ -112,16 +141,24 @@ function unfinishedWarnings(rows: readonly ImageInfo[]): string[] {
   return names.length === 0 ? [] : [texts.unfinished(names)];
 }
 
-/** One warning per older MCP release, naming every image that holds it, in record order. */
+/** One warning per older MCP release, pinned or kept from the image copied, naming every image that holds it, in record order. */
 function olderMcpWarnings(rows: readonly ImageInfo[]): string[] {
-  const byVersion = new Map<string, string[]>();
+  const pinned = new Map<string, string[]>();
+  const kept = new Map<string, string[]>();
   for (const row of rows) {
     const version = olderPin(row);
     if (version !== undefined) {
-      byVersion.set(version, [...(byVersion.get(version) ?? []), row.name]);
+      pinned.set(version, [...(pinned.get(version) ?? []), row.name]);
+    }
+    const keptVersion = keptOlder(row);
+    if (keptVersion !== undefined) {
+      kept.set(keptVersion, [...(kept.get(keptVersion) ?? []), row.name]);
     }
   }
-  return [...byVersion].map(([version, names]) => texts.olderMcp(names, version, defaultPharoMcpVersion));
+  return [
+    ...[...pinned].map(([version, names]) => texts.olderMcp(names, version, defaultPharoMcpVersion)),
+    ...[...kept].map(([version, names]) => texts.keptOlderMcp(names, version, defaultPharoMcpVersion)),
+  ];
 }
 
 /** Whether a template is the one images of its Pharo version are usually made from: `Pharo 14.0 - 64bit`, with or without what follows in parentheses. */
@@ -133,10 +170,13 @@ function usualTemplate(row: Pick<ImageInfo, "template" | "pharoVersion">): boole
   return row.template === prefix || (row.template.startsWith(`${prefix} (`) && row.template.endsWith(")"));
 }
 
-/** MCP as a record says it: the version of a pin other than the current one, `script` for a script, nothing for the current pin. */
+/** MCP as a record says it: the version of a pin other than the current one, `script` for a script, `kept` and its version for a copy's other than the current one, nothing for the current pin. */
 function mcpOfRecord(row: Pick<ImageInfo, "mcp">): string | undefined {
   if (row.mcp === undefined) {
     return undefined;
+  }
+  if (row.mcp.source === "image") {
+    return row.mcp.version === defaultPharoMcpVersion ? undefined : `kept ${row.mcp.version ?? "unknown"}`;
   }
   return row.mcp.source === "script" ? "script" : olderPin(row);
 }
@@ -280,13 +320,16 @@ export function image(row: ImageInfo, enrollment: Enrollment = {}): ToolAnswer {
     fields: [
       ...known("pharo", row.pharoVersion),
       ...known("template", row.template),
+      ...known("from", row.from),
       ...known(
         "mcp",
         row.mcp === undefined
           ? undefined
           : row.mcp.source === "pin"
             ? row.mcp.version
-            : `script ${row.mcp.script}`,
+            : row.mcp.source === "script"
+              ? `script ${row.mcp.script}`
+              : `${row.mcp.version ?? "unknown"}, kept from the image copied`,
       ),
       ...known("every start", everyStartScript(row)),
       ...(row.disposable === true ? [["disposable", "true"] as Pair] : []),
@@ -303,7 +346,10 @@ export function image(row: ImageInfo, enrollment: Enrollment = {}): ToolAnswer {
  * another or none; `how.started` that a start follows, which says the rest.
  */
 export function created(
-  result: Pick<ImageInfo, "name" | "mcp" | "telemetry" | "disposable" | "template"> & { olderBuild?: string },
+  result: Pick<ImageInfo, "name" | "mcp" | "telemetry" | "disposable" | "template" | "from"> & {
+    olderBuild?: string;
+    sourceRunning?: true;
+  },
   enrollment: Enrollment = {},
   how: { template?: string; started?: boolean } = {},
 ): ToolAnswer {
@@ -313,12 +359,17 @@ export function created(
       ...(result.mcp?.source === "script"
         ? { script: result.mcp.script, everyStart: result.mcp.everyStart === true }
         : {}),
-      ...(how.template === undefined ? {} : { template: how.template }),
+      ...(how.template === undefined || result.from !== undefined ? {} : { template: how.template }),
+      ...(result.from === undefined ? {} : { from: result.from }),
+      ...(result.mcp?.source === "image" ? { keptMcp: result.mcp.version ?? "unknown" } : {}),
+      ...(result.from !== undefined && result.mcp?.source === "pin" ? { loadedMcp: result.mcp.version } : {}),
       ...(how.started === true ? { started: true } : {}),
       ...(result.disposable === true ? { disposable: true } : {}),
     }),
     fields: said.fields,
     warnings: [
+      ...(result.sourceRunning === true && result.from !== undefined ? [texts.copiedWhileRunning(result.from)] : []),
+      ...(keptOlder(result) === undefined ? [] : [texts.keptOlderMcp([result.name], keptOlder(result)!, defaultPharoMcpVersion)]),
       ...(result.olderBuild === undefined ? [] : [texts.olderBuild(result.name, result.template, result.olderBuild)]),
       ...said.warnings,
     ],

@@ -37,7 +37,7 @@ export async function prepare(
   context: ImagesContext,
   files: ImageFiles,
   source: PrepareSource,
-): Promise<{ failure: string } | { failure?: undefined; telemetry?: boolean }> {
+): Promise<{ failure: string } | { failure?: undefined; telemetry?: boolean; mcp?: { loaded: boolean; version?: string } }> {
   fs.mkdirSync(files.plexusDir, { recursive: true });
   fs.rmSync(files.prepareStatus, { force: true });
   fs.writeFileSync(files.prepareScript, prepareScript(source), "utf8");
@@ -53,7 +53,17 @@ export async function prepare(
     deleteForgottenClones(files);
     fs.rmSync(files.prepareScript, { force: true });
     fs.rmSync(files.prepareStatus, { force: true });
-    return status.telemetry === "on" || status.telemetry === "off" ? { telemetry: status.telemetry === "on" } : {};
+    return {
+      ...(status.telemetry === "on" || status.telemetry === "off" ? { telemetry: status.telemetry === "on" } : {}),
+      ...(status["mcp.loaded"] === undefined
+        ? {}
+        : {
+            mcp: {
+              loaded: status["mcp.loaded"] === "true",
+              ...(status["mcp.version"] ? { version: status["mcp.version"] } : {}),
+            },
+          }),
+    };
   }
 
   const reasons = [

@@ -518,10 +518,14 @@ export function moveIntoStore(dir: string, files: ImageFiles): void {
 }
 
 // Clone where the filesystem can: an image is hundreds of megabytes that the
-// copy then rewrites a little of at a time.
-function copyTree(source: string, target: string): void {
+// copy then rewrites a little of at a time. `skip` leaves out entries of the
+// top directory by name.
+export function copyTree(source: string, target: string, skip: (name: string) => boolean = () => false): void {
   fs.mkdirSync(target, { recursive: true });
   for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
+    if (skip(entry.name)) {
+      continue;
+    }
     const from = path.join(source, entry.name);
     const to = path.join(target, entry.name);
     if (entry.isDirectory()) {
