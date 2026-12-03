@@ -126,13 +126,20 @@ function imagesInScope(context: ImagesContext): ImageFiles[] {
   } catch {
     return [];
   }
-  return entries
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => ({ entry, name: nameOfDisk(entry.name, context.scope) }))
-    .filter((item): item is { entry: fs.Dirent; name: string } => item.name !== undefined)
-    .map(({ entry, name }) => filesOfDirectory(path.join(store, entry.name), name))
-    .filter(isImage)
-    .sort((left, right) => left.name.localeCompare(right.name));
+  const inScope = (scope: string | undefined) =>
+    entries
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => ({ entry, name: nameOfDisk(entry.name, scope) }))
+      .filter((item): item is { entry: fs.Dirent; name: string } => item.name !== undefined)
+      .map(({ entry, name }) => filesOfDirectory(path.join(store, entry.name), name))
+      .filter(isImage);
+  const images = inScope(context.scope);
+  if (context.earlierScope !== undefined) {
+    // An image of this scope hides the earlier scope's of the same name.
+    const names = new Set(images.map((files) => files.name.toLowerCase()));
+    images.push(...inScope(context.earlierScope).filter((files) => !names.has(files.name.toLowerCase())));
+  }
+  return images.sort((left, right) => left.name.localeCompare(right.name));
 }
 
 export function describe(context: ImagesContext, files: ImageFiles, processes: readonly LauncherProcess[]): ImageInfo {

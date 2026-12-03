@@ -413,6 +413,11 @@ export function noSuchImagesInScope(names: readonly string[], scope: string): st
   return `${names.length === 1 ? `There is no image ${names[0]}` : `There are no images ${andList(names)}`} in scope ${scope}. image_list with all: true names every scope's images.`;
 }
 
+/** A bare project name that names several projects' scopes. */
+export function severalScopesNamed(given: string, scopes: readonly string[]): string {
+  return `Several projects' scopes are named ${given}: ${andList(scopes)}. Give image_delete the one image_list with all: true says, or the project's path.`;
+}
+
 export function stoppedAndDeleted(name: string): string {
   return `Stopped image ${name} without saving, and deleted it and its files.`;
 }

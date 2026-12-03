@@ -18,6 +18,7 @@ import { describe, expect, it } from "vitest";
 import * as texts from "../../src/answers/texts.js";
 import { defaultPharoMcpVersion } from "../../src/config/pharoMcpVersion.js";
 import { PlexusError } from "../../src/errors.js";
+import { scopeOfProject } from "../../src/images/names.js";
 import { callWaitMs } from "../../src/forward/index.js";
 import {
   createPlexusMcpServer,
@@ -717,13 +718,43 @@ describe("plexus mcp", () => {
     expect(opened).toEqual([undefined, undefined, undefined]);
   });
 
+  it("lists the images of the scope this one replaced as this scope's, but for those an image of this scope hides", async () => {
+    const every = new FakeImages([
+      row("web.55555555-dev", { port: 7001 }),
+      row("web-dev"),
+      row("Web-old"),
+      row("shop.11111111-a"),
+    ]);
+    const { call } = await connect(new FakeImages([]), {}, undefined, {
+      scope: "web.55555555",
+      earlierScope: "web",
+      imagesIn: () => every,
+    });
+
+    expect(textOf(await call("image_list", { all: true }))).toBe(
+      [
+        "4 images in 3 scopes, 1 running; those of other scopes say their scope.",
+        "running:",
+        "  dev",
+        "stopped:",
+        "  dev scope=web",
+        "  old",
+        "  a scope=shop.11111111",
+      ].join("\n"),
+    );
+  });
+
   it("deletes an image of another scope, refusing one that runs there, stop or not", async () => {
     const other = new FakeImages([row("a")]);
+    const store = new FakeImages([row("scratch_x-a"), row("Pharo4Agents-dev")]);
     const opened: Array<string | undefined> = [];
     const { call, listChanged } = await connect(new FakeImages([row("dev", { port: 7001 })]), {}, undefined, {
       scope: "Pharo4Agents",
-      imagesIn: (scope) => {
-        opened.push(scope);
+      imagesIn: (scope, earlier) => {
+        if (scope === undefined) {
+          return store;
+        }
+        opened.push(earlier === undefined ? scope : `${scope} after ${earlier}`);
         return other;
       },
     });
@@ -731,9 +762,10 @@ describe("plexus mcp", () => {
     expect(textOf(await call("image_delete", { image: "probe", scope: "scratch_x" }))).toBe(
       "Deleted image probe of scope scratch_x and its files.",
     );
-    // A project directory's name or path is the scope it gives.
+    // A project directory's path is the scope it gives, and the one it gave before.
+    const pathScope = scopeOfProject("/Users/ada/scratch-x");
     expect(textOf(await call("image_delete", { image: ["probe", "a"], scope: "/Users/ada/scratch-x" }))).toBe(
-      "Deleted image probe of scope scratch_x and its files. Deleted image a of scope scratch_x and its files.",
+      `Deleted image probe of scope ${pathScope} and its files. Deleted image a of scope ${pathScope} and its files.`,
     );
     const running = await call("image_delete", { image: "busy", scope: "scratch_x", stop: true });
     expect(running.isError).toBe(true);
@@ -749,7 +781,7 @@ describe("plexus mcp", () => {
       "There is no image x in scope scratch_x. image_list with all: true names every scope's images.",
     );
     expect(other.calls.filter(([method]) => method === "stop")).toEqual([]);
-    expect(opened).toEqual(["scratch_x", "scratch_x", "scratch_x", "scratch_x", "scratch_x"]);
+    expect(opened).toEqual(["scratch_x", `${pathScope} after scratch_x`, "scratch_x", "scratch_x", "scratch_x"]);
     expect(await listChanged()).toBe(0);
 
     // This scope, in any case, is no other scope.
@@ -759,6 +791,47 @@ describe("plexus mcp", () => {
     expect(textOf(await call("image_delete", { image: "dev", scope: " Pharo4Agents " }))).toBe("Deleted image dev and its files.");
     expect(opened).toHaveLength(5);
     expect(await listChanged()).toBe(2);
+  });
+
+  it("reads a bare project name as the one scope of that name, and refuses one that names several", async () => {
+    const other = new FakeImages([row("a")]);
+    const store = new FakeImages([
+      row("shop.11111111-a"),
+      row("shop.22222222-b"),
+      row("api.33333333-c"),
+      row("Api-d"),
+      row("solo.44444444-e"),
+      row("web-dev"),
+    ]);
+    const opened: string[] = [];
+    const { call } = await connect(new FakeImages([row("dev", { port: 7001 })]), {}, undefined, {
+      scope: "web.55555555",
+      earlierScope: "web",
+      imagesIn: (scope) => {
+        if (scope === undefined) {
+          return store;
+        }
+        opened.push(scope);
+        return other;
+      },
+    });
+
+    const several = await call("image_delete", { image: "a", scope: "shop" });
+    expect(several.isError).toBe(true);
+    expect(textOf(several)).toBe(texts.severalScopesNamed("shop", ["shop.11111111", "shop.22222222"]));
+    // The scope a project had before, and the one it has now, are two scopes of that name.
+    expect(textOf(await call("image_delete", { image: "a", scope: "API" }))).toBe(
+      texts.severalScopesNamed("API", ["Api", "api.33333333"]),
+    );
+    expect(textOf(await call("image_delete", { image: "a", scope: "solo" }))).toBe(
+      "Deleted image a of scope solo.44444444 and its files.",
+    );
+    expect(textOf(await call("image_delete", { image: "a", scope: "shop.22222222" }))).toBe(
+      "Deleted image a of scope shop.22222222 and its files.",
+    );
+    // This project's earlier scope is this project's.
+    expect(textOf(await call("image_delete", { image: "dev", scope: "web" }))).toBe("Deleted image dev and its files.");
+    expect(opened).toEqual(["solo.44444444", "shop.22222222"]);
   });
 
   it("attaches the checkout holding the project to an image created for it, and says what the image answered", async () => {
@@ -1471,8 +1544,8 @@ async function connectLearning(roots?: string[]) {
   const images = new FakeImages([row("dev", { port: 7001 })]);
   const forwarded: Forwarded[] = [];
   const server = createPlexusMcpServer({
-    imagesIn: (scope) => {
-      opened.push(scope ?? "(every scope)");
+    imagesIn: (scope, earlier) => {
+      opened.push(earlier === undefined ? (scope ?? "(every scope)") : `${scope} after ${earlier}`);
       return images;
     },
     listTools: async () => [tool("class_search")],
@@ -1526,7 +1599,7 @@ describe("plexus mcp learning its project from the host", () => {
     const listed = await call("image_list");
     expect(textOf(listed)).toContain("dev");
     expect(listed.isError).toBeUndefined();
-    expect(opened).toEqual(["HelloWorld"]);
+    expect(opened).toEqual([`${scopeOfProject(project)} after HelloWorld`]);
     expect(asked()).toBe(1);
     expect(await listChanged()).toBe(1);
     await call("image_list");
@@ -1560,7 +1633,7 @@ describe("plexus mcp learning its project from the host", () => {
 
     const listed = await call("image_list", { project: `${project}${path.sep}` });
     expect(listed.isError).toBeUndefined();
-    expect(opened).toEqual(["HelloWorld"]);
+    expect(opened).toEqual([`${scopeOfProject(project)} after HelloWorld`]);
     expect(await listChanged()).toBe(1);
     // The same project again is taken; another one is not.
     expect((await call("image_list", { project: pathToFileURL(project).href })).isError).toBeUndefined();
@@ -1568,7 +1641,7 @@ describe("plexus mcp learning its project from the host", () => {
     fs.mkdirSync(other);
     expect(textOf(await call("image_list", { project: other }))).toBe(texts.servesAnotherProject(project));
     expect(textOf(await call("class_search", { image: "dev" }))).toBe("class_search answered");
-    expect(opened).toEqual(["HelloWorld"]);
+    expect(opened).toEqual([`${scopeOfProject(project)} after HelloWorld`]);
   });
 
   it("asks for the project in the call when no root the host names is a directory, or its answer fails", async () => {

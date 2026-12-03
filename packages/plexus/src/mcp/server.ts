@@ -29,7 +29,7 @@ import { type ClientIdentity, clientIdentity } from "../forward/jsonRpc.js";
 import { type Listening, listenForToolChanges } from "../forward/listen.js";
 import { endpointOf } from "../images/endpoint.js";
 import type { Images } from "../images/index.js";
-import { checkScope, scopeOfDisk, scopeOfProject } from "../images/names.js";
+import { checkScope, earlierScopeOfProject, scopeOfDisk, scopeOfProject, scopesNamed } from "../images/names.js";
 import {
   answeredCode,
   argumentAttributes,
@@ -71,12 +71,14 @@ export interface PlexusMcpServerOptions {
   images?: ImagesApi;
   /** The scope `images` is in; none when they are every image of the store. */
   scope?: string;
+  /** The scope `scope` replaced, whose images `images` reaches too: its project's folder name alone. */
+  earlierScope?: string;
   /**
-   * The images of another scope, or, given none, of every scope, each named
-   * by its directory: `image_list` with `all` and `image_delete` with a
-   * `scope` reach them.
+   * The images of another scope, and of the scope it replaced when given
+   * one, or, given none, of every scope, each named by its directory:
+   * `image_list` with `all` and `image_delete` with a `scope` reach them.
    */
-  imagesIn(scope: string | undefined): ImagesApi;
+  imagesIn(scope: string | undefined, earlierScope?: string): ImagesApi;
   /**
    * The images are enrolled in OpenTelemetry, as the `telemetry` option of
    * `Images` asks: the image tools then say whether an image records its
@@ -399,6 +401,7 @@ export type Launched = Map<string, readonly number[]>;
 export interface Serving {
   images: ImagesApi;
   scope?: string;
+  earlierScope?: string;
   project?: string;
 }
 
@@ -458,6 +461,7 @@ export function createPlexusMcpServer(
     served.current = {
       images: options.images as ImagesApi,
       ...(options.scope === undefined ? {} : { scope: options.scope }),
+      ...(options.earlierScope === undefined ? {} : { earlierScope: options.earlierScope }),
       ...(options.project === undefined ? {} : { project: options.project }),
     };
   }
@@ -635,7 +639,8 @@ export function createPlexusMcpServer(
   /** Serves the project in `directory` from now on, and tells the host its tools may have changed. */
   function serveProject(directory: string): void {
     const scope = scopeOfProject(directory);
-    served.current = { images: options.imagesIn(scope), scope, project: directory };
+    const earlierScope = earlierScopeOfProject(directory);
+    served.current = { images: options.imagesIn(scope, earlierScope), scope, earlierScope, project: directory };
     void toolListChanged().catch(() => undefined);
   }
 
@@ -901,14 +906,15 @@ export function createPlexusMcpServer(
       return { result: text(refusal, true), refusal: "invalid-arguments" };
     }
     try {
-      const answer = await answerImageTool(images, name, given, {
+      const args = name === "image_delete" ? await withDeleteScope(given, serving, options.imagesIn) : given;
+      const answer = await answerImageTool(images, name, args, {
         enrolled: options.telemetry === true,
         ...(options.endpointNamed === undefined ? {} : { endpointNamed: options.endpointNamed }),
       }, startedHere, { ...serving, imagesIn: options.imagesIn, ...(options.display === undefined ? {} : { display: options.display }) }, launched, attachProject);
       if (
         name === "image_start" ||
         name === "image_stop" ||
-        (name === "image_delete" && otherScope(given.scope, serving.scope) === undefined) ||
+        (name === "image_delete" && args.scope === undefined) ||
         (name === "image_create" && given.start !== false)
       ) {
         await toolListChanged();
@@ -976,7 +982,7 @@ async function answerImageTool(
   args: Record<string, unknown>,
   enrollment: answers.Enrollment,
   startedHere: Set<string>,
-  scopes: Pick<PlexusMcpServerOptions, "scope" | "imagesIn" | "display">,
+  scopes: Pick<PlexusMcpServerOptions, "scope" | "earlierScope" | "imagesIn" | "display">,
   launched: Launched,
   attachProject: (endpoint: Endpoint) => Promise<answers.ToolAnswer | undefined> = async () => undefined,
 ): Promise<answers.ToolAnswer> {
@@ -1021,9 +1027,10 @@ async function answerImageTool(
         answers.stopped(await images.stop(each, args.save === true ? { save: true } : {})),
       );
     case "image_delete": {
-      const scope = otherScope(args.scope, scopes.scope);
+      // withDeleteScope read the scope given: one left is another project's.
+      const scope = args.scope as DeleteScope | undefined;
       if (scope !== undefined) {
-        return deleteInScope(scopes.imagesIn(scope), scope, args.image);
+        return deleteInScope(scopes.imagesIn(scope.scope, scope.earlierScope), scope.scope, args.image);
       }
       return eachImage(args.image, async (each) => {
         if (args.stop === true) {
@@ -1101,22 +1108,53 @@ async function startImage(
   return { answer: { ...answer, summary: sentences.join(" ") }, endpoint: result.endpoint };
 }
 
+/** Another project's scope an image_delete reaches, and the scope it replaced when it is a path's. */
+interface DeleteScope {
+  scope: string;
+  earlierScope?: string;
+}
+
 /**
- * The scope an image_delete names, when it is another than this server's:
- * read leniently, a project directory's name or path is the scope `--project`
- * takes from it. Nothing for none, or for this scope in any case.
+ * An image_delete's arguments with the scope it names read, leniently: a
+ * project directory's path is that project's scope, and its earlier one; a
+ * scope as image_list printed it is itself; a bare name, cleaned up as a
+ * folder's, is the one scope of that name, with a hash or without, and
+ * several are refused, naming them. A scope that is this server's, or the one
+ * it replaced, in any case, is dropped, as none was given.
  */
-function otherScope(given: unknown, own: string | undefined): string | undefined {
-  if (typeof given !== "string") {
-    return undefined;
+async function withDeleteScope(
+  args: Record<string, unknown>,
+  own: Pick<Serving, "scope" | "earlierScope">,
+  imagesIn: PlexusMcpServerOptions["imagesIn"],
+): Promise<Record<string, unknown>> {
+  const { scope: given, ...rest } = args;
+  if (typeof given !== "string" || given.trim() === "") {
+    return rest;
   }
-  let scope: string;
-  try {
-    scope = checkScope(given.trim()) as string;
-  } catch {
-    scope = scopeOfProject(given.trim());
+  const text = given.trim();
+  let found: DeleteScope;
+  if (path.isAbsolute(text) || /[\\/]/.test(text)) {
+    found = { scope: scopeOfProject(text), earlierScope: earlierScopeOfProject(text) };
+  } else {
+    let name: string;
+    try {
+      name = checkScope(text) as string;
+    } catch {
+      name = earlierScopeOfProject(text);
+    }
+    const stored = (await imagesIn(undefined).list()).flatMap((row) => scopeOfDisk(row.name)?.scope ?? []);
+    const named = scopesNamed(name, stored);
+    const others = named.filter((each) => !isOwnScope(each, own));
+    if (others.length > 1 || (others.length === 1 && named.length > others.length)) {
+      throw new PlexusError("invalid-arguments", answers.texts.severalScopesNamed(text, named));
+    }
+    found = { scope: others[0] ?? (named.length > 0 ? (own.scope as string) : name) };
   }
-  return own !== undefined && scope.toLowerCase() === own.toLowerCase() ? undefined : scope;
+  return isOwnScope(found.scope, own) ? rest : { ...rest, scope: found };
+}
+
+function isOwnScope(scope: string, own: Pick<Serving, "scope" | "earlierScope">): boolean {
+  return [own.scope, own.earlierScope].some((each) => each !== undefined && each.toLowerCase() === scope.toLowerCase());
 }
 
 /**
@@ -1125,11 +1163,12 @@ function otherScope(given: unknown, own: string | undefined): string | undefined
  * Named, only the images of that name.
  */
 async function everyScope(
-  scopes: Pick<PlexusMcpServerOptions, "scope" | "imagesIn">,
+  scopes: Pick<PlexusMcpServerOptions, "scope" | "earlierScope" | "imagesIn">,
   name: string | undefined,
   enrollment: answers.Enrollment,
 ): Promise<answers.ToolAnswer> {
   const own = scopes.scope?.toLowerCase();
+  const earlier = scopes.earlierScope?.toLowerCase();
   const scoped = (await scopes.imagesIn(undefined).list()).flatMap((row) => {
     const split = scopeOfDisk(row.name);
     return split === undefined || (name !== undefined && split.name.toLowerCase() !== name.toLowerCase())
@@ -1139,10 +1178,20 @@ async function everyScope(
   if (name !== undefined && scoped.length === 0) {
     return { summary: answers.texts.noImageInAnyScope(name), warnings: [], fields: [] };
   }
+  // The earlier scope's images are this scope's, but for those an image of
+  // this scope hides, which are reached as another scope's.
+  const ownNames = new Set(scoped.filter(({ scope }) => scope.toLowerCase() === own).map(({ row }) => row.name.toLowerCase()));
+  const shown = (scope: string, row: { name: string }) =>
+    scope.toLowerCase() === own || (scope.toLowerCase() === earlier && !ownNames.has(row.name.toLowerCase()))
+      ? undefined
+      : scope;
   const scopeOf = new Map(
-    scoped.filter(({ scope }) => scope.toLowerCase() !== own).map(({ row, scope }) => [row, scope] as const),
+    scoped.flatMap(({ row, scope }) => {
+      const other = shown(scope, row);
+      return other === undefined ? [] : [[row, other] as const];
+    }),
   );
-  const count = new Set(scoped.map(({ scope }) => scope.toLowerCase())).size;
+  const count = new Set(scoped.map(({ row, scope }) => (shown(scope, row) ?? own ?? "").toLowerCase())).size;
   return answers.list(
     scoped.map(({ row }) => row),
     enrollment,

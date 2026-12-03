@@ -24,10 +24,16 @@
 - **Case does not count**, in a scope or a name, as macOS and Windows do not
   count it in a path: scopes `Shop` and `shop` are one, and `Dev` finds
   `dev`, on every system.
-- **A project's scope is its directory's name**, with each run of characters
-  a scope cannot hold made one `_`, cut to 64 characters, and `default` when
-  nothing is left. Projects whose directory names differ only there, or in
-  case, share a scope.
+- **A project's scope is its directory's name and a hash of its path**, as
+  in `MyProject.3fa9c1d2`: the name with each run of characters a scope
+  cannot hold made one `_`, `default` when nothing is left, cut to leave room;
+  then 8 hex digits of the SHA-256 of the directory's real path, links
+  resolved, in lower case on macOS and Windows. Two directories of the same
+  name are two scopes, and a directory moved or renamed is another.
+- **A project still reaches the images it made while its scope was its
+  directory's name alone**, which same-named directories shared: it lists,
+  starts, stops and deletes them by name as its own, but for a name its scope
+  holds an image of. Every image it makes goes in its scope.
 
 An image keeps what PLexus knows about it in `<image>/plexus/`, which goes
 with it: how it was made, the script every start files in when it has one,

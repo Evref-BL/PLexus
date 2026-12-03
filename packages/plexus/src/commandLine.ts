@@ -6,10 +6,11 @@
 import path from "node:path";
 import { PlexusError } from "./errors.js";
 import { Images } from "./images/index.js";
-import { scopeOfProject } from "./images/names.js";
+import type { InternalImagesOptions } from "./images/context.js";
+import { earlierScopeOfProject, scopeOfProject } from "./images/names.js";
 import { imageTools, runPlexusMcpServer, type ImagesApi, type PlexusMcpServerOptions } from "./mcp/server.js";
 import { tracesExport } from "./telemetry/sdk.js";
-import type { Display, ImagesOptions, StartOptions } from "./types.js";
+import type { Display, StartOptions } from "./types.js";
 import { plexusVersion } from "./version.js";
 
 export interface CliIo {
@@ -19,7 +20,7 @@ export interface CliIo {
 }
 
 export interface CliDependencies {
-  images(options: ImagesOptions): ImagesApi;
+  images(options: InternalImagesOptions): ImagesApi;
   /**
    * `telemetry` says the images are enrolled in OpenTelemetry, and
    * `endpointNamed` whether the environment sends traces to an OTLP endpoint
@@ -176,18 +177,22 @@ function plexusTelemetry(env: NodeJS.ProcessEnv): boolean {
   return /^(1|true)$/i.test(env.PLEXUS_TELEMETRY?.trim() ?? "");
 }
 
-function imagesOptions(parsed: Parsed, env: NodeJS.ProcessEnv, usage: string): ImagesOptions {
+function imagesOptions(parsed: Parsed, env: NodeJS.ProcessEnv, usage: string): InternalImagesOptions {
   if (parsed.values.get("home")?.trim() === "") {
     throw new UsageError("--home needs a directory", usage);
   }
   const home = parsed.values.get("home") ?? env.PLEXUS_HOME;
-  const project = projectGiven(parsed, env, usage);
-  const scope = parsed.values.get("scope") ?? env.PLEXUS_SCOPE ?? (project === undefined ? undefined : scopeOfProject(project()));
+  const given = projectGiven(parsed, env, usage);
+  const named = parsed.values.get("scope") ?? env.PLEXUS_SCOPE;
+  const project = named === undefined ? given?.() : undefined;
+  const scope = named ?? (project === undefined ? undefined : scopeOfProject(project));
   return {
     ...(home ? { home } : {}),
     // An empty scope goes on to be refused: dropped, it would mean none, and
     // none reaches every image in the store.
     ...(scope === undefined ? {} : { scope }),
+    // A project still reaches the images it made under its folder's name.
+    ...(project === undefined ? {} : { earlierScope: earlierScopeOfProject(project) }),
     ...(parsed.flags.has("telemetry") || plexusTelemetry(env) ? { telemetry: true } : {}),
   };
 }
@@ -359,7 +364,7 @@ export async function runCli(
         return 0;
       }
       const options = imagesOptions(parsed, io.env, mcpCommand.usage);
-      const { scope, ...everyScope } = options;
+      const { scope, earlierScope, ...everyScope } = options;
       const project = projectToAttach(projectGiven(parsed, io.env, mcpCommand.usage));
       const display = displayDefault(io.env, mcpCommand.usage);
       // Given no scope, the server learns its project, and so its images,
@@ -367,9 +372,15 @@ export async function runCli(
       await dependencies.serveMcp({
         ...(scope === undefined ? {} : { images: dependencies.images(options) }),
         ...(scope === undefined ? {} : { scope }),
+        ...(earlierScope === undefined ? {} : { earlierScope }),
         ...(project === undefined ? {} : { project }),
         ...(display === undefined ? {} : { display }),
-        imagesIn: (other) => dependencies.images(other === undefined ? everyScope : { ...everyScope, scope: other }),
+        imagesIn: (other, earlier) =>
+          dependencies.images(
+            other === undefined
+              ? everyScope
+              : { ...everyScope, scope: other, ...(earlier === undefined ? {} : { earlierScope: earlier }) },
+          ),
         telemetry: options.telemetry === true,
         endpointNamed: tracesExport(io.env) !== undefined,
       });
