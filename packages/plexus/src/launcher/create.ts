@@ -21,15 +21,16 @@ import { versionFromTemplate } from "./vms.js";
 /**
  * Makes image `image` in `imagesDir` from `template`, downloading and
  * unpacking it in `staging`, a directory that does not exist yet, on the same
- * file system. Throws why it could not; nothing is left in the store then,
- * and `staging` is removed either way.
+ * file system, and answers which build of the archive it got. Throws why it
+ * could not; nothing is left in the store then, and `staging` is removed
+ * either way.
  */
 export async function createImageFromTemplate(
   imagesDir: string,
   image: string,
   template: CatalogTemplate,
   staging: string,
-): Promise<void> {
+): Promise<{ build?: string }> {
   const directory = path.join(imagesDir, image);
   if (fs.existsSync(directory)) {
     throw new Error(`The store already holds ${directory}.`);
@@ -39,7 +40,7 @@ export async function createImageFromTemplate(
   const unpacked = path.join(staging, "unpacked");
   try {
     fs.mkdirSync(imagesDir, { recursive: true });
-    await download(template.url, archive);
+    const { build } = await download(template.url, archive);
     await unzip(archive, unpacked, template.url);
 
     const { content, imageFile } = imageOf(unpacked, template);
@@ -55,6 +56,7 @@ export async function createImageFromTemplate(
     writeOwnFile(path.join(content, "meta-inf.ston"), metaInf(template));
 
     await renameRetrying(content, directory);
+    return build === undefined ? {} : { build };
   } finally {
     removeQuietly(staging);
   }

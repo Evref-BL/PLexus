@@ -37,7 +37,9 @@ prints the version.
 - **create** refuses a name that is taken, and never starts the image. It
   creates from the current stable Pharo unless given a template, which it
   finds as [Images](images.md#templates) says. With `--disposable`, the image
-  is one every stop deletes; nothing changes that later.
+  is one every stop deletes; nothing changes that later. With `--fresh`, it is
+  built from the template's archive as it is now rather than copied from the
+  base kept, as [Images](images.md#mcp-in-an-image) says.
 - **start** launches the image headless unless `--display interactive`, or
   `PLEXUS_DISPLAY=interactive` when it names no display, opens its window. It
   answers once its MCP server does, with its pid and endpoint, within 300 seconds

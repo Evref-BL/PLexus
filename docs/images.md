@@ -103,6 +103,18 @@ group. It is built under a temporary name and renamed when complete, so its
 existence is its record. Beside it, `<base>.used` holds when a create last
 copied it, written before the copy.
 
+A base holds the build of its template's archive it was built from, which
+files.pharo.org rebuilds as the version is developed; `<base>.build` names it,
+as the archive's server does (its `ETag`, else when it was last modified). A
+template not released yet, one labelled `development`, `latest` or `next`,
+follows its builds: each create asks the archive's server which build it has,
+and builds the base again when that changed. A create given `fresh` builds
+the base again for any template. The new base is built beside the old one,
+which creates copy meanwhile, and replaces it once whole. When it fails to
+build, the create copies the old one and says why, and later creates copy it
+without trying that build again, until the archive changes or `fresh` asks.
+Offline, or when the server says nothing, the base kept is copied.
+
 Releases with other pins share the bases, as when an agent host runs an older
 PLexus beside a newer one, so a base is never removed for its pin. A create
 without a script removes the bases no create has used for 30 days and, while

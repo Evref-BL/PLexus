@@ -303,10 +303,11 @@ export function image(row: ImageInfo, enrollment: Enrollment = {}): ToolAnswer {
  * another or none; `how.started` that a start follows, which says the rest.
  */
 export function created(
-  result: Pick<ImageInfo, "name" | "mcp" | "telemetry" | "disposable">,
+  result: Pick<ImageInfo, "name" | "mcp" | "telemetry" | "disposable" | "template"> & { olderBuild?: string },
   enrollment: Enrollment = {},
   how: { template?: string; started?: boolean } = {},
 ): ToolAnswer {
+  const said = telemetrySaid(result, enrollment);
   return {
     summary: texts.created(result.name, {
       ...(result.mcp?.source === "script"
@@ -316,7 +317,11 @@ export function created(
       ...(how.started === true ? { started: true } : {}),
       ...(result.disposable === true ? { disposable: true } : {}),
     }),
-    ...telemetrySaid(result, enrollment),
+    fields: said.fields,
+    warnings: [
+      ...(result.olderBuild === undefined ? [] : [texts.olderBuild(result.name, result.template, result.olderBuild)]),
+      ...said.warnings,
+    ],
   };
 }
 

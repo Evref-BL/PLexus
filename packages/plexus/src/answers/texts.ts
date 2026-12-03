@@ -282,6 +282,11 @@ export function created(
   return `Created ${from.disposable ? "disposable " : ""}image ${name}${template}${script}${from.started ? "." : "; image_start starts it."}`;
 }
 
+/** A create that copied an earlier build of its template, since building the current one failed for `reason`. */
+export function olderBuild(name: string, template: string | undefined, reason: string): string {
+  return `Image ${name} holds an earlier build of ${template ?? "its template"} than its archive has now: building from the current one failed (${reason.replace(/\.$/, "")}). A create tries again once the archive changes, or with fresh: true.`;
+}
+
 /** A create whose image did not take the project's checkout at `root`, for `reason`. */
 export function projectNotAttached(root: string, reason: string): string {
   return `It did not attach this project's checkout, ${root}: ${reason}`;

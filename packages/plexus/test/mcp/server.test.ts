@@ -845,12 +845,17 @@ describe("plexus mcp", () => {
     const { tools } = await client.listTools();
 
     expect(client.getInstructions()).toContain("is created with disposable: true:\na stop deletes it, so stop it as soon as the check is done.");
-    expect(tools.find((each) => each.name === "image_create")!.inputSchema.properties).toMatchObject({ disposable: { type: "boolean" } });
+    expect(tools.find((each) => each.name === "image_create")!.inputSchema.properties).toMatchObject({
+      disposable: { type: "boolean" },
+      fresh: { type: "boolean" },
+    });
     expect(tools.find((each) => each.name === "image_stop")!.description).toContain("A disposable image is deleted instead, and takes no save.");
     expect(textOf(await call("image_create", { image: "probe", template: "12", disposable: true, start: false }))).toBe(
       "Created disposable image probe; image_start starts it.",
     );
     expect(images.calls).toContainEqual(["create", "probe", { template: "12", disposable: true }]);
+    await call("image_create", { image: "nightly", template: "development", fresh: true, start: false });
+    expect(images.calls).toContainEqual(["create", "nightly", { template: "development", fresh: true }]);
     images.rows = [
       row("probe", { port: 7001, fields: { pharoVersion: "12.0", disposable: true } }),
       row("probe-idle", { fields: { pharoVersion: "12.0", disposable: true } }),

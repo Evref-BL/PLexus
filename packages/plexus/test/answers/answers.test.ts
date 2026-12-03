@@ -307,6 +307,16 @@ describe("image_create, image_start, image_stop and image_delete", () => {
     );
   });
 
+  it("warns that a create copied an earlier build of its template, and why", () => {
+    const answer = created({
+      ...row("dev", { template: "Pharo 15.0 - 64bit (development version, latest)", mcp: pinned }),
+      olderBuild: "Could not download the archive.",
+    });
+    expect(answer.warnings).toEqual([
+      "Image dev holds an earlier build of Pharo 15.0 - 64bit (development version, latest) than its archive has now: building from the current one failed (Could not download the archive). A create tries again once the archive changes, or with fresh: true.",
+    ]);
+  });
+
   it("says an image a start found running was already running, as a start would say the rest", () => {
     expect(render(started({ name: "p13", display: "headless", alreadyRunning: true }, row("p13", { mcp: pinned })))).toBe(
       "Image p13 was already running.",
@@ -430,7 +440,7 @@ describe("checkArguments", () => {
     [
       "image_create",
       { extra: 1, template: 3 },
-      "image is required. template must be string, not integer. extra is not accepted here; expected one of category, display, disposable, image, start, template.",
+      "image is required. template must be string, not integer. extra is not accepted here; expected one of category, display, disposable, fresh, image, start, template.",
     ],
   ])("%s %j", (name, args, violations) => {
     expect(checkArguments(tool(name), args)).toBe(

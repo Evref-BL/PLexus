@@ -54,11 +54,15 @@ export class FakeLauncher implements LauncherPort {
   /** Pids a kill does not end. */
   immortal = new Set<number>();
   nextPid = 4_000;
-  createAnswer?: (input: CreateImageInput) => LauncherResult | Promise<LauncherResult>;
+  createAnswer?: (
+    input: CreateImageInput,
+  ) => LauncherResult<{ build?: string } | undefined> | Promise<LauncherResult<{ build?: string } | undefined>>;
   prepareAnswer?: Answer<StartImageInput>;
   launchAnswer?: Answer<StartImageInput>;
   /** What fetching the catalog answers, instead of `templatesByCategory`. */
   catalogAnswer?: () => LauncherResult<Catalog>;
+  /** The build of each template's archive its server names now, by template name: none says nothing. */
+  archiveBuilds: Record<string, string> = {};
 
   constructor(readonly home: string) {}
 
@@ -86,13 +90,19 @@ export class FakeLauncher implements LauncherPort {
     return vm;
   }
 
-  async createImage(input: CreateImageInput): Promise<LauncherResult> {
+  async createImage(input: CreateImageInput): Promise<LauncherResult<{ build?: string }>> {
     this.calls.push({ method: "createImage", input });
     if (this.createAnswer) {
-      return this.createAnswer(input);
+      return (await this.createAnswer(input)) as LauncherResult<{ build?: string }>;
     }
     writeLauncherImage(this.imageDir(input.image), input.image, input.template);
-    return ok();
+    const build = this.archiveBuilds[input.template];
+    return ok(build === undefined ? {} : { build });
+  }
+
+  async templateBuild(input: { template: string; category: string }): Promise<string | undefined> {
+    this.calls.push({ method: "templateBuild", input });
+    return this.archiveBuilds[input.template];
   }
 
   async startImage(input: StartImageInput): Promise<StartImageResult> {

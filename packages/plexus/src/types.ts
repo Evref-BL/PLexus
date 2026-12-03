@@ -91,8 +91,12 @@ export interface ImageInfo {
   disposable?: true;
 }
 
-/** The image a create made, as `list` would show it, and how long the create took. */
-export type CreateResult = ImageInfo & { seconds: number };
+/**
+ * The image a create made, as `list` would show it, and how long the create
+ * took. `olderBuild` says why it holds an earlier build of its template than
+ * the template's archive has now: building from that one failed.
+ */
+export type CreateResult = ImageInfo & { seconds: number; olderBuild?: string };
 
 export interface StartResult {
   name: string;
@@ -140,6 +144,12 @@ export interface CreateOptions {
    * refuses to save it. It cannot be changed later.
    */
   disposable?: boolean;
+  /**
+   * Builds the template's base again from its archive as it is now, rather
+   * than copying the one kept. A template not released yet does so whenever
+   * its archive changed. A script builds from the archive every time.
+   */
+  fresh?: boolean;
 }
 
 export interface StartOptions {

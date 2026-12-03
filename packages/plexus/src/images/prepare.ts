@@ -7,19 +7,23 @@ import { readProperties, type ImageFiles } from "./store.js";
 
 /**
  * Make an image from a template of the catalog in the store, under its disk
- * name. What failed, when it did.
+ * name. What failed, when it did, else which build of the template's archive
+ * it holds, when its server said.
  */
 export async function createFromTemplate(
   context: ImagesContext,
   files: ImageFiles,
   template: { name: string; category: string },
-): Promise<string | undefined> {
+): Promise<{ failure: string } | { failure?: undefined; build?: string }> {
   const result = await context.launcher().createImage({
     image: files.diskName,
     template: template.name,
     category: template.category,
   });
-  return result.ok ? undefined : failureMessage(result);
+  if (!result.ok) {
+    return { failure: failureMessage(result) };
+  }
+  return result.data?.build === undefined ? {} : { build: result.data.build };
 }
 
 /**

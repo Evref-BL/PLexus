@@ -23,14 +23,14 @@ export class DownloadError extends Error {
 }
 
 /**
- * Downloads `url` to `file`, following redirects. Throws why it could not,
- * naming the URL.
+ * Downloads `url` to `file`, following redirects, and answers which build of
+ * the file it got (see `buildOf`). Throws why it could not, naming the URL.
  */
 export async function download(
   url: string,
   file: string,
   timeoutMs: number = downloadTimeoutMs,
-): Promise<void> {
+): Promise<{ build?: string }> {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const partial = `${file}.partial-${crypto.randomBytes(4).toString("hex")}`;
   try {
@@ -52,9 +52,32 @@ export async function download(
       throw new DownloadError(`Could not download ${url}: ${reason(error)}`);
     }
     fs.renameSync(partial, file);
+    const build = buildOf(response.headers);
+    return build === undefined ? {} : { build };
   } finally {
     fs.rmSync(partial, { force: true });
   }
+}
+
+/** How long asking which build a URL serves may take: a create waits for it. */
+const buildTimeoutMs = 5_000;
+
+/**
+ * Which build of the file `url` serves now, as `buildOf` says, asking only
+ * its headers. Undefined when the server does not say, or cannot be asked.
+ */
+export async function currentBuild(url: string, timeoutMs: number = buildTimeoutMs): Promise<string | undefined> {
+  try {
+    const response = await fetch(url, { method: "HEAD", redirect: "follow", signal: AbortSignal.timeout(timeoutMs) });
+    return response.ok ? buildOf(response.headers) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A build of a file, as its server tells them apart: its ETag, else when it was last modified. */
+function buildOf(headers: Headers): string | undefined {
+  return headers.get("etag") ?? headers.get("last-modified") ?? undefined;
 }
 
 function reason(error: unknown): string {

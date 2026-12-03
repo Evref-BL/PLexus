@@ -146,6 +146,23 @@ describe("the port", () => {
     expect(fs.readdirSync(path.join(home, "tmp"))).toEqual([]);
   });
 
+  it("says which build of a template's archive it got, and which one the server has now", async () => {
+    const home = homeWithCatalog();
+    const url = "https://files.pharo.org/image/140/latest-64.zip";
+    const template = { template: "Pharo 14.0 - 64bit (stable)", category: "Official distributions" };
+    stubDownloads({ [url]: zipArchive([{ name: "Pharo.image", content: "image" }]) }, { [url]: { etag: '"v1"' } });
+    const port = openLauncherPort(home);
+
+    expect(await port.createImage({ image: "dev", ...template })).toEqual({ ok: true, data: { build: '"v1"' } });
+    expect(await port.templateBuild(template)).toBe('"v1"');
+    expect(await port.templateBuild({ ...template, template: "Pharo 99.0 - 64bit" })).toBeUndefined();
+
+    stubDownloads({ [url]: "zip" }, { [url]: { "last-modified": "Thu, 03 Dec 2026 15:48:31 GMT" } });
+    expect(await port.templateBuild(template)).toBe("Thu, 03 Dec 2026 15:48:31 GMT");
+    stubDownloads({ [url]: 503 });
+    expect(await port.templateBuild(template)).toBeUndefined();
+  });
+
   it("fetches the catalog again for a template it lacks", async () => {
     const home = homeWithCatalog();
     const newer = sourcesList.replace("Pharo 14.0 - 64bit (stable)", "Pharo 15.0 - 64bit (stable)");

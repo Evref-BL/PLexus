@@ -239,6 +239,11 @@ export const imageTools: Tool[] = [
           type: "boolean",
           description: "true for an image that will hold no work to keep: every stop deletes it.",
         },
+        fresh: {
+          type: "boolean",
+          description:
+            "true to build from the template's archive as it is now, which takes minutes, rather than copy the image kept from an earlier build; a development template does so whenever its archive changed.",
+        },
         display: displayProperty("headless"),
       },
       ["image"],
@@ -985,6 +990,7 @@ async function answerImageTool(
         ...(args.template === undefined ? {} : { template: args.template as string }),
         ...(args.category === undefined ? {} : { category: args.category as string }),
         ...(args.disposable === true ? { disposable: true } : {}),
+        ...(args.fresh === true ? { fresh: true } : {}),
       });
       const created = answers.created(result, enrollment, {
         ...(result.template === undefined || result.template === args.template ? {} : { template: result.template }),
