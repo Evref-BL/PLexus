@@ -38,6 +38,13 @@ given `stop: true`, which stops it without saving first. `image_stop` and
 `image_delete` take one image or several: several are handled in turn, and
 the answer says what each did and why any was not done.
 
+Given a project directory inside a git checkout, `image_create` has the
+image it starts attach that checkout, through the image's
+`repository_attach`, named after the checkout's directory, so that what the
+image exports reaches the project. It loads none of the project's code. Its
+answer carries the image's: the repository it attached, or why it did not,
+which leaves the image made and running.
+
 Each of its own tools has a title and tells the host what it does to images:
 `image_templates` and `image_list` only read, `image_create` and
 `image_start` only add, and `image_stop` and `image_delete` can lose what an

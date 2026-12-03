@@ -7,6 +7,7 @@
 import { CLIENT_INFO_META_KEY, Server, type CallToolResult, type ServerContext, type Tool } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { context, SpanKind } from "@opentelemetry/api";
 import * as answers from "../answers/index.js";
 import { PlexusError, plexusErrorCodes } from "../errors.js";
@@ -29,6 +30,7 @@ import {
 } from "../telemetry/trace.js";
 import type { Display, Endpoint, ImageInfo, ImageTelemetry } from "../types.js";
 import { plexusVersion } from "../version.js";
+import { checkoutHolding } from "./checkout.js";
 
 export type ImagesApi = Pick<
   Images,
@@ -65,6 +67,12 @@ export interface PlexusMcpServerOptions {
    * image records is sent nowhere.
    */
   endpointNamed?: boolean;
+  /**
+   * The project directory the host gave. An image created for it, once
+   * started, has the git checkout holding the directory attached, so that what
+   * it exports reaches the project.
+   */
+  project?: string;
   /** The clock a working session's idle time is kept by. */
   now?: () => number;
   listTools?: (endpoint: Endpoint) => Promise<Tool[]>;
@@ -554,6 +562,27 @@ export function createPlexusMcpServer(options: PlexusMcpServerOptions, launched:
     return { tools: [...imageTools, ...forwarded.values()] };
   }
 
+  /**
+   * Attaches the checkout holding the project to an image just created for
+   * it, and says how it went: an attach the image refuses leaves the image as
+   * it is. Nothing without a project, or for one outside any checkout.
+   */
+  async function attachProject(endpoint: Endpoint): Promise<answers.ToolAnswer | undefined> {
+    const root = options.project === undefined ? undefined : checkoutHolding(options.project);
+    if (root === undefined) {
+      return undefined;
+    }
+    // Iceberg names a clone after its directory, and so does a user.
+    const args = { repository: path.basename(root), location: root };
+    try {
+      const result = await callToolOn(endpoint, "repository_attach", args, {});
+      const said = result.content.map((each) => (each.type === "text" ? each.text : "")).join("\n");
+      return answers.projectAttached(root, said, result.isError === true);
+    } catch (error) {
+      return answers.projectAttached(root, error instanceof Error ? error.message : String(error), true);
+    }
+  }
+
   async function call(
     params: { name: string; arguments?: Record<string, unknown> },
     signal: AbortSignal,
@@ -590,7 +619,7 @@ export function createPlexusMcpServer(options: PlexusMcpServerOptions, launched:
       const answer = await answerImageTool(images, name, given, {
         enrolled: options.telemetry === true,
         ...(options.endpointNamed === undefined ? {} : { endpointNamed: options.endpointNamed }),
-      }, startedHere, options, launched);
+      }, startedHere, options, launched, attachProject);
       if (
         name === "image_start" ||
         name === "image_stop" ||
@@ -654,6 +683,7 @@ async function answerImageTool(
   startedHere: Set<string>,
   scopes: Pick<PlexusMcpServerOptions, "scope" | "imagesIn">,
   launched: Launched,
+  attachProject: (endpoint: Endpoint) => Promise<answers.ToolAnswer | undefined> = async () => undefined,
 ): Promise<answers.ToolAnswer> {
   const image = args.image as string;
   switch (name) {
@@ -672,9 +702,9 @@ async function answerImageTool(
       if (args.start === false) {
         return created;
       }
-      let started: answers.ToolAnswer;
+      let started: Started;
       try {
-        started = await startAnswer(images, image, {}, enrollment, startedHere, launched);
+        started = await startImage(images, image, {}, enrollment, startedHere, launched);
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         throw new PlexusError(
@@ -682,17 +712,21 @@ async function answerImageTool(
           answers.texts.createdNotStarted(image, reason),
         );
       }
-      return answers.both(created, started);
+      const both = answers.both(created, started.answer);
+      const attached = await attachProject(started.endpoint);
+      return attached === undefined ? both : answers.both(both, attached);
     }
     case "image_start":
-      return startAnswer(
-        images,
-        image,
-        args.display === undefined ? {} : { display: args.display as Display },
-        enrollment,
-        startedHere,
-        launched,
-      );
+      return (
+        await startImage(
+          images,
+          image,
+          args.display === undefined ? {} : { display: args.display as Display },
+          enrollment,
+          startedHere,
+          launched,
+        )
+      ).answer;
     case "image_stop":
       return eachImage(args.image, async (each) =>
         answers.stopped(await images.stop(each, args.save === true ? { save: true } : {})),
@@ -736,18 +770,24 @@ async function answerImageTool(
   }
 }
 
+/** A start's answer, and the endpoint the image then answers at. */
+interface Started {
+  answer: answers.ToolAnswer;
+  endpoint: Endpoint;
+}
+
 /**
  * Starts the image and says so, naming it when another image runs, and
  * saying when it ran already though this server never started it.
  */
-async function startAnswer(
+async function startImage(
   images: ImagesApi,
   image: string,
   options: { display?: Display },
   enrollment: answers.Enrollment,
   startedHere: Set<string>,
   launched: Launched,
-): Promise<answers.ToolAnswer> {
+): Promise<Started> {
   // Listed first, for the script every start files in, the MCP it holds and
   // whether another image runs; the start itself refuses an image that is
   // not there.
@@ -765,7 +805,7 @@ async function startAnswer(
   if (result.alreadyRunning !== true) {
     launched.set(result.name, result.pids);
   }
-  return { ...answer, summary: sentences.join(" ") };
+  return { answer: { ...answer, summary: sentences.join(" ") }, endpoint: result.endpoint };
 }
 
 /**

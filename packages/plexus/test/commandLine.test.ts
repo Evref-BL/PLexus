@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli, type CliDependencies } from "../src/commandLine.js";
 import { PlexusError } from "../src/errors.js";
@@ -267,6 +268,13 @@ describe("plexus", () => {
       {},
     ]);
     expect(env.opened).toEqual([{ scope: "EnvScope" }, { scope: "EnvScope" }]);
+    // Given, the project is also the one whose checkout a created image attaches, as an absolute path.
+    const absolute = path.resolve("/work/Pharo4Agents");
+    expect(cli.served.map(({ project }) => project)).toEqual([absolute]);
+    expect(env.served.map(({ project }) => project)).toEqual([absolute, undefined]);
+    const relative = harness();
+    await relative.run("mcp", "--project", "work/app");
+    expect(relative.served[0]?.project).toBe(path.resolve("work/app"));
   });
 
   it("takes the project's directory from the environment variable --project-env names", async () => {

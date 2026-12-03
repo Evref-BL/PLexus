@@ -3,6 +3,7 @@
  * Every result is JSON on stdout; a refusal is `{"ok":false,...}` there too,
  * with exit status 1, and a command line it cannot read exits with 2.
  */
+import path from "node:path";
 import { PlexusError } from "./errors.js";
 import { Images } from "./images/index.js";
 import { scopeOfProject } from "./images/names.js";
@@ -211,6 +212,19 @@ function projectGiven(parsed: Parsed, env: NodeJS.ProcessEnv, usage: string): ((
   return undefined;
 }
 
+/**
+ * The project directory whose checkout an image created for it attaches, as
+ * an absolute path. None when none is given, or when the one given is
+ * refused: where the scope is given another way, nothing refused it before.
+ */
+function projectToAttach(project: (() => string) | undefined): string | undefined {
+  try {
+    return project === undefined ? undefined : path.resolve(project());
+  } catch {
+    return undefined;
+  }
+}
+
 const unexpanded = /\$\{[^}]*\}/;
 
 /**
@@ -326,9 +340,11 @@ export async function runCli(
       }
       const options = imagesOptions(parsed, io.env, mcpCommand.usage);
       const { scope, ...everyScope } = options;
+      const project = projectToAttach(projectGiven(parsed, io.env, mcpCommand.usage));
       await dependencies.serveMcp({
         images: dependencies.images(options),
         ...(scope === undefined ? {} : { scope }),
+        ...(project === undefined ? {} : { project }),
         imagesIn: (other) => dependencies.images(other === undefined ? everyScope : { ...everyScope, scope: other }),
         telemetry: options.telemetry === true,
         endpointNamed: tracesExport(io.env) !== undefined,

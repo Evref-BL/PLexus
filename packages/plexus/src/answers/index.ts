@@ -336,6 +336,23 @@ export function both(first: ToolAnswer, second: ToolAnswer): ToolAnswer {
 }
 
 /**
+ * What an image answered when asked to attach the project's checkout at
+ * `root`: its first line and its warnings, or, `refused`, the first line as
+ * the reason.
+ */
+export function projectAttached(root: string, said: string, refused: boolean): ToolAnswer {
+  const [first = "", ...rest] = said.trim().split(/\r\n|\n|\r/).map((line) => line.trim());
+  if (refused) {
+    return { summary: texts.projectNotAttached(root, first || "the image gave no reason."), warnings: [], fields: [] };
+  }
+  return {
+    summary: first,
+    warnings: rest.filter((line) => line.startsWith("Warning: ")).map((line) => line.slice("Warning: ".length)),
+    fields: [],
+  };
+}
+
+/**
  * A start, or an image that was already running. `row`, the image as listed
  * before or after the start, which changes neither, adds the script every
  * start files in and the older-MCP warning; the pids, the endpoint and the
