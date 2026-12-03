@@ -87,8 +87,8 @@ function logsOf(files: ImageFiles, logsDir: string, from: number, to: number): I
   const starts = launchLogsOf(logsDir, files.diskName)
     .filter((start) => Date.parse(start.started) <= to && lastWritten(start) >= from)
     .map((start): StartOutput => {
-      const stdout = tail(readEnd(start.stdoutPath, outputChars * 4).text);
-      const stderr = tail(readEnd(start.stderrPath, outputChars * 4).text);
+      const stdout = tail(readEnd(start.stdoutPath, outputChars * 4));
+      const stderr = tail(readEnd(start.stderrPath, outputChars * 4));
       return { started: start.started, ...(stdout ? { stdout } : {}), ...(stderr ? { stderr } : {}) };
     });
   // A log cut says from when it was read: its first entry, or when it was
@@ -107,8 +107,9 @@ const months = [
   "January", "February", "March", "April", "May", "June",
   "July", "August", "September", "October", "November", "December",
 ];
-// How Pharo dates an entry, in this machine's local time: 3 November 2026 3:02:01.25 pm.
-const dateLine = new RegExp(String.raw`^(\d{1,2}) (${months.join("|")}) (\d{4}) (\d{1,2}):(\d{2}):(\d{2})(?:\.(\d+))? ([ap]m)$`);
+// How Pharo dates an entry, in this machine's local time: 3 November 2026
+// 3:02:01.25 pm, or 3:02 pm at an exact minute.
+const dateLine = new RegExp(String.raw`^(\d{1,2}) (${months.join("|")}) (\d{4}) (\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)? ([ap]m)$`);
 
 /**
  * The dated entries of a debug log, each from the error it starts with to
@@ -136,18 +137,33 @@ export function debugLogEntries(text: string): Array<{ time: number; text: strin
     const notice = lines.findIndex((line, index) => index > at && /^={10,}$/.test(line));
     const own = notice < 0 ? lines : lines.slice(0, notice);
     const [, day, month, year, hour, minute, second, fraction, half] = dates[at]!;
-    const time = new Date(
+    let time = new Date(
       Number(year),
       months.indexOf(month),
       Number(day),
       (Number(hour) % 12) + (half === "pm" ? 12 : 0),
       Number(minute),
-      Number(second),
+      Number(second ?? 0),
       Math.floor(Number(`0.${fraction ?? "0"}`) * 1000),
     ).getTime();
+    // When clocks go back, an hour's times come twice, and are read as the
+    // first. Entries only go forward: one before the entry above it is the
+    // second.
+    const before = entries.at(-1)?.time;
+    if (before !== undefined && time < before && sameClock(time, time + hour1)) {
+      time += hour1;
+    }
     entries.push({ time, text: own.join("\n").trimEnd() });
   }
   return entries;
+}
+
+const hour1 = 3_600_000;
+
+/** Whether two instants read the same on this machine's clock. */
+function sameClock(a: number, b: number): boolean {
+  const [x, y] = [new Date(a), new Date(b)];
+  return x.getHours() === y.getHours() && x.getMinutes() === y.getMinutes() && x.getDate() === y.getDate();
 }
 
 function head(text: string): string {
@@ -157,12 +173,13 @@ function head(text: string): string {
   return `${text.slice(0, entryChars).replace(/\n[^\n]*$/, "")}\n[the rest of this entry is cut]`;
 }
 
-function tail(text: string): string {
-  const trimmed = text.trimEnd();
-  if (trimmed.length <= outputChars) {
+function tail(read: { text: string; cut: boolean }): string {
+  const trimmed = read.text.trimEnd();
+  if (trimmed.length <= outputChars && !read.cut) {
     return trimmed;
   }
-  return `[what came before is cut]\n${trimmed.slice(-outputChars).replace(/^[^\n]*\n/, "")}`;
+  const end = trimmed.length <= outputChars ? trimmed : trimmed.slice(-outputChars);
+  return `[what came before is cut]\n${end.replace(/^[^\n]*\n/, "")}`;
 }
 
 /**

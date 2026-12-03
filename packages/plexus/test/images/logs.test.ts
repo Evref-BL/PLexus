@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -24,6 +25,9 @@ function store(): { home: string; launcher: FakeLauncher; logsDir: string } {
   fs.mkdirSync(logsDir, { recursive: true });
   return { home, launcher, logsDir };
 }
+
+// A start's stamp in its logs' names, from a local time.
+const stamp = (time: string) => time.replace(/[:.]/g, "-");
 
 function startLog(logsDir: string, stamp: string, disk: string, out: string, err: string, written: string): void {
   for (const [kind, text] of [["out", out], ["err", err]]) {
@@ -57,6 +61,28 @@ describe("debugLogEntries", () => {
     expect(failure.text.startsWith("TestFailure: Got 'a\nb' instead of 'a\n\tb'.\n3 November 2026")).toBe(true);
   });
 
+  it("reads a date at an exact minute, which Pharo writes without seconds", () => {
+    const [error] = debugLogEntries(entry("Error: on the minute", "3 November 2026 3:02 pm"));
+    expect(new Date(error.time).toISOString()).toBe(at(3, 15, 2));
+  });
+
+  it("reads the hour clocks repeat when they go back as the second one after an entry in the first", () => {
+    const zone = process.env.TZ;
+    process.env.TZ = "Europe/Paris";
+    try {
+      const entries = debugLogEntries(
+        entry("Error: first time round", "25 October 2026 2:50:00 am") + entry("Error: second time round", "25 October 2026 2:10:00 am"),
+      );
+      expect(entries.map((each) => new Date(each.time).toISOString())).toEqual(["2026-10-25T00:50:00.000Z", "2026-10-25T01:10:00.000Z"]);
+    } finally {
+      if (zone === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = zone;
+      }
+    }
+  });
+
   it("finds the date above the VM's line even when the message holds a VM line, a date or a rule", () => {
     const message = "Error: bad config\nVM: options were wrong\n" + "=".repeat(20) + "\n2 November 2026 1:00:00 am";
     const [error] = debugLogEntries(entry(message, "3 November 2026 1:00:00 pm") + notice);
@@ -76,9 +102,9 @@ describe("logs", () => {
         notice,
     );
     // A start before the range whose VM still printed in it, one after it, and the other image's.
-    startLog(logsDir, "2026-11-03T08-00-00-000Z", "Lab-dev", "loaded\n", "", at(3, 15, 30));
-    startLog(logsDir, "2026-11-04T08-00-00-000Z", "Lab-dev", "later\n", "", "2026-11-04T09:00:00Z");
-    startLog(logsDir, "2026-11-03T08-00-00-000Z", "Lab-old", "", "crashed\n", "2026-11-03T08:00:05Z");
+    startLog(logsDir, stamp(at(3, 8, 0)), "Lab-dev", "loaded\n", "", at(3, 15, 30));
+    startLog(logsDir, stamp(at(4, 8, 0)), "Lab-dev", "later\n", "", at(4, 9, 0));
+    startLog(logsDir, stamp(at(3, 8, 0)), "Lab-old", "", "crashed\n", at(3, 8, 0, 5));
 
     const answer = await logs(testContext(home, launcher, { scope: "Lab" }), undefined, {
       from: at(3, 15, 0),
@@ -103,7 +129,7 @@ describe("logs", () => {
             ].join("\n"),
           },
         ],
-        starts: [{ started: "2026-11-03T08:00:00.000Z", stdout: "loaded" }],
+        starts: [{ started: at(3, 8, 0), stdout: "loaded" }],
       },
       { name: "old", debugLog: [], starts: [] },
     ]);
@@ -143,14 +169,29 @@ describe("logs", () => {
     const [dev] = await logs(testContext(home, launcher, { scope: "Lab" }), "dev");
     expect(dev.debugLog.map((each) => each.text.split("\n")[0])).toEqual(["Error: at the end"]);
     expect(dev.debugLogFrom).toBe(at(3, 15, 0));
+    fs.writeFileSync(path.join(launcher.imageDir("Lab-old"), "PharoDebug.log"), entry("Error: small", "3 November 2026 9:00:00 am"));
     const [whole] = await logs(testContext(home, launcher, { scope: "Lab" }), "old");
+    expect(whole.debugLog).toHaveLength(1);
     expect(whole).not.toHaveProperty("debugLogFrom");
   });
 
-  it("answers nothing of a debug log that is not a file", async () => {
+  it("answers nothing of a debug log that is a directory", async () => {
     const { home, launcher } = store();
     fs.mkdirSync(path.join(launcher.imageDir("Lab-dev"), "PharoDebug.log"));
     expect((await logs(testContext(home, launcher, { scope: "Lab" }), "dev"))[0].debugLog).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")("answers nothing of a debug log that is a pipe, without waiting for a writer", async () => {
+    const { home, launcher } = store();
+    execFileSync("mkfifo", [path.join(launcher.imageDir("Lab-dev"), "PharoDebug.log")]);
+    expect((await logs(testContext(home, launcher, { scope: "Lab" }), "dev"))[0].debugLog).toEqual([]);
+  });
+
+  it("says a start's output is cut even when what is left is short", async () => {
+    const { home, launcher, logsDir } = store();
+    startLog(logsDir, stamp(at(3, 8, 0)), "Lab-dev", "", "FATAL: first line\n" + "x".repeat(10_000) + "\n".repeat(7_000), at(3, 9, 0));
+    const [dev] = await logs(testContext(home, launcher, { scope: "Lab" }), "dev");
+    expect(dev.starts[0].stderr).toMatch(/^\[what came before is cut\]\n/);
   });
 
   it("reads a day alone as this machine's day, as the log's dates are", async () => {
