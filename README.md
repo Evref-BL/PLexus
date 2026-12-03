@@ -22,7 +22,7 @@ npm install --global @evref-bl/plexus
 ## Use
 
 `plexus mcp` is a stdio MCP server for an agent host. A host passes its
-project directory, whose name scopes the images it sees:
+project directory, which scopes the images it sees:
 
 ```json
 { "mcpServers": { "plexus": { "command": "plexus", "args": ["mcp", "--project", "/path/to/MyProject"] } } }

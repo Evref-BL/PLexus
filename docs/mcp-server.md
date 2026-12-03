@@ -1,7 +1,8 @@
 # `plexus mcp`
 
 A stdio MCP server for an agent host, in the scope given when it starts. A
-host passes its project directory, whose name is the scope:
+host passes its project directory, which gives the scope (see
+[Images](images.md)):
 
 ```json
 { "mcpServers": { "plexus": { "command": "plexus", "args": ["mcp", "--project", "/path/to/MyProject"] } } }
@@ -74,10 +75,10 @@ Each of its own tools has a title and tells the host what it does to images:
 `image_start` only add, and `image_stop` and `image_delete` can lose what an
 image holds, so a host may ask before calling them.
 
-Images outlive the project directory their scope was named after. Given
+Images outlive the project directory their scope was made from. Given
 `all: true`, `image_list` lists the images of every scope, each of another
-scope with its scope, and given that `scope`, `image_delete` deletes an image
-of it. It refuses one that runs there, `stop: true` or not, since a session of
+scope with its scope, and given that `scope`, or the project's path,
+`image_delete` deletes an image of it. It refuses one that runs there, `stop: true` or not, since a session of
 that project is likely using it. The tools of another scope's images are
 never offered.
 

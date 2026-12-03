@@ -1,8 +1,18 @@
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { PlexusError } from "../../src/errors.js";
 import { imagesContext } from "../../src/images/context.js";
-import { checkScope, diskName, nameOfDisk, scopeOfDisk } from "../../src/images/names.js";
+import {
+  checkScope,
+  diskName,
+  earlierScopeOfProject,
+  nameOfDisk,
+  scopeOfDisk,
+  scopeOfProject,
+  scopesNamed,
+} from "../../src/images/names.js";
 
 function code(action: () => unknown): string | undefined {
   try {
@@ -69,6 +79,68 @@ describe("names", () => {
     expect(scopeOfDisk("dev")).toBeUndefined();
     expect(scopeOfDisk("dev-")).toBeUndefined();
     expect(scopeOfDisk("plexus-build-abc")).toBeUndefined();
+  });
+});
+
+describe("a project's scope", () => {
+  const caseFolds = process.platform === "darwin" || process.platform === "win32";
+
+  it("is the directory's name and a hash of its path, so same-named directories are two scopes", () => {
+    const shop = scopeOfProject("/work/shop");
+    expect(shop).toMatch(/^shop\.[0-9a-f]{8}$/);
+    expect(checkScope(shop)).toBe(shop);
+    expect(scopeOfProject("/oss/shop")).toMatch(/^shop\.[0-9a-f]{8}$/);
+    expect(scopeOfProject("/oss/shop")).not.toBe(shop);
+    // One directory, however it is spelled, is one scope.
+    expect(scopeOfProject("/work/shop/")).toBe(shop);
+    expect(scopeOfProject("/work/./x/../shop")).toBe(shop);
+  });
+
+  it("cleans the name up as before, and cuts it to leave the hash room", () => {
+    expect(scopeOfProject("/work/my app (2)/")).toMatch(/^my_app_2\.[0-9a-f]{8}$/);
+    expect(scopeOfProject("/work/--")).toMatch(/^default\.[0-9a-f]{8}$/);
+    const long = scopeOfProject(`/work/${"a".repeat(70)}`);
+    expect(long).toHaveLength(64);
+    expect(checkScope(long)).toBe(long);
+  });
+
+  it("follows links, so a project reached through one has the scope it has without", () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "plexus-scope-")));
+    try {
+      const real = path.join(root, "real", "shop");
+      fs.mkdirSync(real, { recursive: true });
+      fs.symlinkSync(path.join(root, "real"), path.join(root, "link"), "junction");
+      expect(scopeOfProject(path.join(root, "link", "shop"))).toBe(scopeOfProject(real));
+      // A directory that is gone keeps its scope, read from the one that holds it.
+      expect(scopeOfProject(path.join(root, "link", "gone"))).toBe(scopeOfProject(path.join(root, "real", "gone")));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("counts case in the path only where the system does", () => {
+    const upper = scopeOfProject("/Work/Shop").toLowerCase();
+    const lower = scopeOfProject("/work/shop").toLowerCase();
+    if (caseFolds) {
+      expect(upper).toBe(lower);
+    } else {
+      expect(upper).not.toBe(lower);
+    }
+  });
+
+  it("was the directory's name alone before, which same-named directories share", () => {
+    expect(earlierScopeOfProject("/work/shop")).toBe("shop");
+    expect(earlierScopeOfProject("/oss/shop")).toBe("shop");
+    expect(earlierScopeOfProject("/work/my app (2)/")).toBe("my_app_2");
+    expect(earlierScopeOfProject("/work/--")).toBe("default");
+    expect(earlierScopeOfProject(`/work/${"a".repeat(70)}`)).toBe("a".repeat(64));
+  });
+
+  it("is found by its name among the scopes of the store, with a hash or without, in any case", () => {
+    const stored = ["shop.0123abcd", "Shop.89abcdef", "shop", "shop_api.0123abcd", "shop.0123abcd", "shopx.0123abcd", "shop.0123"];
+    expect(scopesNamed("SHOP", stored)).toEqual(["Shop.89abcdef", "shop", "shop.0123abcd"]);
+    expect(scopesNamed("shop.89ABCDEF", stored)).toEqual(["Shop.89abcdef"]);
+    expect(scopesNamed("api", stored)).toEqual([]);
   });
 });
 

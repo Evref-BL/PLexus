@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { runCli, type CliDependencies } from "../src/commandLine.js";
 import { PlexusError } from "../src/errors.js";
 import { Images } from "../src/images/index.js";
+import { scopeOfProject } from "../src/images/names.js";
 import type { ImagesApi, PlexusMcpServerOptions } from "../src/mcp/server.js";
 import type { ImagesOptions } from "../src/types.js";
 
@@ -264,7 +265,7 @@ describe("plexus", () => {
     expect(bare.stderr()).toContain("Usage:");
   });
 
-  it("takes the scope from the project's directory name when neither --scope nor PLEXUS_SCOPE gives one", async () => {
+  it("takes the scope from the project's directory when neither --scope nor PLEXUS_SCOPE gives one, and its name alone as the earlier one", async () => {
     const cli = harness();
     await cli.run("mcp", "--project", "/work/Pharo4Agents");
     await cli.run("image", "list", "--project=/work/my app (2)/");
@@ -276,9 +277,9 @@ describe("plexus", () => {
     // The project is not read when the scope is given another way.
     await env.run("mcp", "--project", "${PROJECT_DIR}");
     expect(cli.opened).toEqual([
-      { scope: "Pharo4Agents" },
-      { scope: "my_app_2" },
-      { scope: "default" },
+      { scope: scopeOfProject("/work/Pharo4Agents"), earlierScope: "Pharo4Agents" },
+      { scope: scopeOfProject("/work/my app (2)/"), earlierScope: "my_app_2" },
+      { scope: scopeOfProject("/work/--"), earlierScope: "default" },
       { scope: "Other" },
       {},
     ]);
@@ -318,7 +319,8 @@ describe("plexus", () => {
     const cli = harness({ PROJECT_DIR: "/work/Pharo4Agents" });
     expect(await cli.run("mcp", "--project-env", "PROJECT_DIR")).toBe(0);
     expect(await cli.run("image", "list", "--project-env=PROJECT_DIR")).toBe(0);
-    expect(cli.opened).toEqual([{ scope: "Pharo4Agents" }, { scope: "Pharo4Agents" }]);
+    const project = { scope: scopeOfProject("/work/Pharo4Agents"), earlierScope: "Pharo4Agents" };
+    expect(cli.opened).toEqual([project, project]);
 
     const blank = harness({ PROJECT_DIR: " " });
     expect(await blank.run("mcp", "--project-env", "PROJECT_DIR")).toBe(2);
@@ -365,10 +367,13 @@ describe("plexus", () => {
     expect(await cli.run("mcp", "--project", "/work/Pharo4Agents", "--telemetry")).toBe(0);
     const [served] = cli.served;
     served!.imagesIn("scratch_x");
+    served!.imagesIn("scratch_x.0123abcd", "scratch_x");
     served!.imagesIn(undefined);
+    expect(served!.earlierScope).toBe("Pharo4Agents");
     expect(cli.opened).toEqual([
-      { home: "/env/home", scope: "Pharo4Agents", telemetry: true },
+      { home: "/env/home", scope: scopeOfProject("/work/Pharo4Agents"), earlierScope: "Pharo4Agents", telemetry: true },
       { home: "/env/home", scope: "scratch_x", telemetry: true },
+      { home: "/env/home", scope: "scratch_x.0123abcd", earlierScope: "scratch_x", telemetry: true },
       { home: "/env/home", telemetry: true },
     ]);
   });

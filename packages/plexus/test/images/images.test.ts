@@ -45,4 +45,42 @@ describe("Images", () => {
     expect(await images.delete("dev")).toEqual({ name: "dev" });
     expect(await images.list()).toEqual([]);
   });
+
+  it("reaches the images of the scope it replaced, and makes its own in its own", async () => {
+    const home = tempHome();
+    const launcher = new FakeLauncher(home);
+    for (const disk of ["shop-dev", "shop-old", "shop.0123abcd-dev", "shop.89abcdef-theirs"]) {
+      writeLauncherImage(launcher.imageDir(disk), disk);
+    }
+    const ours = imagesWith({ home, scope: "shop.0123abcd", earlierScope: "shop", launcher });
+    const theirs = imagesWith({ home, scope: "shop.89abcdef", earlierScope: "shop", launcher });
+    const files = async (images: typeof ours) =>
+      (await images.list()).map((image) => [image.name, path.basename(image.path)]);
+
+    // An image of this scope hides the earlier scope's of the same name.
+    expect(await files(ours)).toEqual([
+      ["dev", "shop.0123abcd-dev.image"],
+      ["old", "shop-old.image"],
+    ]);
+    expect(await files(theirs)).toEqual([
+      ["dev", "shop-dev.image"],
+      ["old", "shop-old.image"],
+      ["theirs", "shop.89abcdef-theirs.image"],
+    ]);
+
+    // What is made from now on is one project's only.
+    await ours.create("new", { template: "Pharo 14.0 - 64bit" });
+    expect(await files(ours)).toContainEqual(["new", "shop.0123abcd-new.image"]);
+    expect((await files(theirs)).map(([name]) => name)).not.toContain("new");
+    await expect(theirs.create("old", { template: "Pharo 14.0 - 64bit" })).rejects.toMatchObject({ code: "image-exists" });
+
+    // An earlier image is started, stopped and deleted by its name.
+    const vm = launcher.run(path.join(launcher.imageDir("shop-old"), "shop-old.image"));
+    writeEndpoint(launcher.imageDir("shop-old"), { port: 7002, pid: vm.pid });
+    expect((await ours.list("old"))[0]).toMatchObject({ name: "old", state: "running" });
+    expect(await ours.endpoint("old")).toEqual({ url: "http://127.0.0.1:7002/", pid: vm.pid });
+    expect((await ours.stop("old")).killed).toHaveLength(1);
+    expect(await ours.delete("old")).toEqual({ name: "old" });
+    expect((await files(theirs)).map(([name]) => name)).toEqual(["dev", "theirs"]);
+  });
 });

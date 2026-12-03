@@ -16,6 +16,11 @@ import { checkScope } from "./names.js";
 export interface ImagesContext {
   home: string;
   scope?: string;
+  /**
+   * The scope this one replaced, whose images are this scope's too: a
+   * project's folder name alone, which same-named projects share.
+   */
+  earlierScope?: string;
   /** Whether the images made and started are enrolled in OpenTelemetry. */
   telemetry: boolean;
   launcher(): LauncherPort;
@@ -57,6 +62,8 @@ const listingWaitMs = 10_000;
  */
 export interface InternalImagesOptions extends ImagesOptions {
   launcher?: LauncherPort;
+  /** The scope `scope` replaced, whose images it reaches too: see `ImagesContext`. */
+  earlierScope?: string;
 }
 
 export function imagesContext(options: InternalImagesOptions = {}): ImagesContext {
@@ -64,10 +71,12 @@ export function imagesContext(options: InternalImagesOptions = {}): ImagesContex
   // with them, so they are absolute whatever the caller's directory.
   const home = options.home === undefined ? defaultHome() : path.resolve(options.home);
   const scope = checkScope(options.scope);
+  const earlierScope = scope === undefined ? undefined : checkScope(options.earlierScope);
   let launcher = options.launcher;
   return {
     home,
     ...(scope === undefined ? {} : { scope }),
+    ...(earlierScope === undefined || earlierScope.toLowerCase() === scope?.toLowerCase() ? {} : { earlierScope }),
     telemetry: options.telemetry === true,
     launcher: () => (launcher ??= openLauncherPort(home)),
     ping: (endpoint) => ping(endpoint),

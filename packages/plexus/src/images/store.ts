@@ -33,12 +33,22 @@ export interface ImageFiles {
  * The files of the image a caller names: of the directory whose name differs
  * from its disk name only in case when the store holds no exact one, as
  * macOS and Windows find it, so every system finds the same image. Named as
- * the store spells it.
+ * the store spells it. An image of the earlier scope is found when this
+ * scope has none of that name.
  */
 export function imageFiles(context: ImagesContext, name: string): ImageFiles {
+  const files = filesInScope(context, name, context.scope);
+  if (context.earlierScope === undefined || exists(files.dir)) {
+    return files;
+  }
+  const earlier = filesInScope(context, name, context.earlierScope);
+  return exists(earlier.dir) ? earlier : files;
+}
+
+function filesInScope(context: ImagesContext, name: string, scope: string | undefined): ImageFiles {
   const store = storeRoot(context.home);
-  const disk = storedSpelling(store, diskName(name, context.scope));
-  return filesOfDirectory(path.join(store, disk), nameOfDisk(disk, context.scope) ?? name);
+  const disk = storedSpelling(store, diskName(name, scope));
+  return filesOfDirectory(path.join(store, disk), nameOfDisk(disk, scope) ?? name);
 }
 
 function storedSpelling(store: string, disk: string): string {
