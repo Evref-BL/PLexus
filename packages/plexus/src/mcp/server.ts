@@ -73,6 +73,11 @@ export interface PlexusMcpServerOptions {
    * it exports reaches the project.
    */
   project?: string;
+  /**
+   * The display a start uses when the call names none, as `PLEXUS_DISPLAY`
+   * gives it; headless when absent.
+   */
+  display?: Display;
   /** The clock a working session's idle time is kept by. */
   now?: () => number;
   listTools?: (endpoint: Endpoint) => Promise<Tool[]>;
@@ -144,6 +149,35 @@ const additive = { destructiveHint: false };
 /** A tool that may lose what an image holds. */
 const destructive = { destructiveHint: true };
 
+/** The display argument of a tool that starts an image, saying what its absence means. */
+function displayProperty(fallback: Display) {
+  return {
+    type: "string",
+    enum: ["headless", "interactive"],
+    description:
+      fallback === "headless"
+        ? "headless unless interactive is asked for: interactive opens the image's window."
+        : "interactive, its window open, unless headless is asked for.",
+  };
+}
+
+/** The image tools, their display argument saying what its absence means. */
+function imageToolsStarting(fallback: Display): Tool[] {
+  return fallback === "headless"
+    ? imageTools
+    : imageTools.map((tool) =>
+        tool.inputSchema.properties?.display === undefined
+          ? tool
+          : {
+              ...tool,
+              inputSchema: {
+                ...tool.inputSchema,
+                properties: { ...tool.inputSchema.properties, display: displayProperty(fallback) },
+              },
+            },
+      );
+}
+
 export const imageTools: Tool[] = [
   {
     name: "image_templates",
@@ -178,6 +212,7 @@ export const imageTools: Tool[] = [
           type: "boolean",
           description: "true for an image that will hold no work to keep: every stop deletes it.",
         },
+        display: displayProperty("headless"),
       },
       ["image"],
     ),
@@ -191,11 +226,7 @@ export const imageTools: Tool[] = [
     inputSchema: schema(
       {
         image: nameProperty,
-        display: {
-          type: "string",
-          enum: ["headless", "interactive"],
-          description: "headless unless interactive is asked for.",
-        },
+        display: displayProperty("headless"),
       },
       ["image"],
     ),
@@ -335,6 +366,7 @@ export type Launched = Map<string, readonly number[]>;
 /** A server; the images its creates and starts launch go in `launched`. */
 export function createPlexusMcpServer(options: PlexusMcpServerOptions, launched: Launched = new Map()): Server {
   const images = options.images;
+  const ownTools = imageToolsStarting(options.display ?? "headless");
   // The forwarding answers what the image sent, which is what the protocol says.
   const listToolsOf = options.listTools ?? ((endpoint: Endpoint) => listTools(endpoint) as Promise<Tool[]>);
   const callToolOn = options.callTool ?? (callTool as NonNullable<PlexusMcpServerOptions["callTool"]>);
@@ -559,7 +591,7 @@ export function createPlexusMcpServer(options: PlexusMcpServerOptions, launched:
       }
     });
     listedSchemas = schemas;
-    return { tools: [...imageTools, ...forwarded.values()] };
+    return { tools: [...ownTools, ...forwarded.values()] };
   }
 
   /**
@@ -589,7 +621,7 @@ export function createPlexusMcpServer(options: PlexusMcpServerOptions, launched:
   ): Promise<Answered> {
     const name = params.name;
     const args = (params.arguments ?? {}) as Record<string, unknown>;
-    const imageTool = imageTools.find((tool) => tool.name === name);
+    const imageTool = ownTools.find((tool) => tool.name === name);
     if (imageTool === undefined) {
       const callOn = async (endpoint: Endpoint, image: string, forwarded: Record<string, unknown>) => {
         const listing = learnListing(image, endpoint);
@@ -681,11 +713,12 @@ async function answerImageTool(
   args: Record<string, unknown>,
   enrollment: answers.Enrollment,
   startedHere: Set<string>,
-  scopes: Pick<PlexusMcpServerOptions, "scope" | "imagesIn">,
+  scopes: Pick<PlexusMcpServerOptions, "scope" | "imagesIn" | "display">,
   launched: Launched,
   attachProject: (endpoint: Endpoint) => Promise<answers.ToolAnswer | undefined> = async () => undefined,
 ): Promise<answers.ToolAnswer> {
   const image = args.image as string;
+  const display = (args.display as Display | undefined) ?? scopes.display;
   switch (name) {
     case "image_templates":
       return answers.templates(await images.templates());
@@ -704,7 +737,7 @@ async function answerImageTool(
       }
       let started: Started;
       try {
-        started = await startImage(images, image, {}, enrollment, startedHere, launched);
+        started = await startImage(images, image, display === undefined ? {} : { display }, enrollment, startedHere, launched);
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         throw new PlexusError(
@@ -717,16 +750,8 @@ async function answerImageTool(
       return attached === undefined ? both : answers.both(both, attached);
     }
     case "image_start":
-      return (
-        await startImage(
-          images,
-          image,
-          args.display === undefined ? {} : { display: args.display as Display },
-          enrollment,
-          startedHere,
-          launched,
-        )
-      ).answer;
+      return (await startImage(images, image, display === undefined ? {} : { display }, enrollment, startedHere, launched))
+        .answer;
     case "image_stop":
       return eachImage(args.image, async (each) =>
         answers.stopped(await images.stop(each, args.save === true ? { save: true } : {})),
@@ -800,6 +825,10 @@ async function startImage(
     // True by construction: a call that names no image goes to the only one
     // that answers, so the image is named only beside another.
     ...(rows.some((each) => each.name !== result.name && each.running) ? [answers.texts.passImage(result.name)] : []),
+    // Only a restart opens the window of an image running headless.
+    ...(result.alreadyRunning && options.display === "interactive" && result.display === "headless"
+      ? [answers.texts.runsHeadless()]
+      : []),
   ];
   startedHere.add(result.name);
   if (result.alreadyRunning !== true) {

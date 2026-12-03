@@ -9,7 +9,7 @@ import { Images } from "./images/index.js";
 import { scopeOfProject } from "./images/names.js";
 import { imageTools, runPlexusMcpServer, type ImagesApi, type PlexusMcpServerOptions } from "./mcp/server.js";
 import { tracesExport } from "./telemetry/sdk.js";
-import type { ImagesOptions, StartOptions } from "./types.js";
+import type { Display, ImagesOptions, StartOptions } from "./types.js";
 import { plexusVersion } from "./version.js";
 
 export interface CliIo {
@@ -270,11 +270,28 @@ function projectInEnvironment(variable: string, env: NodeJS.ProcessEnv, usage: s
   return project;
 }
 
-function startOptions(parsed: Parsed, usage: string): StartOptions {
-  const display = parsed.values.get("display");
-  if (display !== undefined && display !== "headless" && display !== "interactive") {
+/**
+ * The display a start uses when it names none: `PLEXUS_DISPLAY`, in any case,
+ * or none, which is headless. A value it does not know is refused rather than
+ * taken as headless.
+ */
+function displayDefault(env: NodeJS.ProcessEnv, usage: string): Display | undefined {
+  const value = env.PLEXUS_DISPLAY?.trim().toLowerCase();
+  if (value === undefined || value === "") {
+    return undefined;
+  }
+  if (value !== "headless" && value !== "interactive") {
+    throw new UsageError(`PLEXUS_DISPLAY is headless or interactive, not ${String(env.PLEXUS_DISPLAY)}`, usage);
+  }
+  return value;
+}
+
+function startOptions(parsed: Parsed, env: NodeJS.ProcessEnv, usage: string): StartOptions {
+  const given = parsed.values.get("display");
+  if (given !== undefined && given !== "headless" && given !== "interactive") {
     throw new UsageError("--display is headless or interactive", usage);
   }
+  const display = given ?? displayDefault(env, usage);
   const timeout = parsed.values.get("timeout");
   const seconds = timeout === undefined ? undefined : Number(timeout);
   if (seconds !== undefined && !(Number.isFinite(seconds) && seconds > 0)) {
@@ -305,6 +322,9 @@ function help(): string {
     "               (PLEXUS_TELEMETRY=1). The settings file ~/.config/plexus/otel.env, when it",
     "               gives any, replaces every OTEL_* variable inherited, and turns this on unless",
     "               PLEXUS_TELEMETRY is set",
+    "",
+    "PLEXUS_DISPLAY=interactive opens the window of an image a start names no display for: image start,",
+    "and mcp's image_start and image_create.",
     "",
     "Results are JSON on stdout, exit 0. A refusal is {\"ok\":false,\"code\":...,\"error\":...} and exits 1.",
     "A command line that cannot be read is said on stderr, and exits 2.",
@@ -341,10 +361,12 @@ export async function runCli(
       const options = imagesOptions(parsed, io.env, mcpCommand.usage);
       const { scope, ...everyScope } = options;
       const project = projectToAttach(projectGiven(parsed, io.env, mcpCommand.usage));
+      const display = displayDefault(io.env, mcpCommand.usage);
       await dependencies.serveMcp({
         images: dependencies.images(options),
         ...(scope === undefined ? {} : { scope }),
         ...(project === undefined ? {} : { project }),
+        ...(display === undefined ? {} : { display }),
         imagesIn: (other) => dependencies.images(other === undefined ? everyScope : { ...everyScope, scope: other }),
         telemetry: options.telemetry === true,
         endpointNamed: tracesExport(io.env) !== undefined,
@@ -399,7 +421,7 @@ export async function runCli(
         break;
       }
       case "start":
-        print(await images.start(name, startOptions(parsed, spec.usage)));
+        print(await images.start(name, startOptions(parsed, io.env, spec.usage)));
         break;
       case "stop":
         print(await images.stop(name, parsed.flags.has("save") ? { save: true } : {}));

@@ -277,6 +277,28 @@ describe("plexus", () => {
     expect(relative.served[0]?.project).toBe(path.resolve("work/app"));
   });
 
+  it("starts with the display PLEXUS_DISPLAY gives when the command names none", async () => {
+    const cli = harness({ PLEXUS_DISPLAY: " Interactive " });
+    expect(await cli.run("image", "start", "dev")).toBe(0);
+    expect(await cli.run("image", "start", "dev", "--display", "headless")).toBe(0);
+    expect(await cli.run("mcp")).toBe(0);
+    expect(cli.calls.filter(([method]) => method === "start")).toEqual([
+      ["start", "dev", { display: "interactive" }],
+      ["start", "dev", { display: "headless" }],
+    ]);
+    expect(cli.served[0]?.display).toBe("interactive");
+
+    const unset = harness({ PLEXUS_DISPLAY: "" });
+    expect(await unset.run("mcp")).toBe(0);
+    expect(unset.served[0]?.display).toBeUndefined();
+
+    const unknown = harness({ PLEXUS_DISPLAY: "fullscreen" });
+    expect(await unknown.run("mcp")).toBe(2);
+    expect(unknown.stderr()).toContain("plexus: PLEXUS_DISPLAY is headless or interactive, not fullscreen\n");
+    // Only a start reads it.
+    expect(await unknown.run("image", "list")).toBe(0);
+  });
+
   it("takes the project's directory from the environment variable --project-env names", async () => {
     const cli = harness({ PROJECT_DIR: "/work/Pharo4Agents" });
     expect(await cli.run("mcp", "--project-env", "PROJECT_DIR")).toBe(0);

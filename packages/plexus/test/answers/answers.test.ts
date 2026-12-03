@@ -430,7 +430,7 @@ describe("checkArguments", () => {
     [
       "image_create",
       { extra: 1, template: 3 },
-      "image is required. template must be string, not integer. extra is not accepted here; expected one of category, disposable, image, start, template.",
+      "image is required. template must be string, not integer. extra is not accepted here; expected one of category, display, disposable, image, start, template.",
     ],
   ])("%s %j", (name, args, violations) => {
     expect(checkArguments(tool(name), args)).toBe(
