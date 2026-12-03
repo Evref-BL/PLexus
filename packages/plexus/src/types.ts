@@ -122,7 +122,16 @@ export interface ImageLogs {
   debugLog: DebugLogEntry[];
   /** How many entries of the range came before those ten. */
   earlierEntries?: number;
-  /** What the VM of each start that ran in the range printed, the end of it. */
+  /**
+   * When the debug log is longer than what is read, from when it was read,
+   * as an ISO date and time: its first entry read, or its last write when no
+   * entry was whole. Nothing logged before is in `debugLog` or counted.
+   */
+  debugLogFrom?: string;
+  /**
+   * What the VM of each start printed, the end of it: the starts that began
+   * before the range's end and printed after its start.
+   */
   starts: StartOutput[];
 }
 

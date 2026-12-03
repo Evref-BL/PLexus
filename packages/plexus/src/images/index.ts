@@ -64,8 +64,9 @@ export class Images {
 
   /**
    * What the images in scope, or the one named, logged from `from` to `to`:
-   * the entries of each one's debug log, and what the VM of each of its
-   * starts printed. It reads files, and pings and writes nothing.
+   * the entries of each one's debug log dated then, and what the VM of each
+   * of its starts that began before `to` printed after `from`. It reads
+   * files, and pings and writes nothing.
    */
   logs(name?: string, options?: LogsOptions): Promise<ImageLogs[]> {
     return logs(this.context, name, options);

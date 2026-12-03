@@ -38,7 +38,14 @@ export async function logs(context: ImagesContext, name?: string, options: LogsO
 
 // An ISO date, and time with seconds and an offset if any: 2026-11-03,
 // 2026-11-03T14:05, 2026-11-03T14:05:00.5+01:00.
-const isoTime = /^(\d{4})-(\d{2})-(\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
+const isoTime = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?))?$/i;
+
+/** Whether a year, month and day name a day of the calendar: not 30 February. */
+function isDay(year: number, month: number, day: number): boolean {
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
 
 /**
  * A range's end in milliseconds. A day alone is this machine's day, as the
@@ -48,17 +55,24 @@ function instant(given: string | Date | undefined, option: string): number {
   if (given === undefined) {
     return option === "from" ? -Infinity : Infinity;
   }
-  const iso = typeof given === "string" ? isoTime.exec(given.trim()) : null;
-  const day = iso !== null && !/[T ]/i.test(given as string);
-  const time =
-    given instanceof Date
-      ? given.getTime()
-      : iso === null
-        ? NaN
-        : day
-          ? new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]) + (option === "to" ? 1 : 0)).getTime() -
-            (option === "to" ? 1 : 0)
-          : Date.parse((given as string).trim().replace(" ", "T"));
+  let time = NaN;
+  if (given instanceof Date) {
+    time = given.getTime();
+  } else {
+    const text = String(given).trim();
+    const iso = isoTime.exec(text);
+    if (iso !== null && isDay(Number(iso[1]), Number(iso[2]), Number(iso[3]))) {
+      if (iso[4] === undefined) {
+        const end = option === "to" ? 1 : 0;
+        const day = new Date(0);
+        day.setFullYear(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]) + end);
+        day.setHours(0, 0, 0, 0);
+        time = day.getTime() - end;
+      } else {
+        time = Date.parse(`${text.slice(0, 10)}T${iso[4]}`);
+      }
+    }
+  }
   if (Number.isNaN(time)) {
     throw new PlexusError("invalid-arguments", `${option} is a date and time such as 2026-11-03T14:05:00Z, not ${String(given)}.`);
   }
@@ -66,21 +80,25 @@ function instant(given: string | Date | undefined, option: string): number {
 }
 
 function logsOf(files: ImageFiles, logsDir: string, from: number, to: number): ImageLogs {
-  const dated = debugLogEntries(readEnd(path.join(files.dir, "PharoDebug.log"), debugLogBytes)).filter(
-    (entry) => entry.time >= from && entry.time <= to,
-  );
+  const read = readEnd(path.join(files.dir, "PharoDebug.log"), debugLogBytes);
+  const entries = debugLogEntries(read.text);
+  const dated = entries.filter((entry) => entry.time >= from && entry.time <= to);
   const kept = dated.slice(-entriesKept);
   const starts = launchLogsOf(logsDir, files.diskName)
     .filter((start) => Date.parse(start.started) <= to && lastWritten(start) >= from)
     .map((start): StartOutput => {
-      const stdout = tail(readEnd(start.stdoutPath, outputChars * 4));
-      const stderr = tail(readEnd(start.stderrPath, outputChars * 4));
+      const stdout = tail(readEnd(start.stdoutPath, outputChars * 4).text);
+      const stderr = tail(readEnd(start.stderrPath, outputChars * 4).text);
       return { started: start.started, ...(stdout ? { stdout } : {}), ...(stderr ? { stderr } : {}) };
     });
+  // A log cut says from when it was read: its first entry, or when it was
+  // last written if no entry was whole.
+  const readFrom = entries.length > 0 ? entries[0].time : read.modified;
   return {
     name: files.name,
     debugLog: kept.map((entry): DebugLogEntry => ({ time: new Date(entry.time).toISOString(), text: head(entry.text) })),
     ...(dated.length > kept.length ? { earlierEntries: dated.length - kept.length } : {}),
+    ...(read.cut && readFrom !== undefined ? { debugLogFrom: new Date(readFrom).toISOString() } : {}),
     starts,
   };
 }
@@ -95,25 +113,29 @@ const dateLine = new RegExp(String.raw`^(\d{1,2}) (${months.join("|")}) (\d{4}) 
 /**
  * The dated entries of a debug log, each from the error it starts with to
  * the next entry or notice. Pharo starts each with a line of its own, then
- * the error, whose message may run over several lines, then the date, before
- * the VM's line. An entry whose date cannot be read is left out, as is the
- * text before the first entry, which may be the end of one cut off.
+ * the error, whose message may run over several lines, then the date, a
+ * blank line and the VM's line. An entry whose date cannot be read is left
+ * out, as is the text before the first entry, which may be the end of one cut
+ * off.
  */
 export function debugLogEntries(text: string): Array<{ time: number; text: string }> {
   const entries: Array<{ time: number; text: string }> = [];
   for (const part of text.split(/^THERE_BE_DRAGONS_HERE\r?$/m).slice(1)) {
     const lines = part.replace(/^\r?\n/, "").split(/\r?\n/);
-    const notice = lines.findIndex((line) => /^={10,}$/.test(line));
-    const own = notice < 0 ? lines : lines.slice(0, notice);
-    const vm = own.findIndex((line) => line.startsWith("VM: "));
-    const date = own
-      .slice(1, vm < 0 ? undefined : vm)
-      .map((line) => dateLine.exec(line.trim()))
-      .find((match) => match !== null);
-    if (!date) {
+    const dates = lines.map((line, index) => (index === 0 ? null : dateLine.exec(line.trim())));
+    // The date Pharo wrote, above a blank line and the VM's; else, in a log
+    // laid out otherwise, the first line that reads as a date.
+    let at = dates.findIndex((date, index) => date !== null && lines[index + 1]?.trim() === "" && lines[index + 2]?.startsWith("VM: "));
+    if (at < 0) {
+      at = dates.findIndex((date) => date !== null);
+    }
+    if (at < 0) {
       continue;
     }
-    const [, day, month, year, hour, minute, second, fraction, half] = date;
+    // A notice comes after the stack, never in the error's message.
+    const notice = lines.findIndex((line, index) => index > at && /^={10,}$/.test(line));
+    const own = notice < 0 ? lines : lines.slice(0, notice);
+    const [, day, month, year, hour, minute, second, fraction, half] = dates[at]!;
     const time = new Date(
       Number(year),
       months.indexOf(month),
@@ -143,21 +165,29 @@ function tail(text: string): string {
   return `[what came before is cut]\n${trimmed.slice(-outputChars).replace(/^[^\n]*\n/, "")}`;
 }
 
-/** The last `bytes` of a file, or all of a smaller one; nothing when it cannot be read. */
-function readEnd(file: string | undefined, bytes: number): string {
+/**
+ * The last `bytes` of a regular file, or all of a smaller one, whether it
+ * was cut, and when it was last written; nothing when it cannot be read.
+ */
+function readEnd(file: string | undefined, bytes: number): { text: string; cut: boolean; modified?: number } {
+  const none = { text: "", cut: false };
   if (file === undefined) {
-    return "";
+    return none;
   }
   let fd: number | undefined;
   try {
+    // Opening a pipe would wait for a writer.
+    if (!fs.statSync(file).isFile()) {
+      return none;
+    }
     fd = fs.openSync(file, "r");
-    const size = fs.fstatSync(fd).size;
-    const length = Math.min(size, bytes);
+    const stat = fs.fstatSync(fd);
+    const length = Math.min(stat.size, bytes);
     const buffer = Buffer.alloc(length);
-    fs.readSync(fd, buffer, 0, length, size - length);
-    return buffer.toString("utf8");
+    const got = fs.readSync(fd, buffer, 0, length, stat.size - length);
+    return { text: buffer.subarray(0, got).toString("utf8"), cut: stat.size > length, modified: stat.mtimeMs };
   } catch {
-    return "";
+    return none;
   } finally {
     if (fd !== undefined) {
       fs.closeSync(fd);

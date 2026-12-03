@@ -85,10 +85,11 @@ prints the version.
   debug log, `PharoDebug.log` beside its image file, each an error the image
   did not handle with its stack, and what the VM of each of its starts
   printed, which PLexus keeps for its last few starts. `--from` and `--to`,
-  each an ISO date and time, keep the entries dated between them and the
-  starts whose VM printed then. The debug log's dates are this machine's
-  local time, and so are a time without an offset and a day alone, from its
-  start or to its end. It answers the last ten entries of the log's last 16
-  MiB, the earliest first, each cut to its head, with `earlierEntries`
-  counting those before, and the end of each start's output. It reads files,
-  and pings and writes nothing.
+  each an ISO date and time, keep the entries dated between them, and the
+  starts that began before `--to` and printed after `--from`. The debug log's
+  dates are this machine's local time, and so are a time without an offset
+  and a day alone, from its start or to its end. It answers the last ten
+  entries, the earliest first, each cut to its head, with `earlierEntries`
+  counting those before, and the end of each start's output. Of a debug log
+  longer than 16 MiB it reads the end, and `debugLogFrom` says from when.
+  It reads files, and pings and writes nothing.

@@ -56,6 +56,14 @@ describe("debugLogEntries", () => {
     expect(new Date(failure.time).toISOString()).toBe(at(3, 13, 0, 0, 100));
     expect(failure.text.startsWith("TestFailure: Got 'a\nb' instead of 'a\n\tb'.\n3 November 2026")).toBe(true);
   });
+
+  it("finds the date above the VM's line even when the message holds a VM line, a date or a rule", () => {
+    const message = "Error: bad config\nVM: options were wrong\n" + "=".repeat(20) + "\n2 November 2026 1:00:00 am";
+    const [error] = debugLogEntries(entry(message, "3 November 2026 1:00:00 pm") + notice);
+    expect(new Date(error.time).toISOString()).toBe(at(3, 13, 0));
+    expect(error.text.startsWith(message)).toBe(true);
+    expect(error.text).not.toContain("Notice");
+  });
 });
 
 describe("logs", () => {
@@ -134,6 +142,15 @@ describe("logs", () => {
     );
     const [dev] = await logs(testContext(home, launcher, { scope: "Lab" }), "dev");
     expect(dev.debugLog.map((each) => each.text.split("\n")[0])).toEqual(["Error: at the end"]);
+    expect(dev.debugLogFrom).toBe(at(3, 15, 0));
+    const [whole] = await logs(testContext(home, launcher, { scope: "Lab" }), "old");
+    expect(whole).not.toHaveProperty("debugLogFrom");
+  });
+
+  it("answers nothing of a debug log that is not a file", async () => {
+    const { home, launcher } = store();
+    fs.mkdirSync(path.join(launcher.imageDir("Lab-dev"), "PharoDebug.log"));
+    expect((await logs(testContext(home, launcher, { scope: "Lab" }), "dev"))[0].debugLog).toEqual([]);
   });
 
   it("reads a day alone as this machine's day, as the log's dates are", async () => {
@@ -145,7 +162,7 @@ describe("logs", () => {
         entry("Error: late", "3 November 2026 11:30:00 pm") +
         entry("Error: next day", "4 November 2026 12:30:00 am"),
     );
-    const [dev] = await logs(testContext(home, launcher, { scope: "Lab" }), "dev", { from: "2026-11-03", to: "2026-11-03" });
+    const [dev] = await logs(testContext(home, launcher, { scope: "Lab" }), "dev", { from: "2026-11-03", to: " 2026-11-03 " });
     expect(dev.debugLog.map((each) => each.text.split("\n")[0])).toEqual(["Error: just after midnight", "Error: late"]);
   });
 
@@ -156,7 +173,7 @@ describe("logs", () => {
     await expect(logs(context, "dev", { from: "yesterday" })).rejects.toThrow(
       new PlexusError("invalid-arguments", "from is a date and time such as 2026-11-03T14:05:00Z, not yesterday."),
     );
-    for (const from of ["Nov 3", "1", "03/11/2026"]) {
+    for (const from of ["Nov 3", "1", "03/11/2026", "2026-02-30", "2026-13-01", "2026-11-31T10:00"]) {
       await expect(logs(context, "dev", { from })).rejects.toMatchObject({ code: "invalid-arguments" });
     }
     await expect(logs(context, "dev", { from: "2026-11-04", to: "2026-11-03" })).rejects.toMatchObject({
