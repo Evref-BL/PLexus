@@ -268,9 +268,10 @@ describe("plexus", () => {
       {},
     ]);
     expect(env.opened).toEqual([{ scope: "EnvScope" }, { scope: "EnvScope" }]);
-    // Given, the project is also the one whose checkout a created image attaches.
-    expect(cli.served.map(({ project }) => project)).toEqual(["/work/Pharo4Agents"]);
-    expect(env.served.map(({ project }) => project)).toEqual(["/work/Pharo4Agents", undefined]);
+    // Given, the project is also the one whose checkout a created image attaches, as an absolute path.
+    const absolute = path.resolve("/work/Pharo4Agents");
+    expect(cli.served.map(({ project }) => project)).toEqual([absolute]);
+    expect(env.served.map(({ project }) => project)).toEqual([absolute, undefined]);
     const relative = harness();
     await relative.run("mcp", "--project", "work/app");
     expect(relative.served[0]?.project).toBe(path.resolve("work/app"));
