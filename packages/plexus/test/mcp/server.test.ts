@@ -157,6 +157,9 @@ function tool(name: string, properties: Record<string, object> = {}, required: s
 
 type Forwarded = { endpoint: Endpoint; name: string; args: Record<string, unknown>; options: ForwardOptions };
 
+/** A stream the server opened to an image: what it named, and whether it closed it. */
+type Listened = { url: string; client: unknown; toolsChanged: () => void; closed: boolean };
+
 async function connect(
   images: FakeImages,
   toolsByUrl: Record<string, Tool[] | Error> = {},
@@ -167,9 +170,15 @@ async function connect(
   launched: Launched = new Map(),
 ) {
   const forwarded: Forwarded[] = [];
+  const listened: Listened[] = [];
   const server = createPlexusMcpServer({
     images,
     imagesIn: () => images,
+    listen: (endpoint, toolsChanged, options) => {
+      const stream: Listened = { url: endpoint.url, client: options.client, toolsChanged, closed: false };
+      listened.push(stream);
+      return { closed: new Promise(() => undefined), close: () => (stream.closed = true) };
+    },
     listTools: async (endpoint) => {
       const tools = toolsByUrl[endpoint.url];
       if (tools instanceof Error || tools === undefined) {
@@ -204,6 +213,7 @@ async function connect(
   return {
     client,
     forwarded,
+    listened,
     responded,
     listChanged: async () => {
       await new Promise((resolve) => setImmediate(resolve));
@@ -325,6 +335,32 @@ describe("plexus mcp", () => {
     await call("class_search", {});
     expect(asked).toEqual([{ client: { name: "test", version: "1.0.0" } }]);
     expect(forwarded.map(({ options }) => options.client)).toEqual([{ name: "test", version: "1.0.0" }]);
+  });
+
+  it("listens to each running image its listing finds, and tells the host once when the image's tools change", async () => {
+    const images = new FakeImages([row("a", { port: 7001 }), row("b", { port: 7002 })]);
+    const { client, listened, listChanged } = await connect(images, {
+      "http://127.0.0.1:7001/": [tool("class_search")],
+      "http://127.0.0.1:7002/": [tool("class_search")],
+    });
+
+    await client.listTools();
+    await client.listTools();
+    expect(listened.map(({ url, client: named }) => ({ url, named }))).toEqual([
+      { url: "http://127.0.0.1:7001/", named: { name: "test", version: "1.0.0" } },
+      { url: "http://127.0.0.1:7002/", named: { name: "test", version: "1.0.0" } },
+    ]);
+
+    listened[0].toolsChanged();
+    listened[0].toolsChanged();
+    listened[1].toolsChanged();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(await listChanged()).toBe(1);
+
+    // An image no longer running is no longer listened to.
+    images.rows = [row("a", { port: 7001 })];
+    await client.listTools();
+    expect(listened.map((each) => each.closed)).toEqual([false, true]);
   });
 
   it("forwards without a look where the images know the image that answers, and looks again after a failed call", async () => {

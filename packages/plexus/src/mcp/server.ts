@@ -26,6 +26,7 @@ import * as answers from "../answers/index.js";
 import { PlexusError, plexusErrorCodes } from "../errors.js";
 import { callTool, listTools } from "../forward/index.js";
 import { type ClientIdentity, clientIdentity } from "../forward/jsonRpc.js";
+import { type Listening, listenForToolChanges } from "../forward/listen.js";
 import { endpointOf } from "../images/endpoint.js";
 import type { Images } from "../images/index.js";
 import { checkScope, scopeOfDisk, scopeOfProject } from "../images/names.js";
@@ -102,6 +103,11 @@ export interface PlexusMcpServerOptions {
   /** The clock a working session's idle time is kept by. */
   now?: () => number;
   listTools?: (endpoint: Endpoint, options?: { client?: ClientIdentity }) => Promise<Tool[]>;
+  /**
+   * Opens a stream to an image that calls `toolsChanged` when its tools
+   * change: `listenForToolChanges` unless given.
+   */
+  listen?: (endpoint: Endpoint, toolsChanged: () => void, options: { client?: ClientIdentity }) => Listening;
   callTool?: (
     endpoint: Endpoint,
     name: string,
@@ -522,6 +528,57 @@ export function createPlexusMcpServer(
     return server.notification({ method: "notifications/tools/list_changed", ...(params === undefined ? {} : { params }) });
   }
 
+  // A stream to each running image the host's listing found, which says when
+  // the image's own tools change, as a load can make them.
+  const listenTo = options.listen ?? ((endpoint: Endpoint, changed: () => void, listening: { client?: ClientIdentity }) =>
+    listenForToolChanges(endpoint.url, changed, listening));
+  const listening = new Map<string, { url: string; stream: Listening }>();
+  let telling: NodeJS.Timeout | undefined;
+
+  /** Listens to the image at its endpoint, unless a stream to it is open there already. */
+  function hear(image: string, endpoint: Endpoint): void {
+    const open = listening.get(image);
+    if (open?.url === endpoint.url) {
+      return;
+    }
+    open?.stream.close();
+    const stream = listenTo(endpoint, () => imageToolsChanged(image), forHost());
+    const entry = { url: endpoint.url, stream };
+    listening.set(image, entry);
+    void stream.closed.then(() => {
+      if (listening.get(image) === entry) {
+        listening.delete(image);
+      }
+    });
+  }
+
+  /**
+   * Forgets what the image listed, and tells the host its tools changed:
+   * once for the changes that come within a tenth of a second, as a load
+   * brings several.
+   */
+  function imageToolsChanged(image: string): void {
+    listedSchemas.delete(image);
+    if (telling !== undefined) {
+      return;
+    }
+    telling = setTimeout(() => {
+      telling = undefined;
+      toolListChanged().catch(() => undefined);
+    }, 100);
+    telling.unref();
+  }
+
+  /** Closes the streams to the images not in `running`, or to every image. */
+  function stopHearing(running?: ReadonlySet<string>): void {
+    for (const [image, { stream }] of listening) {
+      if (running === undefined || !running.has(image)) {
+        listening.delete(image);
+        stream.close();
+      }
+    }
+  }
+
   // A working session groups a host connection's calls: random, renewed
   // after sessionIdleMs without a call, and gone with the process.
   const now = options.now ?? Date.now;
@@ -748,11 +805,13 @@ export function createPlexusMcpServer(
     );
     const forwarded = new Map<string, Tool>();
     const schemas: ListedSchemas = new Map();
+    stopHearing(new Set(running.map((image) => image.name)));
     listings.forEach((listing, index) => {
       // An image that cannot list its tools now leaves the others listed.
       if (listing.status !== "fulfilled") {
         return;
       }
+      hear(running[index].name, running[index].endpoint);
       schemas.set(running[index].name, new Map(listing.value.map((tool) => [tool.name, tool.inputSchema])));
       for (const tool of listing.value) {
         if (!imageToolNames.has(tool.name) && !forwarded.has(tool.name)) {
@@ -858,6 +917,13 @@ export function createPlexusMcpServer(
       return refused(error);
     }
   }
+
+  const closing = server.onclose;
+  server.onclose = () => {
+    stopHearing();
+    clearTimeout(telling);
+    closing?.();
+  };
 
   return server;
 }
