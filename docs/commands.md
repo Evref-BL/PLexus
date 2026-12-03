@@ -81,3 +81,12 @@ prints the version.
   or `unreachable` (a VM runs it and it takes no calls through PLexus,
   `endpointProblem` says why). A call to a starting image is refused with the
   code `starting`, to an unreachable one with `no-endpoint`.
+- **logs** says what each image logged, or the one named: the entries of its
+  debug log, `PharoDebug.log` beside its image file, each an error the image
+  did not handle with its stack, and what the VM of each of its starts
+  printed, which PLexus keeps for its last few starts. `--from` and `--to`,
+  each an ISO date and time, keep the entries dated between them and the
+  starts whose VM printed then; the debug log's dates are this machine's
+  local time. It answers the last ten entries, the earliest first, each cut
+  to its head, with `earlierEntries` counting those before, and the end of
+  each start's output. It reads files, and pings and writes nothing.

@@ -6,7 +6,9 @@ import type {
   DeleteResult,
   Endpoint,
   ImageInfo,
+  ImageLogs,
   ImagesOptions,
+  LogsOptions,
   StartOptions,
   StartResult,
   StopOptions,
@@ -18,6 +20,7 @@ import { create } from "./create.js";
 import { deleteImage } from "./delete.js";
 import { endpointOf } from "./endpoint.js";
 import { answeringFromEndpoints, list, type Answering } from "./list.js";
+import { logs } from "./logs.js";
 import { start } from "./start.js";
 import { stop } from "./stop.js";
 import { templates } from "./templates.js";
@@ -57,6 +60,15 @@ export class Images {
       }
     }
     return rows;
+  }
+
+  /**
+   * What the images in scope, or the one named, logged from `from` to `to`:
+   * the entries of each one's debug log, and what the VM of each of its
+   * starts printed. It reads files, and pings and writes nothing.
+   */
+  logs(name?: string, options?: LogsOptions): Promise<ImageLogs[]> {
+    return logs(this.context, name, options);
   }
 
   /**

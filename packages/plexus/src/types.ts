@@ -98,6 +98,46 @@ export interface ImageInfo {
  */
 export type CreateResult = ImageInfo & { seconds: number; olderBuild?: string };
 
+/** The time range `Images.logs` reads: either end left out is open. */
+export interface LogsOptions {
+  /** What was logged from then on: an ISO date and time, or a Date. */
+  from?: string | Date;
+  /** What was logged up to then. */
+  to?: string | Date;
+}
+
+/** What an image logged in a time range, as `Images.logs` answers it. */
+export interface ImageLogs {
+  /** The name the caller uses, without the scope. */
+  name: string;
+  /**
+   * The entries of its debug log, `PharoDebug.log` beside its image file,
+   * dated in the range: each an error the image did not handle, with its
+   * stack. The last ten, the earliest first, each cut to its head.
+   */
+  debugLog: DebugLogEntry[];
+  /** How many entries of the range came before those ten. */
+  earlierEntries?: number;
+  /** What the VM of each start that ran in the range printed, the end of it. */
+  starts: StartOutput[];
+}
+
+export interface DebugLogEntry {
+  /** When it was logged, as an ISO date and time: the log writes this machine's local time. */
+  time: string;
+  /** The entry as the log holds it: the error, its date, the VM, the image and the stack. */
+  text: string;
+}
+
+export interface StartOutput {
+  /** When the start launched the VM, as an ISO date and time. */
+  started: string;
+  /** The end of what the VM printed on its standard output, absent when it printed nothing. */
+  stdout?: string;
+  /** The end of what it printed on its standard error, absent when it printed nothing. */
+  stderr?: string;
+}
+
 export interface StartResult {
   name: string;
   pids: number[];

@@ -79,6 +79,23 @@ function readLaunchLogs(logsDir: string): LaunchLog[] {
 }
 
 /**
+ * The logs of an image's starts that are still kept, the earliest first:
+ * when each started, and its files, of which a start may have written one.
+ */
+export function launchLogsOf(logsDir: string, imageName: string): Array<{ started: string } & Partial<LaunchLogPaths>> {
+  const key = matchKey(imageName);
+  const starts = new Map<string, { started: string } & Partial<LaunchLogPaths>>();
+  for (const log of readLaunchLogs(logsDir).filter((each) => each.key === key)) {
+    const [day, time] = log.start.split("T");
+    const [h, m, s, ms] = time.slice(0, -1).split("-");
+    const start = starts.get(log.start) ?? { started: `${day}T${h}:${m}:${s}.${ms}Z` };
+    start[log.file.endsWith(".out.log") ? "stdoutPath" : "stderrPath"] = log.file;
+    starts.set(log.start, start);
+  }
+  return [...starts.keys()].sort().map((start) => starts.get(start)!);
+}
+
+/**
  * The keys of every entry of the images directory, image or not: a directory
  * a create is still filling keeps its logs. Nothing when it cannot be read,
  * since then nothing is known to be gone.

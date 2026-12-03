@@ -118,7 +118,8 @@ function isAlive(pid: number): boolean {
   }
 }
 
-function imagesInScope(context: ImagesContext): ImageFiles[] {
+/** The images in scope, by name, those of the earlier scope among them. */
+export function imagesInScope(context: ImagesContext): ImageFiles[] {
   const store = storeRoot(context.home);
   let entries: fs.Dirent[];
   try {

@@ -19,8 +19,11 @@ export interface CliIo {
   env: NodeJS.ProcessEnv;
 }
 
+/** What the command reaches of `Images`: what the MCP server does, and the logs. */
+export type CliImages = ImagesApi & Pick<Images, "logs">;
+
 export interface CliDependencies {
-  images(options: InternalImagesOptions): ImagesApi;
+  images(options: InternalImagesOptions): CliImages;
   /**
    * `telemetry` says the images are enrolled in OpenTelemetry, and
    * `endpointNamed` whether the environment sends traces to an OTLP endpoint
@@ -34,7 +37,7 @@ const defaultDependencies: CliDependencies = {
   serveMcp: (options) => runPlexusMcpServer(options),
 };
 
-type Verb = "templates" | "create" | "start" | "stop" | "delete" | "list";
+type Verb = "templates" | "create" | "start" | "stop" | "delete" | "list" | "logs";
 
 interface CommandSpec {
   usage: string;
@@ -88,6 +91,14 @@ const imageCommands: Record<Verb, CommandSpec> = {
     usage: "plexus image list [<name>]",
     summary: "List the images and whether each runs, or only the one named.",
     values: [],
+    flags: [],
+    positionals: { min: 0, max: 1 },
+  },
+  logs: {
+    usage: "plexus image logs [<name>] [--from <time>] [--to <time>]",
+    summary:
+      "Say what the images logged, or only the one named: the last entries of each one's debug log, and the end of what the VM of each of its starts printed. --from and --to, each an ISO date and time, keep what was logged between them.",
+    values: ["from", "to"],
     flags: [],
     positionals: { min: 0, max: 1 },
   },
@@ -446,6 +457,12 @@ export async function runCli(
       case "list":
         print(await images.list(name));
         break;
+      case "logs": {
+        const from = parsed.values.get("from");
+        const to = parsed.values.get("to");
+        print(await images.logs(name, { ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) }));
+        break;
+      }
     }
     return 0;
   } catch (error) {
