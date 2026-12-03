@@ -36,8 +36,9 @@ prints the version.
   creates from the current stable Pharo unless given a template, which it
   finds as [Images](images.md#templates) says. With `--disposable`, the image
   is one every stop deletes; nothing changes that later.
-- **start** launches the image headless unless asked otherwise, and answers
-  once its MCP server does, with its pid and endpoint, within 300 seconds
+- **start** launches the image headless unless `--display interactive`, or
+  `PLEXUS_DISPLAY=interactive` when it names no display, opens its window. It
+  answers once its MCP server does, with its pid and endpoint, within 300 seconds
   unless `--timeout` says. An image a VM already runs, whose server wrote
   where it answers, is left as it is and answered the same way with
   `alreadyRunning: true`; one a VM runs that took no calls yet is refused

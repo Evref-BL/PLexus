@@ -45,6 +45,13 @@ image exports reaches the project. It loads none of the project's code. Its
 answer carries the image's: the repository it attached, or why it did not,
 which leaves the image made and running.
 
+`image_create` and `image_start` start an image headless unless given
+`display: interactive`, which opens its window. A server whose environment
+sets `PLEXUS_DISPLAY=interactive` opens it unless given `display: headless`,
+and its tools say so. An image already running headless keeps running so,
+since a running image cannot open its window: the answer says to stop it with
+`save: true` and start it with `display: interactive`.
+
 Each of its own tools has a title and tells the host what it does to images:
 `image_templates` and `image_list` only read, `image_create` and
 `image_start` only add, and `image_stop` and `image_delete` can lose what an

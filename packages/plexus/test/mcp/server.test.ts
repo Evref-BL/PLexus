@@ -815,6 +815,48 @@ describe("plexus mcp", () => {
     expect(images.calls.filter(([method]) => method === "delete")).toEqual([]);
   });
 
+  it("opens an image's window when the server's default says so, unless the call says otherwise", async () => {
+    const images = new FakeImages([row("old", { port: 7001 })]);
+    const { client, call } = await connect(images, {}, undefined, { display: "interactive" });
+    const { tools } = await client.listTools();
+    for (const name of ["image_create", "image_start"]) {
+      expect(tools.find((each) => each.name === name)!.inputSchema.properties?.display).toMatchObject({
+        enum: ["headless", "interactive"],
+        description: "interactive, its window open, unless headless is asked for.",
+      });
+    }
+    await call("image_create", { image: "new" });
+    await call("image_create", { image: "quiet", display: "headless" });
+    await call("image_create", { image: "idle", start: false });
+    await call("image_start", { image: "dev" });
+    expect(images.calls.filter(([method]) => method === "start")).toEqual([
+      ["start", "new", { display: "interactive" }],
+      ["start", "quiet", { display: "headless" }],
+      ["start", "dev", { display: "interactive" }],
+    ]);
+    // An image already running headless stays so: only a restart opens its window.
+    expect(textOf(await call("image_start", { image: "old" }))).toBe(
+      "Image old was already running. This session did not start it, so it may be another session's. It runs without its window, which only a restart opens: image_stop with save: true, then image_start with display: interactive.",
+    );
+  });
+
+  it("starts headless by default, and says how to open the window of an image running without it", async () => {
+    const images = new FakeImages([row("old", { port: 7001 })]);
+    const { client, call } = await connect(images);
+    const { tools } = await client.listTools();
+    expect(tools.find((each) => each.name === "image_create")!.inputSchema.properties?.display).toMatchObject({
+      description: "headless unless interactive is asked for: interactive opens the image's window.",
+    });
+    await call("image_create", { image: "seen", display: "interactive" });
+    expect(images.calls).toContainEqual(["start", "seen", { display: "interactive" }]);
+    expect(textOf(await call("image_start", { image: "old" }))).toBe(
+      "Image old was already running. This session did not start it, so it may be another session's.",
+    );
+    expect(textOf(await call("image_start", { image: "old", display: "interactive" }))).toBe(
+      "Image old was already running. It runs without its window, which only a restart opens: image_stop with save: true, then image_start with display: interactive.",
+    );
+  });
+
   it("stops, as the host closes it, the disposable images whose VM it launched, and no other", async () => {
     const launched: Launched = new Map();
     const images = new FakeImages([row("dev", { port: 7001 })]);

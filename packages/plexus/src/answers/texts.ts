@@ -287,6 +287,11 @@ export function projectNotAttached(root: string, reason: string): string {
   return `It did not attach this project's checkout, ${root}: ${reason}`;
 }
 
+/** A start that asked for the window of an image already running without it. */
+export function runsHeadless(): string {
+  return "It runs without its window, which only a restart opens: image_stop with save: true, then image_start with display: interactive.";
+}
+
 /** A create that made its image, whose start then failed for `reason`. */
 export function createdNotStarted(name: string, reason: string): string {
   return `Created image ${name}, but it did not start (image_start tries again): ${reason}`;
