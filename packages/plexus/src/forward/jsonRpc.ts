@@ -53,6 +53,19 @@ interface HttpAnswer {
   sessionId?: string;
 }
 
+/** A client's name and version, as `clientInfo` gives them. */
+export interface ClientIdentity {
+  name: string;
+  version: string;
+}
+
+/** The name and version a `clientInfo` gives, when it gives both; nothing else it says. */
+export function clientIdentity(value: unknown): ClientIdentity | undefined {
+  return isRecord(value) && typeof value.name === "string" && typeof value.version === "string"
+    ? { name: value.name, version: value.version }
+    : undefined;
+}
+
 /** What waits for a legacy server's handshake, and whether its timing out fails the request. */
 export interface Handshake {
   timeoutMs: number;
@@ -66,7 +79,8 @@ export interface Handshake {
  * JSON-RPC error saying why.
  *
  * The request goes in the modern revision first: one POST whose `_meta`
- * names the revision, PLexus and the capabilities it offers, none, and whose
+ * names the revision, the `client` (PLexus when none is given) and the
+ * capabilities it offers, none, and whose
  * headers mirror its method and name, beside the `headers` given. A `4xx`
  * whose body is no error only a modern server answers says the server is
  * legacy: the request then goes again in a session the `handshake` opens.
@@ -89,8 +103,10 @@ export async function request(
     headers?: Record<string, string>;
     signal?: AbortSignal;
     endsImage?: boolean;
+    client?: ClientIdentity;
   },
 ): Promise<Record<string, unknown>> {
+  const client = options.client ?? { name: "plexus", version: plexusVersion };
   const id = `plexus-${method}-${Date.now()}`;
   const tool = method === "tools/call" && typeof params?.name === "string" ? identifierOrOther(params.name) : undefined;
   return inSpan(
@@ -104,7 +120,7 @@ export async function request(
       let era: Era = { modern: true };
       let answer = await post(
         url,
-        jsonRpcMessage(method, withProtocolMeta(params), id),
+        jsonRpcMessage(method, withProtocolMeta(params, client), id),
         options.timeoutMs,
         { ...modernHeaders(method, params), ...options.headers },
         options.signal,
@@ -115,7 +131,7 @@ export async function request(
         throw error;
       });
       if (answer === undefined || isLegacyRefusal(answer)) {
-        const session = await initialize(url, options.handshake ?? { timeoutMs: options.timeoutMs }, options.signal);
+        const session = await initialize(url, options.handshake ?? { timeoutMs: options.timeoutMs }, client, options.signal);
         era = { modern: false, ...session };
         answer = await post(url, jsonRpcMessage(method, params, id), options.timeoutMs, sessionHeaders(session), options.signal);
       }
@@ -156,14 +172,14 @@ export async function request(
  * The params with the per-request fields of the modern revision in their
  * `_meta`, beside what it already carries.
  */
-function withProtocolMeta(params: Record<string, unknown> | undefined): Record<string, unknown> {
+function withProtocolMeta(params: Record<string, unknown> | undefined, client: ClientIdentity): Record<string, unknown> {
   const meta = isRecord(params?._meta) ? params._meta : {};
   return {
     ...params,
     _meta: {
       ...meta,
       "io.modelcontextprotocol/protocolVersion": modernProtocolVersion,
-      "io.modelcontextprotocol/clientInfo": { name: "plexus", version: plexusVersion },
+      "io.modelcontextprotocol/clientInfo": client,
       "io.modelcontextprotocol/clientCapabilities": {},
     },
   };
@@ -312,7 +328,7 @@ function requestErrorType(error: unknown): string {
  * Neither the request nor the notification that follows it is a span of its
  * own; each carries the active trace context in its `_meta`.
  */
-async function initialize(url: string, handshake: Handshake, signal?: AbortSignal): Promise<Session> {
+async function initialize(url: string, handshake: Handshake, client: ClientIdentity, signal?: AbortSignal): Promise<Session> {
   const timeoutMs = handshake.timeoutMs;
   let answer: HttpAnswer;
   try {
@@ -320,7 +336,7 @@ async function initialize(url: string, handshake: Handshake, signal?: AbortSigna
       url,
       jsonRpcMessage(
         "initialize",
-        { protocolVersion: legacyProtocolVersion, capabilities: {}, clientInfo: { name: "plexus", version: plexusVersion } },
+        { protocolVersion: legacyProtocolVersion, capabilities: {}, clientInfo: client },
         `plexus-initialize-${Date.now()}`,
       ),
       timeoutMs,

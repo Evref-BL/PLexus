@@ -155,6 +155,17 @@ describe("forwarding", () => {
     ]);
   });
 
+  it("names the client it is given in PLexus's place, in either era", async () => {
+    const host = { name: "claude-code", version: "2.1.334" };
+    const modern = await fakeMcpServer(standardAnswers);
+    const legacy = await fakeMcpServer(standardAnswers, { legacy: true });
+
+    await listTools({ url: modern.url }, { client: host });
+    await callTool({ url: legacy.url }, "class_search", {}, { client: host });
+    expect(modern.received[0].params).toMatchObject({ _meta: { "io.modelcontextprotocol/clientInfo": host } });
+    expect(legacy.received.find((request) => request.method === "initialize")?.params).toMatchObject({ clientInfo: host });
+  });
+
   it("lists a legacy image's tools in the session it opens once the modern request is refused", async () => {
     const { url, received } = await fakeMcpServer(standardAnswers, { legacy: true });
 

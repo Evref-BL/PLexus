@@ -4,7 +4,7 @@
  */
 import type { Endpoint, ImageTool, ImageToolResult } from "../types.js";
 import { annotationProblem, parameterHeaders } from "./headers.js";
-import { jsonRpcMessage, request } from "./jsonRpc.js";
+import { type ClientIdentity, jsonRpcMessage, request } from "./jsonRpc.js";
 
 const defaultTimeoutMs = 60_000;
 
@@ -24,10 +24,13 @@ const headerMismatch = -32020;
  */
 export async function listTools(
   endpoint: Endpoint,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; client?: ClientIdentity } = {},
 ): Promise<ImageTool[]> {
   const timeoutMs = options.timeoutMs ?? defaultTimeoutMs;
-  const response = await request(endpoint.url, "tools/list", undefined, { timeoutMs });
+  const response = await request(endpoint.url, "tools/list", undefined, {
+    timeoutMs,
+    ...(options.client === undefined ? {} : { client: options.client }),
+  });
   const result = response.result;
   if (!isRecord(result) || !Array.isArray(result.tools)) {
     throw new Error("MCP tools/list response did not include result.tools");
@@ -56,6 +59,8 @@ export interface CallToolOptions {
    * span. The call still rejects as it would.
    */
   endsImage?: boolean;
+  /** The client the call is made for, named to the image in PLexus's place. */
+  client?: ClientIdentity;
 }
 
 /**
@@ -90,6 +95,7 @@ export async function callTool(
         headers: parameterHeaders(inputSchema, args),
         ...(options.signal === undefined ? {} : { signal: options.signal }),
         ...(options.endsImage ? { endsImage: true } : {}),
+        ...(options.client === undefined ? {} : { client: options.client }),
       },
     );
   let response: Record<string, unknown>;
@@ -99,7 +105,9 @@ export async function callTool(
     if (options.inputSchema !== undefined || (error as { rpcCode?: number }).rpcCode !== headerMismatch) {
       throw error;
     }
-    const listed = (await listTools(endpoint, { timeoutMs: handshakeMs })).find((tool) => tool.name === name);
+    const listed = (
+      await listTools(endpoint, { timeoutMs: handshakeMs, ...(options.client === undefined ? {} : { client: options.client }) })
+    ).find((tool) => tool.name === name);
     if (listed === undefined || Object.keys(parameterHeaders(listed.inputSchema, args)).length === 0) {
       throw error;
     }
