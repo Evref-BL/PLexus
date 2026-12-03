@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { PlexusError } from "../../src/errors.js";
-import { debugLogEntries, entriesKept, logs } from "../../src/images/logs.js";
+import { debugLogBytes, debugLogEntries, entriesKept, logs } from "../../src/images/logs.js";
 import { FakeLauncher, tempHome, testContext, writeLauncherImage } from "../support/fakeLauncher.js";
 
 /** An entry as Pharo writes it: the marker, the error, its date, the VM, the image and the stack. */
@@ -49,6 +49,12 @@ describe("debugLogEntries", () => {
     ]);
     expect(entries[0].text).not.toContain("Notice");
     expect(entries[0].text.endsWith("UndefinedObject>>DoIt")).toBe(true);
+  });
+
+  it("finds the date after an error whose message runs over several lines", () => {
+    const [failure] = debugLogEntries(entry("TestFailure: Got 'a\nb' instead of 'a\n\tb'.", "3 November 2026 1:00:00.1 pm"));
+    expect(new Date(failure.time).toISOString()).toBe(at(3, 13, 0, 0, 100));
+    expect(failure.text.startsWith("TestFailure: Got 'a\nb' instead of 'a\n\tb'.\n3 November 2026")).toBe(true);
   });
 });
 
@@ -117,6 +123,32 @@ describe("logs", () => {
     expect(dev.starts[0]).not.toHaveProperty("stderr");
   });
 
+  it("reads the end of a log too big to read whole", async () => {
+    const { home, launcher } = store();
+    const filler = "x".repeat(1023) + "\n";
+    fs.writeFileSync(
+      path.join(launcher.imageDir("Lab-dev"), "PharoDebug.log"),
+      entry("Error: at the start", "3 November 2026 9:00:00 am") +
+        filler.repeat(debugLogBytes / filler.length + 1) +
+        entry("Error: at the end", "3 November 2026 3:00:00 pm"),
+    );
+    const [dev] = await logs(testContext(home, launcher, { scope: "Lab" }), "dev");
+    expect(dev.debugLog.map((each) => each.text.split("\n")[0])).toEqual(["Error: at the end"]);
+  });
+
+  it("reads a day alone as this machine's day, as the log's dates are", async () => {
+    const { home, launcher } = store();
+    fs.writeFileSync(
+      path.join(launcher.imageDir("Lab-dev"), "PharoDebug.log"),
+      entry("Error: night before", "2 November 2026 11:30:00 pm") +
+        entry("Error: just after midnight", "3 November 2026 12:30:00 am") +
+        entry("Error: late", "3 November 2026 11:30:00 pm") +
+        entry("Error: next day", "4 November 2026 12:30:00 am"),
+    );
+    const [dev] = await logs(testContext(home, launcher, { scope: "Lab" }), "dev", { from: "2026-11-03", to: "2026-11-03" });
+    expect(dev.debugLog.map((each) => each.text.split("\n")[0])).toEqual(["Error: just after midnight", "Error: late"]);
+  });
+
   it("refuses an image that is not there and a range that cannot be read", async () => {
     const { home, launcher } = store();
     const context = testContext(home, launcher, { scope: "Lab" });
@@ -124,6 +156,9 @@ describe("logs", () => {
     await expect(logs(context, "dev", { from: "yesterday" })).rejects.toThrow(
       new PlexusError("invalid-arguments", "from is a date and time such as 2026-11-03T14:05:00Z, not yesterday."),
     );
+    for (const from of ["Nov 3", "1", "03/11/2026"]) {
+      await expect(logs(context, "dev", { from })).rejects.toMatchObject({ code: "invalid-arguments" });
+    }
     await expect(logs(context, "dev", { from: "2026-11-04", to: "2026-11-03" })).rejects.toMatchObject({
       code: "invalid-arguments",
     });

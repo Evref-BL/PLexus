@@ -100,9 +100,12 @@ export type CreateResult = ImageInfo & { seconds: number; olderBuild?: string };
 
 /** The time range `Images.logs` reads: either end left out is open. */
 export interface LogsOptions {
-  /** What was logged from then on: an ISO date and time, or a Date. */
+  /**
+   * What was logged from then on: an ISO date and time, or a Date. Without
+   * an offset it is this machine's time, and a day alone its start.
+   */
   from?: string | Date;
-  /** What was logged up to then. */
+  /** What was logged up to then; a day alone is up to its end. */
   to?: string | Date;
 }
 
@@ -113,7 +116,8 @@ export interface ImageLogs {
   /**
    * The entries of its debug log, `PharoDebug.log` beside its image file,
    * dated in the range: each an error the image did not handle, with its
-   * stack. The last ten, the earliest first, each cut to its head.
+   * stack. The last ten of the log's last 16 MiB, the earliest first, each
+   * cut to its head.
    */
   debugLog: DebugLogEntry[];
   /** How many entries of the range came before those ten. */
