@@ -33,6 +33,19 @@ const errorText =
 /** The longest error a start script writes as why the server records nothing. */
 const detailLength = 300;
 
+/**
+ * Every image PLexus starts runs the user's stored Pharo settings and startup
+ * scripts, as it passes no `--no-default-preferences`: their proxy and
+ * credentials are wanted there, but "share repositories between images" would
+ * have the image clone into, and check out in, the clones the user's own
+ * images use. Both scripts turn it off after the settings ran and before
+ * anything clones, so an image keeps its clones in its own directory.
+ */
+const ownClones = [
+  `  (Smalltalk globals at: #IceLibgitRepository ifAbsent: [ nil ]) ifNotNil: [ :class |`,
+  `    (class respondsTo: #shareRepositoriesBetweenImages:) ifTrue: [ class shareRepositoriesBetweenImages: false ] ].`,
+].join("\n");
+
 function failureWriter(file: string, indent: string): string {
   return [
     `${indent}${file} ensureDelete.`,
@@ -56,9 +69,9 @@ function failureWriter(file: string, indent: string): string {
  * in the build directory, which a base is renamed away from, and the status
  * names those clones (`clone=`) for PLexus to delete once the image has quit:
  * a clone left without its repository is taken by a later load of the same
- * project for one it must not overwrite, which then fails. A clone elsewhere,
- * in a location every image shares, stays registered. A script's are kept,
- * since its image is built where it stays.
+ * project for one it must not overwrite, which then fails. A clone elsewhere
+ * stays registered. A script's are kept, since its image is built where it
+ * stays.
  */
 export function prepareScript(source: PrepareSource): string {
   const load =
@@ -103,6 +116,7 @@ clones := OrderedCollection new.
 [
   (Smalltalk globals at: #Iceberg ifAbsent: [ nil ]) ifNotNil: [ :class |
     (class respondsTo: #remoteTypeSelector:) ifTrue: [ class remoteTypeSelector: #httpsUrl ] ].
+${ownClones}
   repositoriesBefore := (Smalltalk globals at: #IceRepository ifAbsent: [ nil ])
     ifNil: [ #() ] ifNotNil: [ :class | class registry copy ].
 ${load}
@@ -157,6 +171,7 @@ export function startScript(options: { telemetry?: boolean } = {}): string {
 dir := FileLocator imageDirectory asFileReference / 'plexus'.
 status := dir / 'start-status.properties'.
 [
+${ownClones}
   (dir / 'on-start') exists ifTrue: [
     (dir / 'on-start') contents lines
       detect: [ :line | line trimBoth notEmpty ]

@@ -138,6 +138,14 @@ HTTPS (`Iceberg remoteTypeSelector: #httpsUrl`), which a public repository
 needs no credentials for; the image keeps that setting. An image whose
 projects clone private repositories over SSH sets `#scpUrl` back.
 
+An image runs the user's stored Pharo settings and startup scripts at every
+start, as any Pharo does: a proxy or credentials set there apply to it. One
+does not: whatever the settings say, a build and every start turn off
+Iceberg's "Share repositories between images" before anything clones, so an
+image never clones into, or checks out in, the clones the user's own images
+share. A script that wants them shared turns it on again with
+`--every-start`.
+
 With `--script`, the image is built from the template and the script is filed
 in once instead, which is how an image gets MCP from a checkout or an older
 Pharo gets a version that loads on it. With `--every-start` as well, every

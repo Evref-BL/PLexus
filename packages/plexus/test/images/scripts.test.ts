@@ -69,6 +69,28 @@ describe("the preparation script", () => {
   });
 });
 
+describe("the user's stored settings", () => {
+  const off = "(class respondsTo: #shareRepositoriesBetweenImages:) ifTrue: [ class shareRepositoriesBetweenImages: false ]";
+
+  it("cannot make a build clone into the location the user's images share, a script's included", () => {
+    for (const source of [prepareScript({ kind: "pin", version: "3.7.0" }), prepareScript({ kind: "script", script: "/load.st" })]) {
+      const setting = source.indexOf(off);
+      expect(setting).toBeGreaterThan(source.indexOf("[\n"));
+      expect(setting).toBeLessThan(source.indexOf("repositoriesBefore := "));
+      expect(setting).toBeLessThan(Math.max(source.indexOf("Metacello new"), source.indexOf("fileIn.")));
+    }
+  });
+
+  it("cannot make a started image clone there either, and an every-start script may share again", () => {
+    const startScript = startScriptFor();
+    const setting = startScript.indexOf(off);
+
+    expect(setting).toBeGreaterThan(startScript.indexOf("[\n"));
+    expect(setting).toBeLessThan(startScript.indexOf("(dir / 'on-start') exists"));
+    expect(startScriptFor({ telemetry: true })).toContain(off);
+  });
+});
+
 describe("the start script", () => {
   const startScript = startScriptFor();
 
