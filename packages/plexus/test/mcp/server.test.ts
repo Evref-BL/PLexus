@@ -10,6 +10,9 @@ import { context, propagation, SpanKind, SpanStatusCode, trace } from "@opentele
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { CompositePropagator, W3CBaggagePropagator, W3CTraceContextPropagator } from "@opentelemetry/core";
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import * as texts from "../../src/answers/texts.js";
 import { defaultPharoMcpVersion } from "../../src/config/pharoMcpVersion.js";
@@ -704,6 +707,84 @@ describe("plexus mcp", () => {
     expect(textOf(await call("image_delete", { image: "dev", scope: " Pharo4Agents " }))).toBe("Deleted image dev and its files.");
     expect(opened).toHaveLength(5);
     expect(await listChanged()).toBe(2);
+  });
+
+  it("attaches the checkout holding the project to an image created for it, and says what the image answered", async () => {
+    const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "plexus-project-"));
+    const checkout = path.join(temporary, "hello-world");
+    fs.mkdirSync(path.join(checkout, ".git"), { recursive: true });
+    fs.mkdirSync(path.join(checkout, "pharo"));
+    const attached: NonNullable<PlexusMcpServerOptions["callTool"]> = async (_endpoint, name, args) => ({
+      content: [
+        {
+          type: "text",
+          text: [
+            `Attached repository ${String(args.repository)} at ${String(args.location)}, on branch main, with its sources in src.`,
+            `Warning: Repository ${String(args.repository)} has no packages; repository_update addPackages adds them.`,
+          ].join("\n"),
+        },
+      ],
+    });
+    const { call, forwarded } = await connect(new FakeImages(), {}, attached, { project: path.join(checkout, "pharo") });
+
+    expect(textOf(await call("image_create", { image: "dev" }))).toBe(
+      [
+        `Created image dev from Pharo 14.0 - 64bit (stable). Started image dev. Attached repository hello-world at ${checkout}, on branch main, with its sources in src.`,
+        "Warning: Repository hello-world has no packages; repository_update addPackages adds them.",
+      ].join("\n"),
+    );
+    expect(forwarded).toEqual([
+      { endpoint: { url: "http://127.0.0.1:7001/" }, name: "repository_attach", args: { repository: "hello-world", location: checkout }, options: {} },
+    ]);
+    // A disposable image is attached too; an image left stopped is not.
+    await call("image_create", { image: "probe", disposable: true });
+    await call("image_create", { image: "idle", start: false });
+    expect(forwarded).toHaveLength(2);
+
+    // A linked worktree's .git is a file.
+    const worktree = path.join(temporary, "hello-world-task");
+    fs.mkdirSync(worktree);
+    fs.writeFileSync(path.join(worktree, ".git"), `gitdir: ${checkout}/.git/worktrees/hello-world-task\n`);
+    const inWorktree = await connect(new FakeImages(), {}, attached, { project: worktree });
+    await inWorktree.call("image_create", { image: "task" });
+    expect(inWorktree.forwarded.map(({ args }) => args)).toEqual([{ repository: "hello-world-task", location: worktree }]);
+    fs.rmSync(temporary, { recursive: true, force: true });
+  });
+
+  it("makes the image all the same when it does not attach the project's checkout, and says why", async () => {
+    const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "plexus-project-"));
+    const checkout = path.join(temporary, "MCP");
+    fs.mkdirSync(path.join(checkout, ".git"), { recursive: true });
+    const refused = await connect(
+      new FakeImages(),
+      {},
+      async () => ({ content: [{ type: "text", text: "MCP already registered.\nrepository_search lists it." }], isError: true }),
+      { project: checkout },
+    );
+    const answer = await refused.call("image_create", { image: "dev" });
+    expect(answer.isError).not.toBe(true);
+    expect(textOf(answer)).toBe(
+      `Created image dev from Pharo 14.0 - 64bit (stable). Started image dev. It did not attach this project's checkout, ${checkout}: MCP already registered.`,
+    );
+    const unreachable = await connect(
+      new FakeImages(),
+      {},
+      async () => {
+        throw new Error("Image at http://127.0.0.1:7001/ did not answer.");
+      },
+      { project: checkout },
+    );
+    expect(textOf(await unreachable.call("image_create", { image: "dev" }))).toBe(
+      `Created image dev from Pharo 14.0 - 64bit (stable). Started image dev. It did not attach this project's checkout, ${checkout}: Image at http://127.0.0.1:7001/ did not answer.`,
+    );
+
+    // Outside any checkout, or with no project, nothing is asked of the image.
+    const outside = await connect(new FakeImages(), {}, undefined, { project: temporary });
+    expect(textOf(await outside.call("image_create", { image: "dev" }))).toBe("Created image dev from Pharo 14.0 - 64bit (stable). Started image dev.");
+    const none = await connect(new FakeImages());
+    await none.call("image_create", { image: "dev" });
+    expect([...outside.forwarded, ...none.forwarded]).toEqual([]);
+    fs.rmSync(temporary, { recursive: true, force: true });
   });
 
   it("makes a disposable image on request, says so, and deletes it at its stop", async () => {

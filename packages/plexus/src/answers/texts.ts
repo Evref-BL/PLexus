@@ -282,6 +282,11 @@ export function created(
   return `Created ${from.disposable ? "disposable " : ""}image ${name}${template}${script}${from.started ? "." : "; image_start starts it."}`;
 }
 
+/** A create whose image did not take the project's checkout at `root`, for `reason`. */
+export function projectNotAttached(root: string, reason: string): string {
+  return `It did not attach this project's checkout, ${root}: ${reason}`;
+}
+
 /** A create that made its image, whose start then failed for `reason`. */
 export function createdNotStarted(name: string, reason: string): string {
   return `Created image ${name}, but it did not start (image_start tries again): ${reason}`;
