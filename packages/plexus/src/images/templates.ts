@@ -88,6 +88,21 @@ function mainline(name: string): Mainline | undefined {
   return undefined;
 }
 
+/** A label of a version not released yet, whose archive is rebuilt as it is developed. */
+function isUnreleased(label: string): boolean {
+  return /^(development|latest|next)\b/.test(label);
+}
+
+/**
+ * Whether a base of the template follows the builds of its archive: a
+ * mainline version not released yet, whose archive is rebuilt as it is
+ * developed. Other archives change too, but a base of them is built again
+ * only when asked.
+ */
+export function followsBuilds(template: string): boolean {
+  return mainline(template)?.labels.some(isUnreleased) === true;
+}
+
 /** "development version, latest" -> ["development version", "latest"]; "old-stable" -> ["old stable"]. */
 function labelsOf(text: string | undefined): string[] {
   return text === undefined ? [] : text.split(",").map(normalized).filter((label) => label !== "");
@@ -193,9 +208,7 @@ export function chooseTemplate(listed: readonly Template[], given?: string, cate
 function stablePharo(listed: readonly Template[]): Template {
   const pharo = mainlines(listed).filter(({ line }) => line.family === "pharo");
   const stable = pharo.filter(({ line }) => line.labels.includes("stable"));
-  const released = pharo.filter(
-    ({ line }) => !line.labels.some((label) => /^(development|latest|next)\b/.test(label)),
-  );
+  const released = pharo.filter(({ line }) => !line.labels.some(isUnreleased));
   const chosen = newest(stable.length > 0 ? stable : released);
   if (chosen === undefined) {
     throw new PlexusError("unknown-template", texts.noStableTemplate());

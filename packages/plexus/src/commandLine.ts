@@ -54,11 +54,11 @@ const imageCommands: Record<Verb, CommandSpec> = {
     positionals: { min: 0, max: 0 },
   },
   create: {
-    usage: "plexus image create <name> [--template <t> [--category <c>]] [--script <file> [--every-start]] [--disposable]",
+    usage: "plexus image create <name> [--template <t> [--category <c>]] [--script <file> [--every-start]] [--disposable] [--fresh]",
     summary:
-      "Create an image with MCP in it, not started, from the current stable Pharo unless a template is named; a Pharo or Moose version such as 14 names its template. A script is filed in instead of loading the pinned MCP; --every-start files it in at every start too. A disposable image is deleted by every stop, which refuses --save.",
+      "Create an image with MCP in it, not started, from the current stable Pharo unless a template is named; a Pharo or Moose version such as 14 names its template. A script is filed in instead of loading the pinned MCP; --every-start files it in at every start too. A disposable image is deleted by every stop, which refuses --save. --fresh builds from the template's archive as it is now rather than copying the image kept from an earlier build, as a development template does whenever its archive changed.",
     values: ["template", "category", "script"],
-    flags: ["every-start", "disposable"],
+    flags: ["every-start", "disposable", "fresh"],
     positionals: { min: 1, max: 1 },
   },
   start: {
@@ -418,6 +418,7 @@ export async function runCli(
             ...(script === undefined ? {} : { script }),
             ...(parsed.flags.has("every-start") ? { everyStart: true } : {}),
             ...(parsed.flags.has("disposable") ? { disposable: true } : {}),
+            ...(parsed.flags.has("fresh") ? { fresh: true } : {}),
           }),
         );
         break;

@@ -12,6 +12,7 @@ import { tmpRoot } from "../home.js";
 import { ownedName } from "../images/store.js";
 import { findTemplate, hasCatalog, readCatalog, updateCatalog } from "./catalog.js";
 import { createImageFromTemplate } from "./create.js";
+import { currentBuild } from "./download.js";
 import { processesOfImages, scanImages } from "./imageStore.js";
 import { startImage } from "./launch.js";
 import { removeLaunchLogs } from "./launchLogs.js";
@@ -39,8 +40,18 @@ export interface LauncherPort {
    * the list the home has.
    */
   catalog(input?: { refresh?: boolean }): Promise<LauncherResult<Catalog>>;
-  /** Makes an image from a template of the catalog, fetched again when it lacks it. */
-  createImage(input: CreateImageInput): Promise<LauncherResult>;
+  /**
+   * Makes an image from a template of the catalog, fetched again when it
+   * lacks it, and says which build of the template's archive it got, when
+   * the server said.
+   */
+  createImage(input: CreateImageInput): Promise<LauncherResult<{ build?: string }>>;
+  /**
+   * Which build of a template's archive its server has now, as `createImage`
+   * says one; undefined when the catalog kept has no such template or the
+   * server does not answer.
+   */
+  templateBuild(input: { template: string; category: string }): Promise<string | undefined>;
   startImage(input: StartImageInput): Promise<StartImageResult>;
   /** Deletes the logs of a deleted image's starts. */
   deleteLaunchLogs(input: { image: string }): Promise<void>;
@@ -106,11 +117,16 @@ export function openLauncherPort(home: string): LauncherPort {
         return failed(`The catalog has no template ${input.template} in ${input.category}.`);
       }
       try {
-        await createImageFromTemplate(profile.imagesDir, input.image, template, staging());
-        return { ok: true };
+        const { build } = await createImageFromTemplate(profile.imagesDir, input.image, template, staging());
+        return build === undefined ? { ok: true } : { ok: true, data: { build } };
       } catch (error) {
         return failed(`Could not create ${input.image} from ${template.name}: ${message(error)}`);
       }
+    },
+    templateBuild: async (input) => {
+      const current = await catalog();
+      const template = current.data === undefined ? undefined : findTemplate(current.data, input.template, input.category);
+      return template === undefined ? undefined : currentBuild(template.url);
     },
     startImage: async (input) => {
       const result = await startImage(profile, input, {

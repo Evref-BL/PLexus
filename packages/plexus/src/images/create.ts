@@ -56,9 +56,11 @@ export async function create(
 
   const disposable = options.disposable === true;
   let fromBase = false;
+  let olderBuild: string | undefined;
   if (script === undefined) {
-    const base = await ensureBase(context, template, defaultPharoMcpVersion);
+    const base = await ensureBase(context, template, defaultPharoMcpVersion, { fresh: options.fresh === true });
     fromBase = !base.built;
+    olderBuild = base.older;
     copyBase(context, base.dir, files, (assembled) =>
       recordCreation(assembled, template, { source: "pin", version: defaultPharoMcpVersion }, base.telemetry, disposable),
     );
@@ -68,6 +70,7 @@ export async function create(
 
   return {
     ...describe(context, files, []),
+    ...(olderBuild === undefined ? {} : { olderBuild }),
     fromBase,
     seconds: Math.round((context.now() - startedAt) / 100) / 10,
   };
@@ -110,8 +113,8 @@ async function buildWithScript(
   const build = newBuild(context, files.name);
   try {
     const created = await createFromTemplate(context, build, template);
-    if (created !== undefined) {
-      throw new PlexusError("create-failed", `Creating image ${files.name} failed.\n${created}`);
+    if (created.failure !== undefined) {
+      throw new PlexusError("create-failed", `Creating image ${files.name} failed.\n${created.failure}`);
     }
     fs.mkdirSync(build.plexusDir, { recursive: true });
     fs.writeFileSync(build.building, claimContent(context), "utf8");

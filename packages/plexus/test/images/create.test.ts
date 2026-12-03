@@ -505,6 +505,101 @@ describe("create without a script", () => {
   });
 });
 
+describe("bases that follow their builds", () => {
+  const development = { name: "Pharo 15.0 - 64bit (development version, latest)", category: "Official distributions" };
+  const fromDevelopment = { template: development.name, category: development.category };
+  const developmentKey = baseKey(development.name, development.category, pin);
+  const record = (home: string, suffix: string) => fs.readFileSync(path.join(basesRoot(home), `${developmentKey}${suffix}`), "utf8");
+  const imageOf = (home: string, name: string) => fs.readFileSync(path.join(storeRoot(home), name, `${name}.image`), "utf8");
+
+  it("builds a development template's base again when its archive's build changed, and copies it while it has not", async () => {
+    const { home, launcher, context } = setup();
+    writeBase(home, developmentKey, "kept by an earlier release");
+    launcher.archiveBuilds[development.name] = '"a"';
+
+    const unrecorded = await create(context, "first", fromDevelopment);
+    expect(unrecorded.fromBase).toBe(false);
+    expect(imageOf(home, "first")).toBe("image");
+    expect(record(home, ".build")).toBe('"a"\n');
+
+    fs.writeFileSync(path.join(basesRoot(home), developmentKey, "base.image"), "build a");
+    const same = await create(context, "second", fromDevelopment);
+    expect(same.fromBase).toBe(true);
+    expect(imageOf(home, "second")).toBe("build a");
+    expect(launcher.called("createImage")).toHaveLength(1);
+
+    launcher.archiveBuilds[development.name] = '"b"';
+    const changed = await create(context, "third", fromDevelopment);
+    expect(changed.fromBase).toBe(false);
+    expect(imageOf(home, "third")).toBe("image");
+    expect(record(home, ".build")).toBe('"b"\n');
+    expect(bases(home)).toEqual([developmentKey, `${developmentKey}.build`]);
+    expect(listing(tmpRoot(home))).toEqual([]);
+  });
+
+  it("copies a development template's base when its archive's server says nothing", async () => {
+    const { home, launcher, context } = setup();
+    writeBase(home, developmentKey, "kept");
+
+    const created = await create(context, "offline", fromDevelopment);
+
+    expect(created.fromBase).toBe(true);
+    expect(imageOf(home, "offline")).toBe("kept");
+    expect(launcher.called("templateBuild")).toHaveLength(1);
+  });
+
+  it("copies a stable template's base whatever its archive says, and builds it again when asked fresh", async () => {
+    const { home, launcher, context } = setup();
+    writeBase(home, key, "kept");
+    launcher.archiveBuilds[template.name] = '"b"';
+
+    const copied = await create(context, "copied", { ...options });
+    expect(copied.fromBase).toBe(true);
+    expect(imageOf(home, "copied")).toBe("kept");
+    expect(launcher.called("templateBuild")).toEqual([]);
+
+    const fresh = await create(context, "fresh", { ...options, fresh: true });
+    expect(fresh.fromBase).toBe(false);
+    expect(imageOf(home, "fresh")).toBe("image");
+    expect(fs.readFileSync(path.join(basesRoot(home), `${key}.build`), "utf8")).toBe('"b"\n');
+  });
+
+  it("copies the earlier base when building from the current build fails, says why, and tries that build only once", async () => {
+    const { home, launcher, context } = setup();
+    writeBase(home, developmentKey, "build a");
+    fs.writeFileSync(path.join(basesRoot(home), `${developmentKey}.build`), '"a"\n');
+    launcher.archiveBuilds[development.name] = '"b"';
+    launcher.createAnswer = () => failed("The archive is broken.");
+
+    const first = await create(context, "first", fromDevelopment);
+    expect(first.olderBuild).toContain("The archive is broken");
+    expect(imageOf(home, "first")).toBe("build a");
+    expect(record(home, ".build")).toBe('"a"\n');
+    expect(record(home, ".build-failed")).toMatch(/^"b"\n.*The archive is broken/);
+
+    const second = await create(context, "second", fromDevelopment);
+    expect(second.olderBuild).toContain("The archive is broken");
+    expect(launcher.called("createImage")).toHaveLength(1);
+
+    launcher.createAnswer = undefined;
+    launcher.archiveBuilds[development.name] = '"c"';
+    const mended = await create(context, "third", fromDevelopment);
+    expect(mended.olderBuild).toBeUndefined();
+    expect(imageOf(home, "third")).toBe("image");
+    expect(record(home, ".build")).toBe('"c"\n');
+    expect(bases(home)).toEqual([developmentKey, `${developmentKey}.build`]);
+  });
+
+  it("fails as before when there is no earlier base to copy", async () => {
+    const { home, launcher, context } = setup();
+    launcher.archiveBuilds[development.name] = '"a"';
+    launcher.createAnswer = () => failed("The archive is broken.");
+
+    await expect(create(context, "first", fromDevelopment)).rejects.toThrow(/The archive is broken/);
+    expect(bases(home)).toEqual([]);
+  });
+});
+
 describe("evicting bases", () => {
   const day = 24 * 60 * 60_000;
 
@@ -527,6 +622,26 @@ describe("evicting bases", () => {
 
     expect(listing(basesRoot(home))).toEqual(["b-mcp-1.0.0", "b-mcp-1.0.0.used"]);
     expect(unusedBaseMs).toBe(30 * day);
+  });
+
+  it("removes what a base records about its builds with it, and the records of a base already gone", () => {
+    const { home, context } = setup();
+    const now = context.clock.now;
+    baseUsed(home, now, "old-mcp-1.0.0", 31);
+    baseUsed(home, now, "kept-mcp-1.0.0", 1);
+    for (const name of ["old-mcp-1.0.0", "kept-mcp-1.0.0", "gone-mcp-1.0.0"]) {
+      fs.writeFileSync(path.join(basesRoot(home), `${name}.build`), '"a"\n');
+      fs.writeFileSync(path.join(basesRoot(home), `${name}.build-failed`), '"b"\nwhy\n');
+    }
+
+    evictBases(context);
+
+    expect(listing(basesRoot(home))).toEqual([
+      "kept-mcp-1.0.0",
+      "kept-mcp-1.0.0.build",
+      "kept-mcp-1.0.0.build-failed",
+      "kept-mcp-1.0.0.used",
+    ]);
   });
 
   it("beyond the size cap, removes the least recently used first, but never one used within a day", () => {

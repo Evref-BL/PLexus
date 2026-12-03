@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chooseTemplate, resolveTemplate, templates } from "../../src/images/templates.js";
+import { chooseTemplate, followsBuilds, resolveTemplate, templates } from "../../src/images/templates.js";
 import type { Template } from "../../src/types.js";
 import { failed, FakeLauncher, tempHome, testContext } from "../support/fakeLauncher.js";
 
@@ -221,5 +221,27 @@ describe("chooseTemplate", () => {
           "The template list has no stable Pharo to create from: name a template. image_templates lists the templates there are.",
       }),
     );
+  });
+});
+
+describe("followsBuilds", () => {
+  it("is true of a mainline version not released yet, whatever its family", () => {
+    for (const name of [
+      "Pharo 15.0 - 64bit (development version, latest)",
+      "Pharo 15.0 - 64bit (latest)",
+      "Pharo 15.0 - 64bit (next stable)",
+      "Moose Suite 14 (development)",
+    ]) {
+      expect(followsBuilds(name), name).toBe(true);
+    }
+    for (const name of [
+      "Pharo 14.0 - 64bit (stable)",
+      "Pharo 13.0 - 64bit (old stable)",
+      "Pharo 14.0 - 64bit",
+      "Moose Suite 13 (stable) - Pharo 14",
+      "My latest image",
+    ]) {
+      expect(followsBuilds(name), name).toBe(false);
+    }
   });
 });

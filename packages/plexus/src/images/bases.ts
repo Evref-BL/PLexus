@@ -9,6 +9,12 @@
  * Releases of PLexus with other pins share the home, as when an agent host
  * runs an older one beside a newer, so a base goes only once no create has
  * used it for a while, whatever its pin (see `evictBases`).
+ *
+ * `<key>.build` says which build of the template's archive the base was made
+ * from, when its server said. A base of a template that follows its builds
+ * (`followsBuilds`) is built again when the archive changes, and any base
+ * when a create asks for a fresh one; the new one is built beside it and
+ * swapped in once whole.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -20,6 +26,7 @@ import type { ImageTelemetry } from "../types.js";
 import type { ImagesContext } from "./context.js";
 import { buildPrefix } from "./names.js";
 import { createFromTemplate, prepare } from "./prepare.js";
+import { followsBuilds } from "./templates.js";
 import {
   filesOfDirectory,
   isFile,
@@ -74,26 +81,36 @@ export const failedTelemetryBaseRetryMs = 24 * 60 * 60_000;
  * serves, and `telemetry` says why its images record nothing. A telemetry
  * base that failed while the plain one served is remembered with why, and not
  * tried again until `failedTelemetryBaseRetryMs` has passed.
+ *
+ * A base kept is built again when `fresh` asks, or when the template follows
+ * its builds and its archive's server names another build than the base's.
+ * A rebuild that fails leaves the base as it was, and the create copies it:
+ * `older` says why it is not the current build.
  */
 export async function ensureBase(
   context: ImagesContext,
   template: { name: string; category: string },
   pin: string,
-): Promise<{ dir: string; built: boolean; telemetry: ImageTelemetry }> {
+  options: { fresh?: boolean } = {},
+): Promise<Base & { telemetry: ImageTelemetry }> {
+  const archive = followsBuilds(template.name)
+    ? await context.launcher().templateBuild({ template: template.name, category: template.category })
+    : undefined;
+  const renewal: Renewal = { fresh: options.fresh === true, ...(archive === undefined ? {} : { archive }) };
   if (!context.telemetry) {
-    return { ...(await ensureBaseHolding(context, template, pin, false)), telemetry: { on: false, reason: "not-asked" } };
+    return { ...(await ensureBaseHolding(context, template, pin, false, renewal)), telemetry: { on: false, reason: "not-asked" } };
   }
   const record = failureRecord(context.home, baseKey(template.name, template.category, pin, true));
   const failure = readFailure(record);
   if (failure !== undefined && context.now() - failure.at < failedTelemetryBaseRetryMs) {
-    return { ...(await ensureBaseHolding(context, template, pin, false)), telemetry: baseFailed(failure.detail) };
+    return { ...(await ensureBaseHolding(context, template, pin, false, renewal)), telemetry: baseFailed(failure.detail) };
   }
   try {
-    const base = await ensureBaseHolding(context, template, pin, true);
+    const base = await ensureBaseHolding(context, template, pin, true, renewal);
     fs.rmSync(record, { force: true });
     return { ...base, telemetry: { on: true } };
   } catch (error) {
-    const base = await ensureBaseHolding(context, template, pin, false);
+    const base = await ensureBaseHolding(context, template, pin, false, renewal);
     const detail = failureDetail(error);
     writeFailure(record, context.now(), detail);
     return { ...base, telemetry: baseFailed(detail) };
@@ -122,6 +139,8 @@ function failureRecord(home: string, key: string): string {
 
 const failedSuffix = ".failed";
 const usedSuffix = ".used";
+const buildSuffix = ".build";
+const rebuildFailedSuffix = ".build-failed";
 
 /** When the base failed, on the record's first line, and why, on its second. */
 function readFailure(file: string): { at: number; detail?: string } | undefined {
@@ -143,49 +162,197 @@ function writeFailure(file: string, at: number, detail: string): void {
   }
 }
 
+/** A base to copy: whether this create built it, and why it is not the current build when a rebuild failed. */
+export interface Base {
+  dir: string;
+  built: boolean;
+  older?: string;
+}
+
+/** What a create asks of a base kept: built again (`fresh`), or as the build of its archive the server names now. */
+interface Renewal {
+  fresh: boolean;
+  archive?: string;
+}
+
 async function ensureBaseHolding(
   context: ImagesContext,
   template: { name: string; category: string },
   pin: string,
   telemetry: boolean,
-): Promise<{ dir: string; built: boolean }> {
+  renewal: Renewal,
+): Promise<Base> {
   const key = baseKey(template.name, template.category, pin, telemetry);
   const dir = path.join(basesRoot(context.home), key);
   const isBase = () => isFile(path.join(dir, `${baseFileName}.image`));
-  if (isBase()) {
+  const copied = (base: Base): Base => {
     used(context, key);
     evictBases(context);
-    return { dir, built: false };
+    return base;
+  };
+  if (isBase()) {
+    const stale = staleness(context.home, key, renewal);
+    if (stale.renew !== true) {
+      return copied({ dir, built: false, ...(stale.older === undefined ? {} : { older: stale.older }) });
+    }
+    try {
+      await buildBase(context, template, pin, telemetry, key, { replace: true, isBase });
+    } catch (error) {
+      const older = failureDetail(error);
+      if (renewal.archive !== undefined) {
+        writeRebuildFailure(context.home, key, renewal.archive, older);
+      }
+      return copied({ dir, built: false, older });
+    }
+    return copied({ dir, built: true });
   }
+  await buildBase(context, template, pin, telemetry, key, { replace: false, isBase });
+  return copied({ dir, built: true });
+}
 
+/**
+ * Whether a base kept is built again: when `fresh` asks, or when the server
+ * names another build of the archive than the base's and than one a rebuild
+ * already failed on. Not built again for that failure, the base is `older`.
+ */
+function staleness(home: string, key: string, renewal: Renewal): { renew?: true; older?: string } {
+  if (renewal.fresh) {
+    return { renew: true };
+  }
+  if (renewal.archive === undefined || renewal.archive === readLine(buildRecord(home, key))) {
+    return {};
+  }
+  const failed = readRebuildFailure(home, key);
+  return failed?.archive === renewal.archive ? { older: failed.detail } : { renew: true };
+}
+
+/**
+ * Builds the base under a temporary name and puts it in place, then records
+ * which build of the archive it holds. To `replace` a base, it moves that one
+ * out first. Otherwise a base another create put in place meanwhile is as
+ * good, and stays.
+ */
+async function buildBase(
+  context: ImagesContext,
+  template: { name: string; category: string },
+  pin: string,
+  telemetry: boolean,
+  key: string,
+  { replace, isBase }: { replace: boolean; isBase: () => boolean },
+): Promise<void> {
+  const dir = path.join(basesRoot(context.home), key);
   const build = newBuild(context, key);
+  let archive: string | undefined;
   try {
-    const failure =
-      (await createFromTemplate(context, build, template)) ??
-      (await prepare(context, build, { kind: "pin", version: pin, telemetry })).failure;
+    const created = await createFromTemplate(context, build, template);
+    const failure = created.failure ?? (await prepare(context, build, { kind: "pin", version: pin, telemetry })).failure;
     if (failure !== undefined) {
       throw new PlexusError(
         "create-failed",
         `Building the base for ${template.name} failed.\n${failure}`,
       );
     }
+    archive = "build" in created ? created.build : undefined;
     // What the build kept about itself is not the images' to copy.
     fs.rmSync(build.plexusDir, { recursive: true, force: true });
     renameImage(build.dir, build.diskName, baseFileName);
     fs.mkdirSync(basesRoot(context.home), { recursive: true });
-    fs.renameSync(build.dir, dir);
+    const replaced = replace ? moveAside(context.home, dir) : undefined;
+    try {
+      fs.renameSync(build.dir, dir);
+    } catch (error) {
+      putBack(replaced, dir);
+      throw error;
+    }
+    if (replaced !== undefined) {
+      fs.rmSync(replaced, { recursive: true, force: true });
+    }
   } catch (error) {
     removeDirectory(context.home, build.dir);
     if (error instanceof PlexusError || !isBase()) {
       throw error;
     }
-    // Another create built the same base meanwhile, and it is as good.
-    used(context, key);
-    return { dir, built: true };
+    // Another create put the same base in place meanwhile, and it is as good.
+    return;
   }
-  used(context, key);
-  evictBases(context);
-  return { dir, built: true };
+  writeLine(buildRecord(context.home, key), archive);
+  fs.rmSync(rebuildFailureRecord(context.home, key), { force: true });
+}
+
+/** Moves a base out of the way of the one replacing it, to where it is removed: undefined when there is none. */
+function moveAside(home: string, dir: string): string | undefined {
+  const aside = ownedName(path.join(tmpRoot(home), `${path.basename(dir)}-`));
+  fs.mkdirSync(tmpRoot(home), { recursive: true });
+  try {
+    fs.renameSync(dir, aside);
+    return aside;
+  } catch {
+    // None, or another create moved it first.
+    return undefined;
+  }
+}
+
+/** Puts back a base moved aside, unless another took its place meanwhile. */
+function putBack(aside: string | undefined, dir: string): void {
+  if (aside === undefined) {
+    return;
+  }
+  try {
+    fs.renameSync(aside, dir);
+  } catch {
+    fs.rmSync(aside, { recursive: true, force: true });
+  }
+}
+
+/** Where a base records which build of its template's archive it was made from. */
+function buildRecord(home: string, key: string): string {
+  return path.join(basesRoot(home), `${key}${buildSuffix}`);
+}
+
+/** Where a rebuild that failed is recorded, with the build it was for. */
+function rebuildFailureRecord(home: string, key: string): string {
+  return path.join(basesRoot(home), `${key}${rebuildFailedSuffix}`);
+}
+
+/** The build a rebuild failed on, on the record's first line, and why, on its second. */
+function readRebuildFailure(home: string, key: string): { archive: string; detail?: string } | undefined {
+  try {
+    const [archive, detail] = fs.readFileSync(rebuildFailureRecord(home, key), "utf8").split(/\r?\n/);
+    return archive.trim() === "" ? undefined : { archive: archive.trim(), ...(detail?.trim() ? { detail: detail.trim() } : {}) };
+  } catch {
+    return undefined;
+  }
+}
+
+function writeRebuildFailure(home: string, key: string, archive: string, detail: string): void {
+  try {
+    fs.writeFileSync(rebuildFailureRecord(home, key), `${archive}\n${detail}\n`, "utf8");
+  } catch {
+    // Not remembered: the next create tries again.
+  }
+}
+
+/** A record's one line, or undefined. */
+function readLine(file: string): string | undefined {
+  try {
+    const line = fs.readFileSync(file, "utf8").trim();
+    return line === "" ? undefined : line;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Writes a record's one line, or removes the record when there is none to write. */
+function writeLine(file: string, line: string | undefined): void {
+  try {
+    if (line === undefined) {
+      fs.rmSync(file, { force: true });
+    } else {
+      fs.writeFileSync(file, `${line}\n`, "utf8");
+    }
+  } catch {
+    // Unrecorded, the base is built again at the next create that follows its builds.
+  }
 }
 
 /**
@@ -215,7 +382,7 @@ export const recentlyUsedBaseMs = 24 * 60 * 60_000;
  * hold more than `capBytes`, the least recently used, but never one used
  * within `recentlyUsedBaseMs`. A pin plays no part: another PLexus sharing
  * the home may be creating from a base of its own pin. A failure record goes
- * once it no longer holds a base back.
+ * once it no longer holds a base back, and a base's records with it.
  */
 export function evictBases(
   context: ImagesContext,
@@ -246,7 +413,9 @@ export function evictBases(
     if (now - base.usedAt >= unusedMs || held > capBytes) {
       try {
         removeDirectory(context.home, base.dir);
-        fs.rmSync(path.join(root, `${base.key}${usedSuffix}`), { force: true });
+        for (const suffix of [usedSuffix, buildSuffix, rebuildFailedSuffix]) {
+          fs.rmSync(path.join(root, `${base.key}${suffix}`), { force: true });
+        }
         held -= base.bytes;
       } catch {
         // Left for a later create to remove.
@@ -254,6 +423,11 @@ export function evictBases(
     }
   }
   for (const entry of entries) {
+    // A record of a base a release that keeps none removed.
+    const recordOf = [buildSuffix, rebuildFailedSuffix].find((suffix) => entry.name.endsWith(suffix));
+    if (entry.isFile() && recordOf !== undefined && !fs.existsSync(path.join(root, entry.name.slice(0, -recordOf.length)))) {
+      fs.rmSync(path.join(root, entry.name), { force: true });
+    }
     if (entry.isFile() && entry.name.endsWith(failedSuffix)) {
       const failure = readFailure(path.join(root, entry.name));
       if (failure === undefined || now - failure.at >= failedTelemetryBaseRetryMs) {
