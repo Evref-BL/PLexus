@@ -95,7 +95,7 @@ const imageCommands: Record<Verb, CommandSpec> = {
 const mcpCommand: CommandSpec = {
   usage: "plexus mcp",
   summary:
-    "Serve the image tools and the running images' own tools over stdio, in the scope given at launch. A host passes --project <its project directory>, or --project-env <the variable that holds it>.",
+    "Serve the image tools and the running images' own tools over stdio, in the scope given at launch. A host passes --project <its project directory>, or --project-env <the variable that holds it>. Given neither, nor a scope, the server learns the project from the host: its roots, else the first call's project argument.",
   values: [],
   flags: [],
   positionals: { min: 0, max: 0 },
@@ -362,8 +362,10 @@ export async function runCli(
       const { scope, ...everyScope } = options;
       const project = projectToAttach(projectGiven(parsed, io.env, mcpCommand.usage));
       const display = displayDefault(io.env, mcpCommand.usage);
+      // Given no scope, the server learns its project, and so its images,
+      // from the host.
       await dependencies.serveMcp({
-        images: dependencies.images(options),
+        ...(scope === undefined ? {} : { images: dependencies.images(options) }),
         ...(scope === undefined ? {} : { scope }),
         ...(project === undefined ? {} : { project }),
         ...(display === undefined ? {} : { display }),

@@ -18,6 +18,17 @@ An empty `--project`, one holding a `${...}` variable the host did not
 expand, or a `--project-env` variable the host did not set, is refused and the
 server does not start, rather than give every project the same scope.
 
+Given neither, nor a scope (`--scope`, `PLEXUS_SCOPE`), the server learns the
+project from the host at the first call to a tool:
+
+- when the host declares roots, the first of them that is a directory, asked
+  once;
+- else the call's `project` argument, the absolute path of the directory the
+  agent works in. A call without it is refused, saying so.
+
+The session keeps the project it learned, and refuses a `project` naming
+another directory. Until it knows one, the server lists only its own tools.
+
 It offers `image_templates`, `image_create`, `image_start`, `image_stop`,
 `image_delete` and `image_list`, followed by the tools of every image in scope
 that runs with an endpoint. Each of those takes an `image` argument naming the

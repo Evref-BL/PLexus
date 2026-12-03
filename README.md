@@ -29,7 +29,8 @@ project directory, whose name scopes the images it sees:
 ```
 
 A host that sets the directory in the server's environment names the variable
-with `--project-env` instead (see [MCP server](docs/mcp-server.md)).
+with `--project-env` instead. Given neither, the server learns the project
+from the host (see [MCP server](docs/mcp-server.md)).
 
 It offers `image_templates`, `image_create`, `image_start`, `image_stop`,
 `image_delete` and `image_list`, followed by the tools of every running image
