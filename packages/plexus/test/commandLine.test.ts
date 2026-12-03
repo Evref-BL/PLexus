@@ -1,10 +1,10 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { runCli, type CliDependencies } from "../src/commandLine.js";
+import { runCli, type CliDependencies, type CliImages } from "../src/commandLine.js";
 import { PlexusError } from "../src/errors.js";
 import { Images } from "../src/images/index.js";
 import { scopeOfProject } from "../src/images/names.js";
-import type { ImagesApi, PlexusMcpServerOptions } from "../src/mcp/server.js";
+import type { PlexusMcpServerOptions } from "../src/mcp/server.js";
 import type { ImagesOptions } from "../src/types.js";
 
 function harness(env: NodeJS.ProcessEnv = {}) {
@@ -13,7 +13,7 @@ function harness(env: NodeJS.ProcessEnv = {}) {
   const opened: ImagesOptions[] = [];
   const calls: unknown[][] = [];
   const served: PlexusMcpServerOptions[] = [];
-  const images: ImagesApi = {
+  const images: CliImages = {
     templates: async () => {
       calls.push(["templates"]);
       return [];
@@ -24,6 +24,10 @@ function harness(env: NodeJS.ProcessEnv = {}) {
       if (name === "gone") {
         throw new PlexusError("no-such-image", "There is no image gone.");
       }
+      return [];
+    },
+    logs: async (name, options) => {
+      calls.push(["logs", name, options]);
       return [];
     },
     create: async (name, options) => {
@@ -81,6 +85,8 @@ describe("plexus", () => {
     expect(await cli.run("image", "start", "dev")).toBe(0);
     expect(await cli.run("image", "stop", "dev")).toBe(0);
     expect(await cli.run("image", "stop", "dev", "--save")).toBe(0);
+    expect(await cli.run("image", "logs")).toBe(0);
+    expect(await cli.run("image", "logs", "dev", "--from", "2026-11-03T14:00:00Z", "--to=2026-11-03T15:00:00Z")).toBe(0);
 
     expect(cli.calls).toEqual([
       ["list", undefined],
@@ -94,6 +100,8 @@ describe("plexus", () => {
       ["start", "dev", {}],
       ["stop", "dev", {}],
       ["stop", "dev", { save: true }],
+      ["logs", undefined, {}],
+      ["logs", "dev", { from: "2026-11-03T14:00:00Z", to: "2026-11-03T15:00:00Z" }],
     ]);
     expect(cli.printed().slice(0, 3).map((text) => JSON.parse(text))).toEqual([[], [], []]);
   });

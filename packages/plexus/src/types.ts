@@ -98,6 +98,59 @@ export interface ImageInfo {
  */
 export type CreateResult = ImageInfo & { seconds: number; olderBuild?: string };
 
+/** The time range `Images.logs` reads: either end left out is open. */
+export interface LogsOptions {
+  /**
+   * What was logged from then on: an ISO date and time, or a Date. Without
+   * an offset it is this machine's time, and a day alone its start.
+   */
+  from?: string | Date;
+  /** What was logged up to then; a day alone is up to its end. */
+  to?: string | Date;
+}
+
+/** What an image logged in a time range, as `Images.logs` answers it. */
+export interface ImageLogs {
+  /** The name the caller uses, without the scope. */
+  name: string;
+  /**
+   * The entries of its debug log, `PharoDebug.log` beside its image file,
+   * dated in the range: each an error the image did not handle, with its
+   * stack. The last ten of the log's last 16 MiB, the earliest first, each
+   * cut to its head.
+   */
+  debugLog: DebugLogEntry[];
+  /** How many entries of the range came before those ten. */
+  earlierEntries?: number;
+  /**
+   * When the debug log is longer than what is read, from when it was read,
+   * as an ISO date and time: its first entry read, or its last write when no
+   * entry was whole. Nothing logged before is in `debugLog` or counted.
+   */
+  debugLogFrom?: string;
+  /**
+   * What the VM of each start printed, the end of it: the starts that began
+   * before the range's end and printed after its start.
+   */
+  starts: StartOutput[];
+}
+
+export interface DebugLogEntry {
+  /** When it was logged, as an ISO date and time: the log writes this machine's local time. */
+  time: string;
+  /** The entry as the log holds it: the error, its date, the VM, the image and the stack. */
+  text: string;
+}
+
+export interface StartOutput {
+  /** When the start launched the VM, as an ISO date and time. */
+  started: string;
+  /** The end of what the VM printed on its standard output, absent when it printed nothing. */
+  stdout?: string;
+  /** The end of what it printed on its standard error, absent when it printed nothing. */
+  stderr?: string;
+}
+
 export interface StartResult {
   name: string;
   pids: number[];

@@ -39,7 +39,8 @@ call.
 
 The same work is a command, `plexus image templates`, `create`, `start`,
 `stop`, `delete` and `list`, whose results are JSON; `plexus --help` says what
-each takes. And a library:
+each takes. `plexus image logs` also says what an image logged in a time
+range. And a library:
 
 ```ts
 import { Images, listTools } from "@evref-bl/plexus";
