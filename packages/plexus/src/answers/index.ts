@@ -439,7 +439,7 @@ const methodNotFound = -32601;
  * its two requests: one the image is too busy to give in that time is not
  * worth delaying its refusal for.
  */
-const listingWaitMs = 5_000;
+export const listingWaitMs = 5_000;
 
 /**
  * What a forwarded call that failed did to the image, from `callTool`'s

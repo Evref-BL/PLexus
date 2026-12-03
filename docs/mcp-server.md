@@ -37,6 +37,9 @@ several run, to the only one that lists the tool when every one could be
 asked, and it is refused naming them otherwise. After a create that starts its
 image, a start, a stop or a delete, the server tells the host its tool list
 changed; an image started or stopped elsewhere is seen at the next listing.
+The server names the host to the images in its own place, as the host's
+`clientInfo` gives it, so that an image lists the tools and gives the
+instructions it would give that host connected directly.
 Its instructions, which the host reads when a session starts, say how to work
 with images.
 

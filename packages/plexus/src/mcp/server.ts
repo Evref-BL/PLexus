@@ -25,6 +25,7 @@ import { context, SpanKind } from "@opentelemetry/api";
 import * as answers from "../answers/index.js";
 import { PlexusError, plexusErrorCodes } from "../errors.js";
 import { callTool, listTools } from "../forward/index.js";
+import { type ClientIdentity, clientIdentity } from "../forward/jsonRpc.js";
 import { endpointOf } from "../images/endpoint.js";
 import type { Images } from "../images/index.js";
 import { checkScope, scopeOfDisk, scopeOfProject } from "../images/names.js";
@@ -56,6 +57,8 @@ export interface ForwardOptions {
   inputSchema?: Tool["inputSchema"];
   /** Aborted when the host cancels the call. */
   signal?: AbortSignal;
+  /** The host the server serves, named to the image in PLexus's place. */
+  client?: ClientIdentity;
 }
 
 export interface PlexusMcpServerOptions {
@@ -98,7 +101,7 @@ export interface PlexusMcpServerOptions {
   display?: Display;
   /** The clock a working session's idle time is kept by. */
   now?: () => number;
-  listTools?: (endpoint: Endpoint) => Promise<Tool[]>;
+  listTools?: (endpoint: Endpoint, options?: { client?: ClientIdentity }) => Promise<Tool[]>;
   callTool?: (
     endpoint: Endpoint,
     name: string,
@@ -118,7 +121,7 @@ searching and critiquing it.
 Search these tools for any Pharo, Smalltalk, Tonel or .st work. Call
 image_list first: it says which images this project has and which run.
 image_start starts one; image_create makes one and starts it. A running image
-lists its common tools here, and its own search tools find the rest.
+lists its tools here; when tool_search is among them, it finds the rest.
 
 An image takes one writer. A running image you did not start or create may be
 another session's: do not call, stop or delete it unless the user says so.
@@ -452,8 +455,14 @@ export function createPlexusMcpServer(
   let rootsAsked = false;
   const ownTools = imageToolsStarting(options.display ?? "headless");
   // The forwarding answers what the image sent, which is what the protocol says.
-  const listToolsOf = options.listTools ?? ((endpoint: Endpoint) => listTools(endpoint) as Promise<Tool[]>);
+  const listToolsOf =
+    options.listTools ?? ((endpoint: Endpoint, listing?: { client?: ClientIdentity }) => listTools(endpoint, listing) as Promise<Tool[]>);
   const callToolOn = options.callTool ?? (callTool as NonNullable<PlexusMcpServerOptions["callTool"]>);
+  // The host, as the latest request named it. Images are told it in PLexus's
+  // place, and answer as they would that host connected directly: which
+  // tools an image lists depends on whether its client searches them itself.
+  let host: ClientIdentity | undefined;
+  const forHost = (): { client?: ClientIdentity } => (host === undefined ? {} : { client: host });
   // From the last tools/list, so that a call waits as long as the schema the
   // image listed for its tool allows.
   let listedSchemas: ListedSchemas = new Map();
@@ -489,7 +498,7 @@ export function createPlexusMcpServer(
     }
     let fetching = fetchingListings.get(image);
     if (fetching === undefined) {
-      fetching = listToolsOf(endpoint)
+      fetching = listToolsOf(endpoint, forHost())
         .then((tools) => {
           if (!listedSchemas.has(image)) {
             listedSchemas.set(image, new Map(tools.map((tool) => [tool.name, tool.inputSchema])));
@@ -544,12 +553,14 @@ export function createPlexusMcpServer(
 
   // A listing is no call: it takes the session as it is, and leaves its
   // calls and its idle time as they were.
-  server.setRequestHandler("tools/list", (request) =>
-    context.with(contextFromMeta(request.params?._meta), () =>
+  server.setRequestHandler("tools/list", (request, ctx) => {
+    host = clientIdentity(requestClient(server, ctx)) ?? host;
+    return context.with(contextFromMeta(request.params?._meta), () =>
       context.with(withSession(context.active(), currentSession().id), () => listAll()),
-    ),
-  );
+    );
+  });
   server.setRequestHandler("tools/call", (request, ctx) => {
+    host = clientIdentity(requestClient(server, ctx)) ?? host;
     const asked = askRoots(request.params, ctx);
     if (asked !== undefined) {
       return asked;
@@ -733,7 +744,7 @@ export function createPlexusMcpServer(
     }
     const running = answering(await images.list().catch(() => []));
     const listings = await Promise.allSettled(
-      running.map((image) => listToolsOf(image.endpoint)),
+      running.map((image) => listToolsOf(image.endpoint, forHost())),
     );
     const forwarded = new Map<string, Tool>();
     const schemas: ListedSchemas = new Map();
@@ -767,7 +778,7 @@ export function createPlexusMcpServer(
     // Iceberg names a clone after its directory, and so does a user.
     const args = { repository: path.basename(root), location: root };
     try {
-      const result = await callToolOn(endpoint, "repository_attach", args, {});
+      const result = await callToolOn(endpoint, "repository_attach", args, forHost());
       const said = result.content.map((each) => (each.type === "text" ? each.text : "")).join("\n");
       return answers.projectAttached(root, said, result.isError === true);
     } catch (error) {
@@ -804,6 +815,7 @@ export function createPlexusMcpServer(
           return await callToolOn(endpoint, name, forwarded, {
             ...(inputSchema === undefined ? {} : { inputSchema }),
             signal,
+            ...forHost(),
           });
         } finally {
           // An answer faster than the listing waits a little for it.
@@ -814,7 +826,10 @@ export function createPlexusMcpServer(
       };
       // Given none, the refusal of a tool the image does not have asks the
       // image for its listing itself, waiting less than a tools/list does.
-      return forward(images, callOn, options.listTools, name, args, toolsOf);
+      const listToolsAt =
+        options.listTools ??
+        ((endpoint: Endpoint) => listTools(endpoint, { timeoutMs: answers.listingWaitMs, ...forHost() }) as Promise<Tool[]>);
+      return forward(images, callOn, listToolsAt, name, args, toolsOf);
     }
     const given = answers.lenientArguments(imageTool, args);
     const refusal = answers.checkArguments(imageTool, given);

@@ -312,6 +312,21 @@ describe("plexus mcp", () => {
     ]);
   });
 
+  it("names the host to the image in its own place, so that the image answers as it would that host", async () => {
+    const asked: unknown[] = [];
+    const { client, call, forwarded } = await connect(new FakeImages([row("dev", { port: 7001 })]), {}, undefined, {
+      listTools: async (_endpoint, options) => {
+        asked.push(options);
+        return [tool("class_search")];
+      },
+    });
+
+    await client.listTools();
+    await call("class_search", {});
+    expect(asked).toEqual([{ client: { name: "test", version: "1.0.0" } }]);
+    expect(forwarded.map(({ options }) => options.client)).toEqual([{ name: "test", version: "1.0.0" }]);
+  });
+
   it("forwards without a look where the images know the image that answers, and looks again after a failed call", async () => {
     const images = new FakeImages([row("dev", { port: 7001 })]);
     images.known = { name: "dev", endpoint: { url: "http://127.0.0.1:7009/", pid: 100 } };
@@ -735,7 +750,7 @@ describe("plexus mcp", () => {
       ].join("\n"),
     );
     expect(forwarded).toEqual([
-      { endpoint: { url: "http://127.0.0.1:7001/" }, name: "repository_attach", args: { repository: "hello-world", location: checkout }, options: {} },
+      { endpoint: { url: "http://127.0.0.1:7001/" }, name: "repository_attach", args: { repository: "hello-world", location: checkout }, options: { client: { name: "test", version: "1.0.0" } } },
     ]);
     // A disposable image is attached too; an image left stopped is not.
     await call("image_create", { image: "probe", disposable: true });
