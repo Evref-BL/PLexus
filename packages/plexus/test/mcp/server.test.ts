@@ -248,6 +248,7 @@ describe("plexus mcp", () => {
     expect(client.getInstructions()).toContain("Search these tools for any Pharo, Smalltalk, Tonel or .st work.");
     expect(client.getInstructions()).toContain("name the image in every call to its\ntools");
     expect(client.getInstructions()).toContain("do not call, stop or delete it unless the user says so");
+    expect(client.getInstructions()).toContain("A checkout takes one writer too");
     expect(tools.find((each) => each.name === "image_start")?.description).toContain("An image already running is left as it is.");
     const imageStop = tools.find((each) => each.name === "image_stop")!;
     expect(imageStop.description).toContain("without saving");
