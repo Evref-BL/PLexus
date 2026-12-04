@@ -317,6 +317,40 @@ describe("image_create, image_start, image_stop and image_delete", () => {
     ]);
   });
 
+  it("says what a copy is of, which MCP it holds, and that it holds the last save of an image a VM ran", () => {
+    expect(
+      render(created(row("work", { from: "/images/Work/Work.image", mcp: { source: "image", version: defaultPharoMcpVersion } }))),
+    ).toBe(`Created image work as a copy of /images/Work/Work.image, keeping its MCP (${defaultPharoMcpVersion}); image_start starts it.`);
+    expect(created(row("work", { from: "/images/Work/Work.image", mcp: pinned }), {}, { started: true }).summary).toBe(
+      `Created image work as a copy of /images/Work/Work.image, with MCP ${defaultPharoMcpVersion} loaded.`,
+    );
+    const answer = created({
+      ...row("old", { from: "/images/Old/Old.image", mcp: { source: "image", version: "3.0.0" } }),
+      sourceRunning: true,
+    });
+    expect(answer.warnings).toEqual([
+      "A VM runs /images/Old/Old.image: the copy holds what it last saved, not what it holds now.",
+      `Image old holds Pharo MCP 3.0.0, kept from the image it was copied from, and images are created with ${defaultPharoMcpVersion} now, so its tools may differ from the current ones. Updating MCP in the image it was copied from, and copying that again, brings them.`,
+    ]);
+    expect(created(row("mute", { from: "/i/M/M.image", mcp: { source: "image" } })).summary).toBe(
+      "Created image mute as a copy of /i/M/M.image, keeping its MCP, which does not say its version; image_start starts it.",
+    );
+    expect(created(row("mute", { from: "/i/M/M.image", mcp: { source: "image" } })).warnings).toEqual([
+      `Image mute holds a Pharo MCP that does not say its version, kept from the image it was copied from, and images are created with ${defaultPharoMcpVersion} now, so its tools may differ from the current ones. Updating MCP in the image it was copied from, and copying that again, brings them.`,
+    ]);
+    expect(created(row("new", { from: "/i/N/N.image", mcp: { source: "image", version: defaultPharoMcpVersion } })).warnings).toEqual([]);
+  });
+
+  it("says why a copy records nothing, and what makes it, by where its MCP came from", () => {
+    const enrolled = { enrolled: true };
+    expect(render(created(row("work", { from: "/i/W/W.image", mcp: { source: "image", version: "4.3.0" }, telemetry: { on: false, reason: "no-backend" } }), enrolled))).toContain(
+      "Image work does not record its calls: its MCP has no OpenTelemetry backend. Its MCP came with the image it was copied from: loading MCP's Telemetry group there and copying it again gives it one.",
+    );
+    expect(render(created(row("work", { from: "/i/W/W.image", mcp: pinned, telemetry: { on: false, reason: "load-failed", detail: "Preparing the copy failed: offline." } }), enrolled))).toContain(
+      "Image work does not record its calls: loading MCP with its Telemetry group failed in it (Preparing the copy failed: offline), so it was copied again without that group. Copying it again tries again.",
+    );
+  });
+
   it("says an image a start found running was already running, as a start would say the rest", () => {
     expect(render(started({ name: "p13", display: "headless", alreadyRunning: true }, row("p13", { mcp: pinned })))).toBe(
       "Image p13 was already running.",
@@ -440,7 +474,7 @@ describe("checkArguments", () => {
     [
       "image_create",
       { extra: 1, template: 3 },
-      "image is required. template must be string, not integer. extra is not accepted here; expected one of category, display, disposable, fresh, image, start, template.",
+      "image is required. template must be string, not integer. extra is not accepted here; expected one of category, display, disposable, fresh, from, image, start, template.",
     ],
   ])("%s %j", (name, args, violations) => {
     expect(checkArguments(tool(name), args)).toBe(

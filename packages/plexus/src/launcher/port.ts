@@ -57,6 +57,11 @@ export interface LauncherPort {
   deleteLaunchLogs(input: { image: string }): Promise<void>;
   /** The VMs running an image of the store. */
   listProcesses(): Promise<LauncherResult<{ processes: LauncherProcess[] }>>;
+  /**
+   * Whether a VM on this host runs this image file, wherever it is: read from
+   * the process list, never acted on.
+   */
+  runsImageFile(imagePath: string): Promise<boolean>;
   /** Kills a VM among those `listProcesses` sees, or one this port started. */
   killProcess(input: { pid: number }): Promise<LauncherResult>;
 }
@@ -99,8 +104,20 @@ export function openLauncherPort(home: string): LauncherPort {
     }
   };
 
+  // A process list that cannot be read says nothing runs it: the copy then
+  // warns of nothing, and still refuses one saved while it was copied.
+  const runsImageFile: LauncherPort["runsImageFile"] = async (imagePath) => {
+    const entry = { name: path.basename(imagePath, ".image"), directory: path.dirname(imagePath), imagePath };
+    try {
+      return processesOfImages([entry], await listNativeProcesses()).length > 0;
+    } catch {
+      return false;
+    }
+  };
+
   return {
     catalog,
+    runsImageFile,
     createImage: async (input) => {
       let template: CatalogTemplate | undefined;
       for (const refresh of [false, true]) {

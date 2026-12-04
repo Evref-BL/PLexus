@@ -69,6 +69,87 @@ describe("the preparation script", () => {
   });
 });
 
+describe("the preparation of a copy", () => {
+  const copy = (script?: string, more: { attaches?: string } = {}) =>
+    prepareScript({
+      kind: "copy",
+      sources: ["/images/It's", "/private/images/It's"],
+      pin: { version: "3.7.0" },
+      ...(script === undefined ? {} : { script }),
+      ...(more.attaches === undefined ? {} : { attaches: more.attaches }),
+    });
+
+  it("points the clones of the directory copied at the copy's, as given or as its real path, and forgets the others", () => {
+    const source = copy();
+    expect(source).toContain("sources := { '/images/It''s' asFileReference. '/private/images/It''s' asFileReference }.");
+    expect(source).toContain("copied := sources detect: [ :one | one = location or: [ one contains: location ] ] ifNone: [ nil ].");
+    expect(source).toContain("target := copied ifNotNil: [ here resolve: (location relativeTo: copied) ].");
+    // A clone left out of the copy, or one whose .git is another's, is forgotten rather than pointed at.
+    expect(source).toContain("(target notNil and: [ (target / '.git') isDirectory ])");
+    expect(source).toContain("ifTrue: [ each location: target ]");
+    expect(source).toContain("ifFalse: [ (here contains: location) ifFalse: [ class registry remove: each ifAbsent: [ ] ] ]");
+    expect(source.indexOf("class registry copy do: [ :each |")).toBeLessThan(source.indexOf("repositoriesBefore := "));
+  });
+
+  it("stops the servers saved running, and makes the local directory and package cache the copy's, before anything else", () => {
+    const source = copy();
+    const order = [
+      "class managedServers copy do: [ :each | [ each stop ] on: Error do: [ :error | nil ] ]",
+      "class classVarNamed: #UserLocalDirectory put: nil",
+      "(class respondsTo: #reset) ifTrue: [ class reset ]",
+      "shareRepositoriesBetweenImages: false",
+      "class registry copy do: [ :each |",
+      "Smalltalk snapshot: true andQuit: true",
+    ].map((part) => source.indexOf(part));
+    expect(order.every((index) => index >= 0)).toBe(true);
+    expect([...order].sort((left, right) => left - right)).toEqual(order);
+  });
+
+  it("forgets a repository named like the one attached once started, and names its clone in the copy to delete", () => {
+    expect(copy()).not.toContain("each name =");
+    const source = copy(undefined, { attaches: "it's-project" });
+    const order = [
+      "class registry copy do: [ :each |",
+      "(class registry select: [ :each | each name = 'it''s-project' ]) do: [ :each |",
+      "class registry remove: each ifAbsent: [ ].",
+      "(here contains: place asFileReference) ifTrue: [ clones add: place asFileReference fullName ]",
+      "repositoriesBefore := ",
+    ].map((part) => source.indexOf(part));
+    expect(order.every((index) => index >= 0)).toBe(true);
+    expect([...order].sort((left, right) => left - right)).toEqual(order);
+  });
+
+  it("refuses an MCP older than 2.0.0, which never says the port it serves on", () => {
+    const source = copy();
+    expect(source).toContain("class includesSelector: #initializeServerSocket");
+    expect(source).toContain("Error signal: 'its MCP is older than 2.0.0");
+    expect(source.indexOf("#initializeServerSocket")).toBeLessThan(source.indexOf("Metacello new"));
+  });
+
+  it("loads the pinned MCP only when the image has none, forgets that load's clones, and says which MCP it holds", () => {
+    const source = copy();
+    const order = [
+      "(Smalltalk globals includesKey: #MCP) ifFalse: [",
+      "commitish: 'v3.7.0'",
+      "loaded := true ].",
+      "loaded ifTrue: [",
+      "(class registry reject: [ :each | repositoriesBefore includes: each ]) do: [ :each |",
+      "nextPutAll: 'mcp.loaded='; nextPutAll: loaded printString",
+      "((Smalltalk globals at: #MCP) class includesSelector: #version) ifTrue: [",
+      "Smalltalk snapshot: true andQuit: true",
+    ].map((part) => source.indexOf(part));
+    expect(order.every((index) => index >= 0)).toBe(true);
+    expect([...order].sort((left, right) => left - right)).toEqual(order);
+  });
+
+  it("files a script in instead of that load", () => {
+    const source = copy("/load.st");
+    expect(source).toContain("  '/load.st' asFileReference fileIn.");
+    expect(source).not.toContain("Metacello new");
+    expect(source).toContain("shareRepositoriesBetweenImages: false");
+  });
+});
+
 describe("the user's stored settings", () => {
   const off = "(class respondsTo: #shareRepositoriesBetweenImages:) ifTrue: [ class shareRepositoriesBetweenImages: false ]";
 

@@ -81,7 +81,7 @@ function cleanName(name: string, length: number): string {
  * that a project whose directory is gone still has the scope it had. In
  * lower case where case does not count in a path.
  */
-function canonicalPath(directory: string): string {
+export function canonicalPath(directory: string): string {
   let existing = path.resolve(directory);
   const rest: string[] = [];
   let real: string | undefined;

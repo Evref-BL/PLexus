@@ -40,20 +40,26 @@ export type ImageState = "creating" | "unfinished" | "stopped" | "starting" | "r
  *   to enroll images in OpenTelemetry;
  * - `base-failed`: the base holding MCP's `Telemetry` group could not be
  *   built, so it is a copy of the base without it;
+ * - `load-failed`: loading MCP with its `Telemetry` group failed in a copy
+ *   of another image, so the image was copied again without that group;
  * - `no-backend`: its MCP has no OpenTelemetry backend;
  * - `switch-failed`: its MCP server did not switch to that backend when it
  *   started.
  */
-export type TelemetryOffReason = "not-asked" | "base-failed" | "no-backend" | "switch-failed";
+export type TelemetryOffReason = "not-asked" | "base-failed" | "load-failed" | "no-backend" | "switch-failed";
 
 /** Whether an image records its calls through OpenTelemetry; when not, why, and the failure's own words for one that failed. */
 export type ImageTelemetry = { on: true } | { on: false; reason?: TelemetryOffReason; detail?: string };
 
 /**
- * How MCP got into an image: the pinned release, or a script, which every
- * start files in again when `everyStart` says so.
+ * How MCP got into an image: the pinned release, a script, which every start
+ * files in again when `everyStart` says so, or the image it was copied from,
+ * whose MCP it kept: its version when that MCP says it.
  */
-export type ImageMcp = { source: "pin"; version: string } | { source: "script"; script: string; everyStart?: true };
+export type ImageMcp =
+  | { source: "pin"; version: string }
+  | { source: "script"; script: string; everyStart?: true }
+  | { source: "image"; version?: string };
 
 /** One image, as observed when asked. */
 export interface ImageInfo {
@@ -71,6 +77,8 @@ export interface ImageInfo {
   /** Why an `unreachable` image takes no calls, in words for a person. */
   endpointProblem?: string;
   template?: string;
+  /** The image file of the image it was copied from, for a copy. */
+  from?: string;
   /** As Pharo says it: `14.0`. */
   pharoVersion?: string;
   mcp?: ImageMcp;
@@ -96,7 +104,12 @@ export interface ImageInfo {
  * took. `olderBuild` says why it holds an earlier build of its template than
  * the template's archive has now: building from that one failed.
  */
-export type CreateResult = ImageInfo & { seconds: number; olderBuild?: string };
+export type CreateResult = ImageInfo & {
+  seconds: number;
+  olderBuild?: string;
+  /** For a copy: a VM ran the image copied, so the copy holds what it last saved. */
+  sourceRunning?: true;
+};
 
 /** The time range `Images.logs` reads: either end left out is open. */
 export interface LogsOptions {
@@ -188,6 +201,21 @@ export interface CreateOptions {
   template?: string;
   /** Resolved from the template list when absent. */
   category?: string;
+  /**
+   * An image to copy instead of a template: the path of its image file or of
+   * the directory holding it, such as a Pharo Launcher image, or the name of
+   * an image of this scope. The copy keeps an MCP the image has, and gets the
+   * pinned one otherwise; the image copied is only read. Takes no template,
+   * category or `fresh`.
+   */
+  from?: string;
+  /**
+   * For a copy: the name of a repository attached to it once started, such
+   * as the project's checkout. A repository of that name the image copied
+   * has registered is forgotten in the copy, and its clone there deleted, so
+   * that the attach takes its place.
+   */
+  attaches?: string;
   /** Filed in instead of loading the pinned MCP; relative to the working directory. */
   script?: string;
   /** File the script in at every start as well. */

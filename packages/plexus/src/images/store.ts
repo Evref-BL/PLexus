@@ -177,22 +177,26 @@ export type McpSource = NonNullable<ImageInfo["mcp"]>;
 export function writeCreated(
   files: ImageFiles,
   created: {
-    template: string;
-    category: string;
+    template?: string;
+    category?: string;
     mcp: McpSource;
     plexus: string;
     at: Date;
     telemetry?: ImageTelemetry;
     disposable?: boolean;
+    from?: string;
   },
 ): void {
   writeProperties(files.created, {
-    template: created.template,
-    category: created.category,
+    ...(created.template === undefined ? {} : { template: created.template }),
+    ...(created.category === undefined ? {} : { category: created.category }),
+    ...(created.from === undefined ? {} : { from: created.from }),
     mcp:
       created.mcp.source === "pin"
         ? `pin:${created.mcp.version}`
-        : `script:${created.mcp.script}`,
+        : created.mcp.source === "script"
+          ? `script:${created.mcp.script}`
+          : `image:${created.mcp.version ?? ""}`,
     plexus: created.plexus,
     created: created.at.toISOString(),
     ...(created.telemetry === undefined ? {} : telemetryProperties(created.telemetry)),
@@ -212,7 +216,7 @@ export function telemetryProperties(telemetry: ImageTelemetry): Record<string, s
   };
 }
 
-const offReasons: readonly TelemetryOffReason[] = ["not-asked", "base-failed", "no-backend", "switch-failed"];
+const offReasons: readonly TelemetryOffReason[] = ["not-asked", "base-failed", "load-failed", "no-backend", "switch-failed"];
 
 /** What `telemetryProperties` wrote, or nothing when the properties say neither on nor off. */
 export function telemetryOf(properties: Record<string, string> | undefined): ImageTelemetry | undefined {
@@ -239,6 +243,10 @@ export function mcpSourceOf(value: string | undefined): McpSource | undefined {
   }
   if (value?.startsWith("script:")) {
     return { source: "script", script: value.slice("script:".length) };
+  }
+  if (value?.startsWith("image:")) {
+    const version = value.slice("image:".length);
+    return version === "" ? { source: "image" } : { source: "image", version };
   }
   return undefined;
 }

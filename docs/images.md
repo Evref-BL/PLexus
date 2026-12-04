@@ -151,3 +151,43 @@ in once instead, which is how an image gets MCP from a checkout or an older
 Pharo gets a version that loads on it. With `--every-start` as well, every
 start files the script in again before the server starts, so an image follows
 the checkout it loads from.
+
+## Copies of other images
+
+`create` with `from` copies an image rather than a template: a Pharo
+Launcher image, any directory that holds one, or an image of the same scope,
+named by its `.image` file, its directory (`~` and links allowed), or its
+name. The image copied is only read, never written, started, stopped or
+saved.
+
+- **Which image**: the file given; in a directory, the image named after
+  it, as Pharo Launcher names it beside the images "Save as" leaves there,
+  else the only one. A directory holding several, none named after it, is
+  refused, naming them.
+- **What is copied**: the whole directory when it is named after the image,
+  as Pharo Launcher's and PLexus's are, but a `plexus` folder and the other
+  images; otherwise, such as a download folder or a checkout, only the
+  image's own files: image, changes, `.sources`, `pharo.version`,
+  `meta-inf.ston` and `pharo-local`. A link is copied as what it leads to,
+  so the copy writes only its own files. Files are cloned where the
+  filesystem can.
+- **What is refused first**: a 32-bit image, one whose Pharo version nothing
+  says (its `pharo.version`, its `meta-inf.ston`, its template), one older
+  than Pharo 10, one PLexus has not finished creating, and a directory that
+  holds PLexus's own home. A copy takes no template, category or `fresh`.
+- **An image a VM runs** is copied as it was last saved, and the answer says
+  so. One saved while it was copied is refused, and nothing is kept.
+- **In the copy**, before it is saved: the servers the image was saved
+  running are stopped, so the copy never serves on its ports; its local
+  directory and package cache are its own; repositories whose clone was
+  copied point at the copy's clone, and the others, which other images may
+  use, are forgotten. A repository named like the checkout `image_create`
+  attaches is forgotten too, so the checkout takes its place.
+- **MCP**: an MCP the image has is kept, and recorded with its version when
+  it says one; the answer warns when it is not the pinned release. One older
+  than 2.0.0, which never says the port it serves on, is refused. An image
+  without one gets the pinned release, as a base does; when its `Telemetry`
+  group fails to load, the image is copied again without it (`load-failed`).
+  `--script` files a script in instead, as for a template.
+- **Its record** names the image copied (`from`), and the template that
+  image recorded, if any.
