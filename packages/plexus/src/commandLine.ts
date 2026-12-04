@@ -188,12 +188,17 @@ function plexusTelemetry(env: NodeJS.ProcessEnv): boolean {
   return /^(1|true)$/i.test(env.PLEXUS_TELEMETRY?.trim() ?? "");
 }
 
-function imagesOptions(parsed: Parsed, env: NodeJS.ProcessEnv, usage: string): InternalImagesOptions {
+function imagesOptions(
+  parsed: Parsed,
+  env: NodeJS.ProcessEnv,
+  usage: string,
+  host: HostToAsk = "none",
+): InternalImagesOptions {
   if (parsed.values.get("home")?.trim() === "") {
     throw new UsageError("--home needs a directory", usage);
   }
   const home = parsed.values.get("home") ?? env.PLEXUS_HOME;
-  const given = projectGiven(parsed, env, usage);
+  const given = projectGiven(parsed, env, usage, host);
   const named = parsed.values.get("scope") ?? env.PLEXUS_SCOPE;
   const project = named === undefined ? given?.() : undefined;
   const scope = named ?? (project === undefined ? undefined : scopeOfProject(project));
@@ -209,11 +214,24 @@ function imagesOptions(parsed: Parsed, env: NodeJS.ProcessEnv, usage: string): I
 }
 
 /**
+ * Whether a command has a host to ask for the project: `plexus mcp` has, and
+ * learns the project from it when the command line gives none.
+ */
+type HostToAsk = "host" | "none";
+
+/**
  * How the command line gives the project directory, read only when the scope
  * is taken from it: as --project, or as the environment variable --project-env
- * names, which a host sets in the server's environment.
+ * names, which a host sets in the server's environment. A command with a host
+ * to ask takes a variable the host left unset or empty as no project given,
+ * since that host does not name the project this way.
  */
-function projectGiven(parsed: Parsed, env: NodeJS.ProcessEnv, usage: string): (() => string) | undefined {
+function projectGiven(
+  parsed: Parsed,
+  env: NodeJS.ProcessEnv,
+  usage: string,
+  host: HostToAsk = "none",
+): (() => string) | undefined {
   const project = parsed.values.get("project");
   const variable = parsed.values.get("project-env");
   if (project !== undefined && variable !== undefined) {
@@ -223,9 +241,21 @@ function projectGiven(parsed: Parsed, env: NodeJS.ProcessEnv, usage: string): ((
     return () => projectDirectory(project, usage);
   }
   if (variable !== undefined) {
+    if (host === "host" && variableNamesNoProject(variable, env)) {
+      return undefined;
+    }
     return () => projectInEnvironment(variable, env, usage);
   }
   return undefined;
+}
+
+/** Whether the variable --project-env names is a name the host left unset or empty. */
+function variableNamesNoProject(variable: string, env: NodeJS.ProcessEnv): boolean {
+  if (variable.trim() === "" || /[/\\]/.test(variable)) {
+    return false;
+  }
+  const project = env[variable];
+  return typeof project !== "string" || project.trim() === "";
 }
 
 /**
@@ -374,9 +404,9 @@ export async function runCli(
         io.stdout(`${commandHelp(mcpCommand)}\n`);
         return 0;
       }
-      const options = imagesOptions(parsed, io.env, mcpCommand.usage);
+      const options = imagesOptions(parsed, io.env, mcpCommand.usage, "host");
       const { scope, earlierScope, ...everyScope } = options;
-      const project = projectToAttach(projectGiven(parsed, io.env, mcpCommand.usage));
+      const project = projectToAttach(projectGiven(parsed, io.env, mcpCommand.usage, "host"));
       const display = displayDefault(io.env, mcpCommand.usage);
       // Given no scope, the server learns its project, and so its images,
       // from the host.

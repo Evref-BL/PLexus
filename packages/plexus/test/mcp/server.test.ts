@@ -1690,6 +1690,45 @@ describe("plexus mcp learning its project from the host", () => {
     expect(failing.asked()).toBe(1);
   });
 
+  it("has its tools require the project while the host declares no roots, and drop it once known", async () => {
+    const project = projectDirectory("HelloWorld");
+    fs.mkdirSync(project);
+    const { client, call, listChanged } = await connectLearning();
+
+    const asking = (await client.listTools()).tools;
+    expect(asking.map((each) => each.name)).toEqual(imageToolNames);
+    for (const each of asking) {
+      expect(each.inputSchema.properties?.project, each.name).toEqual(expect.objectContaining({ type: "string" }));
+      expect(each.inputSchema.required, each.name).toContain("project");
+    }
+    expect((await call("image_list", { project })).isError).toBeUndefined();
+    expect(await listChanged()).toBe(1);
+    for (const each of (await client.listTools()).tools) {
+      expect(each.inputSchema.properties?.project, each.name).toBeUndefined();
+      expect(each.inputSchema.required ?? [], each.name).not.toContain("project");
+    }
+  });
+
+  it("shows the project argument to a host with roots only once they name no directory", async () => {
+    const project = projectDirectory("HelloWorld");
+    fs.mkdirSync(project);
+    const answering = await connectLearning([pathToFileURL(project).href]);
+    const declaresProject = async (client: Client) =>
+      (await client.listTools()).tools.some((each) => each.inputSchema.properties?.project !== undefined);
+    expect(await declaresProject(answering.client)).toBe(false);
+    await answering.call("image_list");
+    expect(await declaresProject(answering.client)).toBe(false);
+
+    const missing = await connectLearning([pathToFileURL(projectDirectory("Missing")).href]);
+    expect(await declaresProject(missing.client)).toBe(false);
+    expect(textOf(await missing.call("image_list"))).toBe(texts.noProject());
+    expect(await missing.listChanged()).toBe(1);
+    expect(await declaresProject(missing.client)).toBe(true);
+    expect((await missing.call("image_list", { project })).isError).toBeUndefined();
+    expect(await missing.listChanged()).toBe(2);
+    expect(await declaresProject(missing.client)).toBe(false);
+  });
+
   it("attaches the checkout holding the project it learned to an image it creates", async () => {
     const checkout = projectDirectory("hello-world");
     fs.mkdirSync(path.join(checkout, ".git"), { recursive: true });

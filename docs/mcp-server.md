@@ -15,9 +15,12 @@ variable instead, with `--project-env`:
 { "mcpServers": { "plexus": { "command": "plexus", "args": ["mcp", "--project-env", "PROJECT_DIR"] } } }
 ```
 
-An empty `--project`, one holding a `${...}` variable the host did not
-expand, or a `--project-env` variable the host did not set, is refused and the
-server does not start, rather than give every project the same scope.
+An empty `--project`, or one holding a `${...}` variable the host did not
+expand, is refused and the server does not start, rather than give every
+project the same scope. So is a `--project-env` variable holding one. A
+`--project-env` variable the host did not set, or left empty, gives no
+project: a host that does not name the project this way is asked, as below.
+Other commands, with no host to ask, refuse it.
 
 Given neither, nor a scope (`--scope`, `PLEXUS_SCOPE`), the server learns the
 project from the host at the first call to a tool:
@@ -29,6 +32,9 @@ project from the host at the first call to a tool:
 
 The session keeps the project it learned, and refuses a `project` naming
 another directory. Until it knows one, the server lists only its own tools.
+They require `project` while the host declares no roots, or once its roots
+named no directory, and the host is told when that changes: a host whose roots
+answer never sees the argument.
 
 It offers `image_templates`, `image_create`, `image_start`, `image_stop`,
 `image_delete` and `image_list`, followed by the tools of every image in scope

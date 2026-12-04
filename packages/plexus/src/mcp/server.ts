@@ -161,6 +161,24 @@ const namesProperty = {
   description: "The image's name, or several.",
 } as const;
 
+/** The project a call names while the server does not know it. */
+const projectProperty = {
+  type: "string",
+  description: "The absolute path of the directory you work in, which this server needs until it knows it.",
+} as const;
+
+/** The image tools, each requiring the project. */
+function askingForProject(tools: Tool[]): Tool[] {
+  return tools.map((tool) => ({
+    ...tool,
+    inputSchema: {
+      ...tool.inputSchema,
+      properties: { ...tool.inputSchema.properties, project: projectProperty },
+      required: [...(tool.inputSchema.required ?? []), "project"],
+    },
+  }));
+}
+
 function schema(
   properties: Record<string, object>,
   required: string[] = [],
@@ -474,6 +492,9 @@ export function createPlexusMcpServer(
   // Whether the host was asked for its roots, which it is only once: an
   // answer that fails or names no directory leaves the project to the call.
   let rootsAsked = false;
+  // Whether that answer named no directory, so that the image tools declare
+  // the project the calls must then give.
+  let rootsGaveNone = false;
   const ownTools = imageToolsStarting(options.display ?? "headless");
   // The forwarding answers what the image sent, which is what the protocol says.
   const listToolsOf =
@@ -628,7 +649,7 @@ export function createPlexusMcpServer(
   server.setRequestHandler("tools/list", (request, ctx) => {
     host = clientIdentity(requestClient(server, ctx)) ?? host;
     return context.with(contextFromMeta(request.params?._meta), () =>
-      context.with(withSession(context.active(), currentSession().id), () => listAll()),
+      context.with(withSession(context.active(), currentSession().id), () => listAll(asksForProject(ctx))),
     );
   });
   server.setRequestHandler("tools/call", (request, ctx) => {
@@ -641,6 +662,23 @@ export function createPlexusMcpServer(
       servedCall(request.params, ctx, () => call(request.params, ctx.mcpReq.signal)),
     );
   });
+
+  /**
+   * Whether the image tools ask for the project: while the server learns it
+   * and the host declares no roots, or its roots named no directory. A host
+   * whose roots answer never sees the argument.
+   */
+  function asksForProject(ctx: ServerContext): boolean {
+    return learning && served.current === undefined && (rootsGaveNone || requestCapabilities(server, ctx)?.roots === undefined);
+  }
+
+  /** Records that the host's roots named no directory, and tells it its tools now ask for the project. */
+  function noRootGiven(): void {
+    if (!rootsGaveNone) {
+      rootsGaveNone = true;
+      void toolListChanged().catch(() => undefined);
+    }
+  }
 
   /** Serves the project in `directory` from now on, and tells the host its tools may have changed. */
   function serveProject(directory: string): void {
@@ -673,6 +711,7 @@ export function createPlexusMcpServer(
     }
     if (ctx.mcpReq.inputResponses === undefined) {
       if (rootsAsked) {
+        noRootGiven();
         return undefined;
       }
       rootsAsked = true;
@@ -684,10 +723,11 @@ export function createPlexusMcpServer(
         const named = projectDirectoryNamed(root.uri);
         if ("directory" in named) {
           serveProject(named.directory);
-          break;
+          return undefined;
         }
       }
     }
+    noRootGiven();
     return undefined;
   }
 
@@ -710,7 +750,8 @@ export function createPlexusMcpServer(
   }
 
   /**
-   * The arguments a tool declares: an image tool's schema's, or, for an
+   * The arguments a tool declares: an image tool's schema's, and `project`
+   * while the server learns its project, or, for an
    * image's tool, `image` and those the image the call went to listed for it,
    * or any image listed when it went to none. Unknown, for an image's tool,
    * while no listing it could be in is known.
@@ -718,7 +759,8 @@ export function createPlexusMcpServer(
   function declaredArguments(name: string, image: string | undefined): Set<string> | undefined {
     const own = imageTools.find((each) => each.name === name);
     if (own !== undefined) {
-      return new Set(Object.keys(own.inputSchema.properties ?? {}));
+      // A server learning its project takes it from any image tool's call.
+      return new Set([...Object.keys(own.inputSchema.properties ?? {}), ...(learning ? ["project"] : [])]);
     }
     const listing = image === undefined ? undefined : listedSchemas.get(image);
     const schemas = image === undefined ? [...listedSchemas.values()] : listing === undefined ? [] : [listing];
@@ -809,11 +851,11 @@ export function createPlexusMcpServer(
       .finally(() => callEnded(call.session));
   }
 
-  async function listAll(): Promise<{ tools: Tool[] }> {
+  async function listAll(asksProject: boolean): Promise<{ tools: Tool[] }> {
     // Until the server knows its project, no image is its own.
     const images = served.current?.images;
     if (images === undefined) {
-      return { tools: ownTools };
+      return { tools: asksProject ? askingForProject(ownTools) : ownTools };
     }
     const running = answering(await images.list().catch(() => []));
     const listings = await Promise.allSettled(
