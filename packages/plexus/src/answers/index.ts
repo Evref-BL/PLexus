@@ -204,7 +204,7 @@ function telemetrySaid(
   }
   return telemetry.on
     ? { fields: [["telemetry", endpointNamed === false ? texts.recordedNotSent() : "on"]], warnings: [] }
-    : { fields: [], warnings: [texts.recordsNothing(row.name, telemetry, row.mcp?.source !== "script")] };
+    : { fields: [], warnings: [texts.recordsNothing(row.name, telemetry, row.mcp?.source)] };
 }
 
 function warningsOf(row: ImageInfo): string[] {
@@ -349,6 +349,8 @@ export function created(
   result: Pick<ImageInfo, "name" | "mcp" | "telemetry" | "disposable" | "template" | "from"> & {
     olderBuild?: string;
     sourceRunning?: true;
+    linksLeftOut?: string[];
+    imageFilesOnly?: string;
   },
   enrollment: Enrollment = {},
   how: { template?: string; started?: boolean } = {},
@@ -369,6 +371,8 @@ export function created(
     fields: said.fields,
     warnings: [
       ...(result.sourceRunning === true && result.from !== undefined ? [texts.copiedWhileRunning(result.from)] : []),
+      ...(result.imageFilesOnly === undefined ? [] : [texts.imageFilesOnly(result.name, result.imageFilesOnly)]),
+      ...(result.linksLeftOut === undefined ? [] : [texts.linksLeftOut(result.name, result.linksLeftOut)]),
       ...(keptOlder(result) === undefined ? [] : [texts.keptOlderMcp([result.name], keptOlder(result)!, defaultPharoMcpVersion)]),
       ...(result.olderBuild === undefined ? [] : [texts.olderBuild(result.name, result.template, result.olderBuild)]),
       ...said.warnings,

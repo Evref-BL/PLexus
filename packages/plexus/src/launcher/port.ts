@@ -104,9 +104,15 @@ export function openLauncherPort(home: string): LauncherPort {
     }
   };
 
+  // A process list that cannot be read says nothing runs it: the copy then
+  // warns of nothing, and still refuses one saved while it was copied.
   const runsImageFile: LauncherPort["runsImageFile"] = async (imagePath) => {
     const entry = { name: path.basename(imagePath, ".image"), directory: path.dirname(imagePath), imagePath };
-    return processesOfImages([entry], await listNativeProcesses()).length > 0;
+    try {
+      return processesOfImages([entry], await listNativeProcesses()).length > 0;
+    } catch {
+      return false;
+    }
   };
 
   return {

@@ -40,11 +40,13 @@ export type ImageState = "creating" | "unfinished" | "stopped" | "starting" | "r
  *   to enroll images in OpenTelemetry;
  * - `base-failed`: the base holding MCP's `Telemetry` group could not be
  *   built, so it is a copy of the base without it;
+ * - `load-failed`: MCP's `Telemetry` group failed to load in a copy of
+ *   another image, so the image was copied again without it;
  * - `no-backend`: its MCP has no OpenTelemetry backend;
  * - `switch-failed`: its MCP server did not switch to that backend when it
  *   started.
  */
-export type TelemetryOffReason = "not-asked" | "base-failed" | "no-backend" | "switch-failed";
+export type TelemetryOffReason = "not-asked" | "base-failed" | "load-failed" | "no-backend" | "switch-failed";
 
 /** Whether an image records its calls through OpenTelemetry; when not, why, and the failure's own words for one that failed. */
 export type ImageTelemetry = { on: true } | { on: false; reason?: TelemetryOffReason; detail?: string };
@@ -107,6 +109,10 @@ export type CreateResult = ImageInfo & {
   olderBuild?: string;
   /** For a copy: a VM ran the image copied, so the copy holds what it last saved. */
   sourceRunning?: true;
+  /** For a copy: the links in the directory copied it left out, leading outside it or nowhere. */
+  linksLeftOut?: string[];
+  /** For a copy: the image's directory was not named after it, so only the image's own files were copied. */
+  imageFilesOnly?: string;
 };
 
 export interface StartResult {
@@ -154,6 +160,13 @@ export interface CreateOptions {
    * category or `fresh`.
    */
   from?: string;
+  /**
+   * For a copy: the name of a repository attached to it once started, such
+   * as the project's checkout. A repository of that name the image copied
+   * has registered is forgotten in the copy, and its clone there deleted, so
+   * that the attach takes its place.
+   */
+  attaches?: string;
   /** Filed in instead of loading the pinned MCP; relative to the working directory. */
   script?: string;
   /** File the script in at every start as well. */

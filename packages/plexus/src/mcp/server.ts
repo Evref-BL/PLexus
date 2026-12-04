@@ -43,7 +43,7 @@ import {
   withSession,
   withTraceContext,
 } from "../telemetry/trace.js";
-import type { Display, Endpoint, ImageInfo, ImageTelemetry } from "../types.js";
+import type { Display, Endpoint, ImageInfo, ImageMcp, ImageTelemetry } from "../types.js";
 import { plexusVersion } from "../version.js";
 import { checkoutHolding } from "./checkout.js";
 
@@ -843,14 +843,19 @@ export function createPlexusMcpServer(
    * it, and says how it went: an attach the image refuses leaves the image as
    * it is. Nothing without a project, or for one outside any checkout.
    */
-  async function attachProject(endpoint: Endpoint): Promise<answers.ToolAnswer | undefined> {
+  function projectCheckout(): string | undefined {
     const project = served.current?.project;
-    const root = project === undefined ? undefined : checkoutHolding(project);
+    return project === undefined ? undefined : checkoutHolding(project);
+  }
+
+  async function attachProject(endpoint: Endpoint, mcp?: ImageMcp): Promise<answers.ToolAnswer | undefined> {
+    const root = projectCheckout();
     if (root === undefined) {
       return undefined;
     }
-    // Iceberg names a clone after its directory, and so does a user.
-    const args = { repository: path.basename(root), location: root };
+    // MCP before 4.0.0, which says no version and a copy may keep, takes the repository's name as name.
+    const named = mcp?.source === "image" && mcp.version === undefined ? "name" : "repository";
+    const args = { [named]: checkoutRepository(root), location: root };
     try {
       const result = await callToolOn(endpoint, "repository_attach", args, forHost());
       const said = result.content.map((each) => (each.type === "text" ? each.text : "")).join("\n");
@@ -915,7 +920,7 @@ export function createPlexusMcpServer(
       const answer = await answerImageTool(images, name, args, {
         enrolled: options.telemetry === true,
         ...(options.endpointNamed === undefined ? {} : { endpointNamed: options.endpointNamed }),
-      }, startedHere, { ...serving, imagesIn: options.imagesIn, ...(options.display === undefined ? {} : { display: options.display }) }, launched, attachProject);
+      }, startedHere, { ...serving, imagesIn: options.imagesIn, ...(options.display === undefined ? {} : { display: options.display }) }, launched, { checkout: projectCheckout, attach: attachProject });
       if (
         name === "image_start" ||
         name === "image_stop" ||
@@ -980,6 +985,17 @@ export async function stopDisposables(images: ImagesApi, launched: Launched): Pr
   await Promise.allSettled(ours.map((row) => images.stop(row.name)));
 }
 
+/** The checkout holding the project, if any, and its attach to an image just started. */
+interface ProjectCheckout {
+  checkout: () => string | undefined;
+  attach: (endpoint: Endpoint, mcp?: ImageMcp) => Promise<answers.ToolAnswer | undefined>;
+}
+
+/** The repository name a checkout is attached under: Iceberg names a clone after its directory, and so does a user. */
+function checkoutRepository(root: string): string {
+  return path.basename(root);
+}
+
 /** Runs an image tool whose arguments keep its schema, and says what it did. */
 async function answerImageTool(
   images: ImagesApi,
@@ -989,7 +1005,7 @@ async function answerImageTool(
   startedHere: Set<string>,
   scopes: Pick<PlexusMcpServerOptions, "scope" | "earlierScope" | "imagesIn" | "display">,
   launched: Launched,
-  attachProject: (endpoint: Endpoint) => Promise<answers.ToolAnswer | undefined> = async () => undefined,
+  project: ProjectCheckout = { checkout: () => undefined, attach: async () => undefined },
 ): Promise<answers.ToolAnswer> {
   const image = args.image as string;
   const display = (args.display as Display | undefined) ?? scopes.display;
@@ -997,10 +1013,12 @@ async function answerImageTool(
     case "image_templates":
       return answers.templates(await images.templates());
     case "image_create": {
+      const checkout = args.from === undefined || args.start === false ? undefined : project.checkout();
       const result = await images.create(image, {
         ...(args.template === undefined ? {} : { template: args.template as string }),
         ...(args.category === undefined ? {} : { category: args.category as string }),
         ...(args.from === undefined ? {} : { from: args.from as string }),
+        ...(checkout === undefined ? {} : { attaches: checkoutRepository(checkout) }),
         ...(args.disposable === true ? { disposable: true } : {}),
         ...(args.fresh === true ? { fresh: true } : {}),
       });
@@ -1022,7 +1040,7 @@ async function answerImageTool(
         );
       }
       const both = answers.both(created, started.answer);
-      const attached = await attachProject(started.endpoint);
+      const attached = await project.attach(started.endpoint, result.mcp);
       return attached === undefined ? both : answers.both(both, attached);
     }
     case "image_start":

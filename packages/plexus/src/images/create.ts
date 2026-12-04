@@ -64,10 +64,13 @@ export async function create(
       ...(script === undefined ? {} : { script }),
       everyStart: options.everyStart === true,
       disposable: options.disposable === true,
+      ...(given(options.attaches) === undefined ? {} : { attaches: options.attaches! }),
     });
     return {
       ...describe(context, files, []),
       ...(copied.sourceRunning ? { sourceRunning: true as const } : {}),
+      ...(copied.leftOut.length === 0 ? {} : { linksLeftOut: copied.leftOut }),
+      ...(copied.imageFilesOnly === undefined ? {} : { imageFilesOnly: copied.imageFilesOnly }),
       fromBase: false,
       seconds: Math.round((context.now() - startedAt) / 100) / 10,
     };

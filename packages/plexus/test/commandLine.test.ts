@@ -253,7 +253,7 @@ describe("plexus", () => {
   it("explains itself and each command", async () => {
     const cli = harness();
     expect(await cli.run("--help")).toBe(0);
-    expect(cli.stdout()).toContain("plexus image create <name> [--template <t> [--category <c>] | --from <image>]");
+    expect(cli.stdout()).toContain("plexus image create <name> [--template <t> [--category <c>] [--fresh] | --from <image>]");
     expect(cli.stdout()).toContain("plexus mcp");
 
     const start = harness();

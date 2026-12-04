@@ -850,7 +850,8 @@ describe("plexus mcp", () => {
         },
       ],
     });
-    const { call, forwarded } = await connect(new FakeImages(), {}, attached, { project: path.join(checkout, "pharo") });
+    const images = new FakeImages();
+    const { call, forwarded } = await connect(images, {}, attached, { project: path.join(checkout, "pharo") });
 
     expect(textOf(await call("image_create", { image: "dev" }))).toBe(
       [
@@ -865,6 +866,36 @@ describe("plexus mcp", () => {
     await call("image_create", { image: "probe", disposable: true });
     await call("image_create", { image: "idle", start: false });
     expect(forwarded).toHaveLength(2);
+    // A copy forgets the repository of the checkout's name its image has, so that the attach takes its place.
+    await call("image_create", { image: "copy", from: "/images/Work" });
+    await call("image_create", { image: "copy-idle", from: "/images/Work", start: false });
+    const creates = images.calls.filter(([method]) => method === "create").map(([, name, options]) => [name, (options as CreateOptions).attaches]);
+    expect(creates).toEqual([
+      ["dev", undefined],
+      ["probe", undefined],
+      ["idle", undefined],
+      ["copy", "hello-world"],
+      ["copy-idle", undefined],
+    ]);
+
+    // An MCP before 4.0.0, which says no version and a copy may keep, takes the repository's name as name.
+    class KeptMcp extends FakeImages {
+      constructor(readonly version?: string) {
+        super();
+      }
+      override async create(name: string, options: CreateOptions) {
+        const mcp = { source: "image" as const, ...(this.version === undefined ? {} : { version: this.version }) };
+        return { ...(await super.create(name, options)), mcp };
+      }
+    }
+    const older = await connect(new KeptMcp(), {}, attached, { project: checkout });
+    await older.call("image_create", { image: "kept", from: "/images/Work" });
+    const newer = await connect(new KeptMcp("4.3.0"), {}, attached, { project: checkout });
+    await newer.call("image_create", { image: "kept", from: "/images/Work" });
+    expect([...older.forwarded, ...newer.forwarded].map(({ args }) => args)).toEqual([
+      { name: "hello-world", location: checkout },
+      { repository: "hello-world", location: checkout },
+    ]);
 
     // A linked worktree's .git is a file.
     const worktree = path.join(temporary, "hello-world-task");

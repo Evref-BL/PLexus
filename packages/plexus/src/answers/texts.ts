@@ -242,19 +242,25 @@ export function olderMcp(names: readonly string[], version: string, current: str
 
 /**
  * Why an image does not record its calls through OpenTelemetry, said when
- * PLexus enrolls images, and what makes it record. `pinned` is an image
- * holding the pinned MCP, which recreating it renews.
+ * PLexus enrolls images, and what makes it record. `mcp` says where its MCP
+ * came from: the pinned release, which recreating it renews, a script, or the
+ * image it was copied from.
  */
 export function recordsNothing(
   name: string,
   why: { reason?: string; detail?: string },
-  pinned: boolean,
+  mcp: "pin" | "script" | "image" | undefined,
 ): string {
-  const recreate = "Recreating it gives it MCP's Telemetry group.";
+  const remedies = {
+    pin: "Recreating it gives it MCP's Telemetry group.",
+    script: "Its script must load MCP's Telemetry group.",
+    image: "Its MCP came with the image it was copied from: loading MCP's Telemetry group there and copying it again gives it one.",
+  };
   const reasons: Record<string, string> = {
     "not-asked": "the PLexus that made it, or last started it, did not enroll images in OpenTelemetry.",
     "base-failed": `the base with MCP's Telemetry group failed to build${why.detail ? ` (${why.detail})` : ""}, so it was copied from the base without it. A create tries that base again a day after it failed.`,
-    "no-backend": `its MCP has no OpenTelemetry backend. ${pinned ? recreate : "Its script must load MCP's Telemetry group."}`,
+    "load-failed": `MCP's Telemetry group failed to load in it${why.detail ? ` (${why.detail.replace(/\.$/, "")})` : ""}, so it was copied again without it. Copying it again tries again.`,
+    "no-backend": `its MCP has no OpenTelemetry backend. ${remedies[mcp ?? "pin"]}`,
     "switch-failed": `its MCP server failed to switch to OpenTelemetry${why.detail ? `: ${why.detail.replace(/\.$/, "")}` : ""}.`,
   };
   return `Image ${name} does not record its calls: ${(why.reason === undefined ? undefined : reasons[why.reason]) ?? "its start did not say why."}`;
@@ -287,7 +293,7 @@ export function created(
     from.from !== undefined
       ? ` as a copy of ${from.from}${
           from.keptMcp !== undefined
-            ? `, keeping its MCP (${from.keptMcp})`
+            ? `, keeping its MCP${from.keptMcp === "unknown" ? ", which does not say its version" : ` (${from.keptMcp})`}`
             : from.loadedMcp !== undefined
               ? `, with MCP ${from.loadedMcp} loaded`
               : ""
@@ -306,8 +312,8 @@ export function created(
 export function keptOlderMcp(names: readonly string[], version: string, current: string): string {
   const held = version === "unknown" ? "a Pharo MCP that does not say its version" : `Pharo MCP ${version}`;
   return names.length === 1
-    ? `Image ${names[0]} holds ${held}, kept from the image it was copied from, and images are created with ${current} now, so its tools may differ from the current ones. Loading the current MCP in it brings them.`
-    : `Images ${andList(names)} hold ${held}, kept from the images they were copied from, and images are created with ${current} now, so their tools may differ from the current ones. Loading the current MCP in them brings them.`;
+    ? `Image ${names[0]} holds ${held}, kept from the image it was copied from, and images are created with ${current} now, so its tools may differ from the current ones. Updating MCP in the image it was copied from, and copying that again, brings them.`
+    : `Images ${andList(names)} hold ${held}, kept from the images they were copied from, and images are created with ${current} now, so their tools may differ from the current ones. Updating MCP in the images they were copied from, and copying those again, brings them.`;
 }
 
 /** A copy given a template as well, which the image copied decides. */
@@ -327,7 +333,22 @@ export function severalImagesIn(dir: string, images: readonly string[]): string 
 
 /** An image a copy refuses before copying anything, for `reason`. */
 export function cannotCopy(imagePath: string, reason: string): string {
-  return `${imagePath} cannot be copied: ${reason}.`;
+  return `${imagePath} cannot be copied: ${reason.replace(/\.$/, "")}.`;
+}
+
+/** What gives an image that does not say its Pharo version one. */
+export function writePharoVersion(): string {
+  return "Writing it into a pharo.version file beside it, as 130 for Pharo 13, lets it be copied";
+}
+
+/** Links in the image's directory left out of its copy, since they lead outside it or nowhere. */
+export function linksLeftOut(name: string, links: readonly string[]): string {
+  return `Image ${name} was copied without ${andList(links)}: ${links.length === 1 ? "a link" : "links"} leading outside the directory copied, or nowhere, which the copy would have written through.`;
+}
+
+/** A copy of an image whose directory holds other files than the image's own: only the image's were copied. */
+export function imageFilesOnly(name: string, dir: string): string {
+  return `Image ${name} holds only the image's own files: ${dir} is not named after the image, so the other files there were left out.`;
 }
 
 /** The image copied was saved while it was copied, so the copy may hold half of each save. */

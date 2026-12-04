@@ -216,7 +216,7 @@ export function telemetryProperties(telemetry: ImageTelemetry): Record<string, s
   };
 }
 
-const offReasons: readonly TelemetryOffReason[] = ["not-asked", "base-failed", "no-backend", "switch-failed"];
+const offReasons: readonly TelemetryOffReason[] = ["not-asked", "base-failed", "load-failed", "no-backend", "switch-failed"];
 
 /** What `telemetryProperties` wrote, or nothing when the properties say neither on nor off. */
 export function telemetryOf(properties: Record<string, string> | undefined): ImageTelemetry | undefined {

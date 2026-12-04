@@ -155,31 +155,56 @@ the checkout it loads from.
 ## Copies of other images
 
 `create` with `from` copies an image rather than a template: a Pharo
-Launcher image, any directory that holds one image, or an image of the same
-scope, named by its `.image` file, its directory, or its name. The image
-copied is only read, never written, started, stopped or saved.
+Launcher image, any directory that holds one, or an image of the same scope,
+named by its `.image` file, its directory, or its name. A path may start with
+`~`, and a link is followed to the image it leads to. The image copied is
+only read, never written, started, stopped or saved.
 
-- **What is copied**: the directory holding the image, everything in it but
-  a `plexus` folder and the other images there, cloning blocks where the
-  filesystem can. The image and changes files take the new image's name.
-  Given a directory, the image is the one named after it, as Pharo Launcher
-  names it beside the images "Save as" leaves there, else the only one; a
-  directory holding several, none named after it, is refused, naming them,
-  as is one that holds PLexus's own home.
+- **Which image**: the `.image` file given; given a directory, the image
+  named after it, as Pharo Launcher names it beside the images "Save as"
+  leaves there, else the only one. A directory holding several, none named
+  after it, is refused, naming them, as is one that holds PLexus's own home,
+  and an image PLexus is still creating.
+- **What is copied**: an image in a directory named after it, as Pharo
+  Launcher and PLexus keep theirs, takes all of that directory but a
+  `plexus` folder and the other images there. An image in any other
+  directory, such as a download folder or a checkout, takes only its own
+  files: its image and changes files, the `.sources` files, `pharo.version`,
+  `meta-inf.ston` and `pharo-local`, and the answer says so. The image and
+  changes files take the new image's name. Files are cloned where the
+  filesystem can.
+- **Links**: a link to a file is copied as that file, so the copy writes only
+  its own. A link to a directory inside the one copied becomes a link to the
+  copy's; one leading outside it, or nowhere, is left out, and the answer
+  names it.
 - **What is refused first**: a 32-bit image, one whose Pharo version nothing
   says (its `pharo.version`, its `meta-inf.ston`, its template), and one older
-  than Pharo 10, on which MCP does not load. A copy takes no template,
-  category or `fresh`: the image decides them.
+  than Pharo 10, on which MCP does not load. Writing the version, such as
+  `130` for Pharo 13, into a `pharo.version` file beside the image gives it
+  one. A copy takes no template, category or `fresh`: the image decides them.
 - **An image a VM runs** is copied as it was last saved, and the answer says
   so: PLexus reads the process list, as for its own images, and acts on
   nothing. One saved while it was copied is refused, and nothing is kept.
-- **Clones**: in the copy, repositories whose clone is in the directory
-  copied are pointed at the copy's clones; those elsewhere, which other
-  images may use, are forgotten, so the copy writes only its own clones and
-  the checkout attached to it.
+- **Servers**: the web servers the image was saved running, its own MCP
+  server among them, are stopped in the copy and saved stopped, so that the
+  copy never serves on the ports of the image copied. A start serves the
+  copy's MCP on a port of its own, as for any image.
+- **Local directory**: the copy's local directory (`pharo-local`) and
+  Monticello's package cache are its own, whatever path the image copied had
+  set for them.
+- **Clones**: in the copy, repositories whose clone was copied are pointed at
+  the copy's clone. The others, which other images may use, are forgotten,
+  so the copy writes only its own clones and the checkout attached to it.
+  `image_create` attaches the checkout holding the project once the copy
+  starts: a repository of the same name in the image copied is forgotten in
+  the copy, and its clone there deleted, so that the checkout takes its
+  place. The copy clones over HTTPS, as every image PLexus prepares does.
 - **MCP**: an MCP the image has is kept, and recorded with its version when
-  it says one; the answer warns when it is older than the pinned release.
-  An image without one gets the pinned release, loaded as a base loads it.
-  `--script` files a script in instead, as for a template.
+  it says one; the answer warns when it is older than the pinned release. One
+  older than 2.0.0, which never says the port it serves on, is refused. An
+  image without one gets the pinned release, loaded as a base loads it; when
+  its `Telemetry` group fails to load, the image is copied again without it,
+  and the copy records why (`load-failed`). `--script` files a script in
+  instead, as for a template.
 - **Its record** names the image copied (`from`), and the template that
   image recorded, if any.
