@@ -160,6 +160,24 @@ describe("plexus", () => {
     expect(cli.opened).toEqual([{ scope: "HelloWorld", telemetry: true }]);
   });
 
+  it("has plexus mcp learn its project from the host when the variable --project-env names is unset or empty", async () => {
+    // process.env answers Object.prototype's names too, with no string.
+    const cases: Array<[NodeJS.ProcessEnv, string]> = [
+      [{}, "PROJECT_DIR"],
+      [{ PROJECT_DIR: " " }, "PROJECT_DIR"],
+      [{}, "constructor"],
+    ];
+    for (const [env, variable] of cases) {
+      const cli = harness(env);
+      expect(await cli.run("mcp", "--project-env", variable), `${variable} ${JSON.stringify(env)}`).toBe(0);
+      expect(cli.opened).toEqual([]);
+      for (const served of cli.served) {
+        expect(served.images).toBeUndefined();
+        expect(served.project).toBeUndefined();
+      }
+    }
+  });
+
   it("refuses an empty scope rather than reading it as none", async () => {
     const cases: Array<[string[], NodeJS.ProcessEnv]> = [
       [["image", "list", "--scope", ""], {}],
@@ -231,11 +249,11 @@ describe("plexus", () => {
       [["mcp", "--project", "/work/a", "--project-env", "PROJECT_DIR"], "--project and --project-env both give the project: give one"],
       [["mcp", "--project-env", ""], "--project-env needs a variable's name"],
       [
-        ["mcp", "--project-env", "PROJECT_DIR"],
+        ["image", "list", "--project-env", "PROJECT_DIR"],
         "--project-env PROJECT_DIR names a variable the host did not set: pass the one that holds the project's directory",
       ],
       [
-        ["mcp", "--project-env", "constructor"],
+        ["image", "list", "--project-env", "constructor"],
         "--project-env constructor names a variable the host did not set: pass the one that holds the project's directory",
       ],
       [["mcp", "--project-env", "/work/a"], "--project-env /work/a is a directory, not a variable's name: pass it with --project"],
@@ -331,7 +349,7 @@ describe("plexus", () => {
     expect(cli.opened).toEqual([project, project]);
 
     const blank = harness({ PROJECT_DIR: " " });
-    expect(await blank.run("mcp", "--project-env", "PROJECT_DIR")).toBe(2);
+    expect(await blank.run("image", "list", "--project-env", "PROJECT_DIR")).toBe(2);
     expect(blank.stderr()).toContain("plexus: --project-env PROJECT_DIR is empty: the host gave no project directory\n");
 
     const unexpanded = harness({ PROJECT_DIR: "${workspaceFolder}" });
