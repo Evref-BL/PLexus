@@ -7,7 +7,7 @@ import { claimContent } from "../../src/images/claims.js";
 import { create } from "../../src/images/create.js";
 import { readProperties } from "../../src/images/store.js";
 import type { StartImageInput } from "../../src/launcher/models.js";
-import { FakeLauncher, ok, tempHome, testContext, writeLauncherImage } from "../support/fakeLauncher.js";
+import { failed, FakeLauncher, ok, tempHome, testContext, writeLauncherImage } from "../support/fakeLauncher.js";
 import { writeImage } from "../support/launcherImages.js";
 
 function setup() {
@@ -342,6 +342,28 @@ describe("create from another image", () => {
     expect(readProperties(path.join(storeRoot(home), "Scope-work", "plexus", "created.properties"))?.["telemetry.reason"]).toBe(
       "load-failed",
     );
+  });
+
+  it("refuses an image whose preparation refuses it, once, and keeps no copy", async () => {
+    const { home, launcher } = setup();
+    const context = testContext(home, launcher, { scope: "Scope", telemetry: true });
+    const source = launcherImage();
+    let prepares = 0;
+    launcher.prepareAnswer = (input) => {
+      prepares += 1;
+      fs.writeFileSync(
+        path.join(path.dirname(input.script!), "prepare-status.properties"),
+        "status=refused\rmessage=its MCP is older than 2.0.0\r",
+      );
+      return failed("The VM exited with code 1.");
+    };
+
+    const refusal = await create(context, "work", { from: source }).catch((error: unknown) => error);
+
+    expect(refusal).toMatchObject({ code: "invalid-arguments" });
+    expect((refusal as Error).message).toBe(`${path.join(source, "Work.image")} cannot be copied: its MCP is older than 2.0.0.`);
+    expect(prepares).toBe(1);
+    expect(listing(storeRoot(home))).toEqual([]);
   });
 
   it("removes the copy when its preparation fails, and leaves the image copied as it was", async () => {
