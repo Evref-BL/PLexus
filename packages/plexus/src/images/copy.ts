@@ -87,6 +87,10 @@ export async function createFromImage(
     if (prepared.failure !== undefined) {
       throw new PlexusError("create-failed", `Preparing image ${files.name} failed.\n${prepared.failure}`);
     }
+    // A refusal is the image's answer, which a copy without telemetry would give again.
+    if (prepared.refused !== undefined) {
+      throw new PlexusError("invalid-arguments", texts.cannotCopy(source.shown, prepared.refused));
+    }
     const loaded = prepared.mcp?.loaded === true;
     const mcp: McpSource =
       options.script !== undefined

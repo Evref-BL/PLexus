@@ -189,7 +189,12 @@ ${attaches}
     ((Smalltalk globals at: #MCPSocketSafeZnServer ifAbsent: [ nil ])
       ifNil: [ false ]
       ifNotNil: [ :class | class includesSelector: #initializeServerSocket ])
-        ifFalse: [ Error signal: 'its MCP is older than 2.0.0, whose server never says the port it serves on: updating MCP in the image copied, and copying it again, gives it one PLexus starts' ] ].
+        ifFalse: [
+          status ensureDelete.
+          status writeStreamDo: [ :stream |
+            stream nextPutAll: 'status=refused'; cr;
+              nextPutAll: 'message=its MCP is older than 2.0.0, whose server never says the port it serves on. Updating MCP in it lets it be copied'; cr ].
+          Smalltalk exitFailure ] ].
 ${load}
   (Smalltalk globals includesKey: #MCP)
     ifFalse: [ Error signal: 'MCP is not in the image after loading.' ].

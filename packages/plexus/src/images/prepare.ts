@@ -29,15 +29,18 @@ export async function createFromTemplate(
 /**
  * Run the preparation in the image, which loads MCP, saves and quits. What
  * failed, when it did: the image's own report first, since it names the
- * Smalltalk error, then the VM's. Otherwise whether MCP has its
- * OpenTelemetry backend, as the image said, once the clones it forgot are
- * deleted.
+ * Smalltalk error, then the VM's. Why the image refused to be prepared, when
+ * it did. Otherwise whether MCP has its OpenTelemetry backend, as the image
+ * said, once the clones it forgot are deleted.
  */
 export async function prepare(
   context: ImagesContext,
   files: ImageFiles,
   source: PrepareSource,
-): Promise<{ failure: string } | { failure?: undefined; telemetry?: boolean; mcp?: { loaded: boolean; version?: string } }> {
+): Promise<
+  | { failure: string }
+  | { failure?: undefined; refused?: string; telemetry?: boolean; mcp?: { loaded: boolean; version?: string } }
+> {
   fs.mkdirSync(files.plexusDir, { recursive: true });
   fs.rmSync(files.prepareStatus, { force: true });
   fs.writeFileSync(files.prepareScript, prepareScript(source), "utf8");
@@ -49,6 +52,9 @@ export async function prepare(
     displayMode: "headless",
   });
   const status = readProperties(files.prepareStatus);
+  if (status?.status === "refused") {
+    return { refused: status.message || "the image gave no reason" };
+  }
   if (result.ok && status?.status === "ok") {
     deleteForgottenClones(files);
     fs.rmSync(files.prepareScript, { force: true });

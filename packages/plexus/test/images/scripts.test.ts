@@ -122,7 +122,8 @@ describe("the preparation of a copy", () => {
   it("refuses an MCP older than 2.0.0, which never says the port it serves on", () => {
     const source = copy();
     expect(source).toContain("class includesSelector: #initializeServerSocket");
-    expect(source).toContain("Error signal: 'its MCP is older than 2.0.0");
+    expect(source).toContain("nextPutAll: 'status=refused'");
+    expect(source).toContain("'message=its MCP is older than 2.0.0");
     expect(source.indexOf("#initializeServerSocket")).toBeLessThan(source.indexOf("Metacello new"));
   });
 
