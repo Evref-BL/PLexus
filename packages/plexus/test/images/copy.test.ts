@@ -113,27 +113,16 @@ describe("create from another image", () => {
     expect(listing(tmpRoot(home))).toEqual([]);
   });
 
-  it("makes the clones in the directory copied the copy's, forgets those elsewhere, and loads MCP only into an image without it", async () => {
+  it("gives its preparation the directory copied, as given and as its real path, and the repository attached once started", async () => {
     const { launcher, context } = setup();
-    const source = launcherImage();
     const prepared = preparing(launcher, "mcp.loaded=false\r");
+    const source = launcherImage();
 
-    await create(context, "work", { from: source });
+    await create(context, "work", { from: source, attaches: "my-project" });
 
-    const script = prepared.script();
-    const order = [
-      "shareRepositoriesBetweenImages: false",
-      `sources := { '${source.replace(/\\/g, "/")}' asFileReference`,
-      "ifTrue: [ each location: target ]",
-      "(here contains: location) ifFalse: [ class registry remove: each ifAbsent: [ ] ]",
-      "(Smalltalk globals includesKey: #MCP) ifFalse: [",
-      `commitish: 'v${defaultPharoMcpVersion}'`,
-      "loaded := true.",
-      "nextPutAll: 'mcp.loaded='",
-      "Smalltalk snapshot: true andQuit: true",
-    ].map((part) => script.indexOf(part));
-    expect(order.every((index) => index >= 0)).toBe(true);
-    expect([...order].sort((left, right) => left - right)).toEqual(order);
+    expect(prepared.script()).toContain(`sources := { '${source.replace(/\\/g, "/")}' asFileReference`);
+    expect(prepared.script()).toContain(`'${fs.realpathSync.native(source).replace(/\\/g, "/")}' asFileReference }`);
+    expect(prepared.script()).toContain("each name = 'my-project'");
   });
 
   it("records the pinned MCP it loaded into an image that had none", async () => {
@@ -212,15 +201,26 @@ describe("create from another image", () => {
     writeImage(elsewhere, "bits32", { pharoVersion: "140", format: 6521 });
     writeImage(elsewhere, "pharo9", { pharoVersion: "90" });
     writeImage(elsewhere, "unknown", {});
+    writeImage(elsewhere, "odd", { pharoVersion: "next" });
+    const building = path.join(elsewhere, "Building");
+    writeLauncherImage(building, "Building");
+    fs.mkdirSync(path.join(building, "plexus"));
+    fs.writeFileSync(path.join(building, "plexus", "building"), "{}");
     fs.writeFileSync(path.join(home, "stray.image"), "image");
+    const homeLink = path.join(elsewhere, "home-link");
+    fs.symlinkSync(home, homeLink);
+    const writeVersion = /Writing it into a pharo\.version file beside it, as 130 for Pharo 13, lets it be copied\.$/;
 
     const refusals: Array<[string, string, RegExp]> = [
       [two, "invalid-arguments", /holds several images, a\.image and b\.image, and none is named after it/],
       [path.join(elsewhere, "bits32"), "invalid-arguments", /32-bit/],
       [path.join(elsewhere, "pharo9"), "invalid-arguments", /Pharo 9\.0, and MCP loads on Pharo 10 and later/],
-      [path.join(elsewhere, "unknown"), "invalid-arguments", /gives its Pharo version/],
+      [path.join(elsewhere, "unknown"), "invalid-arguments", writeVersion],
+      [path.join(elsewhere, "odd"), "invalid-arguments", writeVersion],
       [path.join(elsewhere, "nowhere"), "no-such-image", /There is no image at/],
+      [building, "building", /Building\.image cannot be copied: PLexus has not finished creating it\.$/],
       [home, "invalid-arguments", /holds PLexus's own/],
+      [homeLink, "invalid-arguments", /holds PLexus's own/],
     ];
     for (const [from, code, message] of refusals) {
       await expect(create(context, "copy", { from })).rejects.toMatchObject({ code, message: expect.stringMatching(message) });
@@ -232,75 +232,56 @@ describe("create from another image", () => {
     expect(listing(storeRoot(home))).toEqual([]);
   });
 
-  it("copies a link to a file as that file, keeps a link within the directory, and leaves out one leading outside it", async () => {
+  it("copies a link as what it leads to, so that the copy writes only its own files, and leaves out one leading nowhere", async () => {
     const { home, launcher, context } = setup();
     preparing(launcher, "mcp.loaded=false\r");
     const source = launcherImage();
     const outside = tempHome();
     fs.writeFileSync(path.join(outside, "notes.txt"), "the user's");
     fs.mkdirSync(path.join(outside, "shared"));
+    fs.writeFileSync(path.join(outside, "shared", "data.txt"), "the user's");
     fs.symlinkSync(path.join(outside, "notes.txt"), path.join(source, "notes.txt"));
     fs.symlinkSync(path.join(outside, "shared"), path.join(source, "shared"));
-    fs.symlinkSync(path.join(source, "pharo-local", "iceberg"), path.join(source, "clones"));
     fs.symlinkSync(path.join(outside, "gone"), path.join(source, "dangling"));
     const before = snapshot(source);
 
-    const created = await create(context, "work", { from: source });
+    await create(context, "work", { from: source });
 
     const dir = path.join(storeRoot(home), "Scope-work");
     expect(fs.lstatSync(path.join(dir, "notes.txt")).isFile()).toBe(true);
-    expect(fs.readFileSync(path.join(dir, "notes.txt"), "utf8")).toBe("the user's");
-    expect(fs.realpathSync.native(path.join(dir, "clones"))).toBe(fs.realpathSync.native(path.join(dir, "pharo-local", "iceberg")));
-    expect(listing(dir)).not.toContain("shared");
+    expect(fs.lstatSync(path.join(dir, "shared")).isDirectory()).toBe(true);
     expect(listing(dir)).not.toContain("dangling");
-    expect(created.linksLeftOut).toEqual(["dangling", "shared"]);
     fs.writeFileSync(path.join(dir, "notes.txt"), "the copy's");
+    fs.writeFileSync(path.join(dir, "shared", "data.txt"), "the copy's");
     expect(fs.readFileSync(path.join(outside, "notes.txt"), "utf8")).toBe("the user's");
+    expect(fs.readFileSync(path.join(outside, "shared", "data.txt"), "utf8")).toBe("the user's");
     expect(snapshot(source)).toEqual(before);
   });
 
-  it("follows a link to the image, and records the path given", async () => {
+  it("finds the image through a link, under ~, and in another case on a disk that ignores it, and records the path given", async () => {
     const { home, launcher, context } = setup();
     preparing(launcher, "mcp.loaded=false\r");
     const source = launcherImage();
     const link = path.join(tempHome(), "Work");
     fs.symlinkSync(source, link);
-
-    const created = await create(context, "work", { from: link });
-
-    expect(created.from).toBe(path.join(link, "Work.image"));
-    expect(listing(path.join(storeRoot(home), "Scope-work"))).toContain("Scope-work.image");
-  });
-
-  it.runIf(process.platform !== "win32")("takes a path under ~ as the home directory's", async () => {
-    const { home, launcher, context } = setup();
-    preparing(launcher, "mcp.loaded=false\r");
-    const source = launcherImage();
-    vi.stubEnv("HOME", path.dirname(source));
+    const ways: Array<[string, string]> = [[link, path.join(link, "Work.image")]];
+    if (process.platform !== "win32") {
+      vi.stubEnv("HOME", path.dirname(source));
+      ways.push(["~/Work", path.join(source, "Work.image")]);
+    }
+    if (process.platform !== "linux") {
+      ways.push([path.join(path.dirname(source), "work", "WORK.image"), path.join(path.dirname(source), "work", "WORK.image")]);
+    }
     try {
-      const created = await create(context, "work", { from: "~/Work" });
-      expect(created.from).toBe(path.join(source, "Work.image"));
-      expect(listing(path.join(storeRoot(home), "Scope-work"))).toContain("Scope-work.image");
+      for (const [index, [from, recorded]] of ways.entries()) {
+        const created = await create(context, `way-${index}`, { from });
+        expect(created.from).toBe(recorded);
+        expect(listing(path.join(storeRoot(home), `Scope-way-${index}`))).toContain(`Scope-way-${index}.image`);
+      }
     } finally {
       vi.unstubAllEnvs();
     }
   });
-
-  it.runIf(process.platform === "darwin" || process.platform === "win32")(
-    "finds the image on a disk that ignores case, however the path given spells it",
-    async () => {
-      const { home, launcher, context } = setup();
-      preparing(launcher, "mcp.loaded=false\r");
-      const source = launcherImage();
-
-      const byFile = await create(context, "by-file", { from: path.join(source, "WORK.image") });
-      expect(listing(path.join(storeRoot(home), "Scope-by-file"))).toContain("Scope-by-file.image");
-      expect(byFile.imageFilesOnly).toBeUndefined();
-      const byDir = await create(context, "by-dir", { from: path.join(path.dirname(source), "work") });
-      expect(listing(path.join(storeRoot(home), "Scope-by-dir"))).toContain("Scope-by-dir.image");
-      expect(byDir.imageFilesOnly).toBeUndefined();
-    },
-  );
 
   it("copies only the image's own files from a directory not named after it", async () => {
     const { home, launcher, context } = setup();
@@ -312,7 +293,7 @@ describe("create from another image", () => {
     fs.mkdirSync(path.join(downloads, "project"));
     fs.writeFileSync(path.join(downloads, "project", "README.md"), "other");
 
-    const created = await create(context, "work", { from: path.join(downloads, "Work.image") });
+    await create(context, "work", { from: path.join(downloads, "Work.image") });
 
     expect(listing(path.join(storeRoot(home), "Scope-work"))).toEqual([
       "Pharo14.0-64bit.sources",
@@ -323,56 +304,9 @@ describe("create from another image", () => {
       "pharo.version",
       "plexus",
     ]);
-    expect(created.imageFilesOnly).toBe(downloads);
   });
 
-  it("refuses an image PLexus is still creating, or whose create never finished, named by its path", async () => {
-    const { launcher, context } = setup();
-    preparing(launcher, "mcp.loaded=false\r");
-    const other = path.join(tempHome(), "Other-dev");
-    writeLauncherImage(other, "Other-dev");
-    fs.mkdirSync(path.join(other, "plexus"));
-    fs.writeFileSync(path.join(other, "plexus", "building"), claimContent(context));
-
-    await expect(create(context, "copy", { from: other })).rejects.toMatchObject({
-      code: "building",
-      message: expect.stringContaining(`${path.join(other, "Other-dev.image")} cannot be copied: PLexus is still creating it.`),
-    });
-    fs.writeFileSync(path.join(other, "plexus", "building"), JSON.stringify({ pid: process.pid, at: "2020-01-01T00:00:00Z" }));
-    await expect(create(context, "copy", { from: other })).rejects.toMatchObject({
-      code: "building",
-      message: expect.stringContaining("the PLexus create that made it ended before it was done"),
-    });
-    expect(launcher.called("startImage")).toEqual([]);
-  });
-
-  it("says what gives an image without a version it reads one", async () => {
-    const { context } = setup();
-    const elsewhere = tempHome();
-    writeImage(elsewhere, "odd", { pharoVersion: "next" });
-    writeImage(elsewhere, "unknown", {});
-
-    for (const name of ["odd", "unknown"]) {
-      await expect(create(context, "copy", { from: path.join(elsewhere, name) })).rejects.toMatchObject({
-        code: "invalid-arguments",
-        message: expect.stringContaining("Writing it into a pharo.version file beside it, as 130 for Pharo 13, lets it be copied."),
-      });
-    }
-  });
-
-  it("refuses a directory holding PLexus's own home, however the path given spells it", async () => {
-    const { home, context } = setup();
-    const link = path.join(tempHome(), "home-link");
-    fs.symlinkSync(home, link);
-    fs.writeFileSync(path.join(home, "stray.image"), "image");
-
-    await expect(create(context, "copy", { from: link })).rejects.toMatchObject({
-      code: "invalid-arguments",
-      message: expect.stringMatching(/holds PLexus's own/),
-    });
-  });
-
-  it("makes the copy again without telemetry when MCP's Telemetry group fails to load in it", async () => {
+  it("makes the copy again without telemetry when loading MCP with its Telemetry group fails", async () => {
     const { home, launcher } = setup();
     const context = testContext(home, launcher, { scope: "Scope", telemetry: true });
     const source = launcherImage();
@@ -385,7 +319,7 @@ describe("create from another image", () => {
       fs.writeFileSync(
         path.join(plexus, "prepare-status.properties"),
         scripts.length === 1
-          ? "status=failed\rmessage=Error: Could not resolve OpenTelemetry\rphase=telemetry\r"
+          ? "status=failed\rmessage=Error: Could not resolve OpenTelemetry\r"
           : "status=ok\rtelemetry=off\rmcp.loaded=true\r",
       );
       if (scripts.length === 2) {
@@ -397,7 +331,7 @@ describe("create from another image", () => {
     const created = await create(context, "work", { from: source });
 
     expect(scripts).toHaveLength(2);
-    expect(scripts[0]).toContain("load: #( 'Telemetry' ).");
+    expect(scripts[0]).toContain("load: #( 'default' 'Telemetry' ).");
     expect(scripts[1]).not.toContain("'Telemetry'");
     expect(created.mcp).toEqual({ source: "pin", version: defaultPharoMcpVersion });
     expect(created.telemetry).toEqual({
@@ -408,15 +342,6 @@ describe("create from another image", () => {
     expect(readProperties(path.join(storeRoot(home), "Scope-work", "plexus", "created.properties"))?.["telemetry.reason"]).toBe(
       "load-failed",
     );
-  });
-
-  it("names the repository attached once started to the copy's preparation", async () => {
-    const { launcher, context } = setup();
-    const prepared = preparing(launcher, "mcp.loaded=false\r");
-
-    await create(context, "work", { from: launcherImage(), attaches: "my-project" });
-
-    expect(prepared.script()).toContain("each name = 'my-project'");
   });
 
   it("removes the copy when its preparation fails, and leaves the image copied as it was", async () => {

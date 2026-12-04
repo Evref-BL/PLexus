@@ -56,16 +56,12 @@ const ownClones = [
   `    (class respondsTo: #shareRepositoriesBetweenImages:) ifTrue: [ class shareRepositoriesBetweenImages: false ] ].`,
 ].join("\n");
 
-/** Writes the failed status; `phase`, a variable, names the step that failed when it is not nil. */
-function failureWriter(file: string, indent: string, phase?: string): string {
+function failureWriter(file: string, indent: string): string {
   return [
     `${indent}${file} ensureDelete.`,
     `${indent}${file} writeStreamDo: [ :stream |`,
     `${indent}  stream nextPutAll: 'status=failed'; cr;`,
-    `${indent}    nextPutAll: 'message='; nextPutAll: ${errorText}; cr${phase === undefined ? " ]." : "."}`,
-    ...(phase === undefined
-      ? []
-      : [`${indent}  ${phase} ifNotNil: [ :each | stream nextPutAll: 'phase='; nextPutAll: each; cr ] ].`]),
+    `${indent}    nextPutAll: 'message='; nextPutAll: ${errorText}; cr ].`,
   ].join("\n");
 }
 
@@ -122,40 +118,28 @@ ${failureWriter("status", "      ")}
 }
 
 /**
- * Make a copy of another image the copy's own, save it and quit.
+ * Make a copy of another image the copy's own, save it and quit:
  *
- * - **Servers.** The web servers the image was saved running, its own MCP
- *   server among them, restarted when the copy started, on the ports the
- *   image they were copied from may hold: they are stopped, so the copy is
- *   saved with none, and PLexus starts the MCP server it serves.
- * - **Local directory.** The image's local directory, and the package cache
- *   in it, may be the absolute path of the directory copied: both are reset to
- *   the copy's own.
- * - **Clones.** Repositories whose clone is in the directory copied are
- *   pointed at the copy's clone, when the copy holds one with its own `.git`
- *   directory. The others, the clones of the user's own images or ones left
- *   out of the copy, are forgotten, so the copy writes only its own. A
- *   repository named `attaches`, which is attached to the copy once started,
- *   is forgotten too, and its clone in the copy named for PLexus to delete.
- * - **MCP.** An MCP the image has is kept, and the status says its version
- *   (`mcp.version`) where it says one; one older than 2.0.0, which never
- *   says the port it serves on, is refused. An image without MCP gets the
- *   pinned release, whose new clones are forgotten and named as a base's are
- *   (`mcp.loaded=true`); its Telemetry group is loaded apart, so that a
- *   failure there says so (`phase=telemetry`). A script is filed in instead of
- *   that load.
+ * - the servers the image was saved running are stopped, so that the copy,
+ *   saved with none, never serves on the ports of the image copied;
+ * - its local directory and package cache, which may name the directory
+ *   copied, are reset;
+ * - repositories whose clone was copied, with its `.git` directory, are
+ *   pointed at the copy's; the others are forgotten, so the copy writes only
+ *   its own clones; so is one named `attaches`, which is attached once
+ *   started, its clone named for PLexus to delete;
+ * - an MCP the image has is kept, its version said (`mcp.version`) where it
+ *   says one, but refused before 2.0.0, which never says the port it serves
+ *   on; an image without MCP gets the pinned release, its new clones
+ *   forgotten as a base's are (`mcp.loaded=true`), or the script instead.
  */
 function copyScript(source: Extract<PrepareSource, { kind: "copy" }>): string {
   const load =
     source.script === undefined
       ? [
           `  (Smalltalk globals includesKey: #MCP) ifFalse: [`,
-          pinLoad({ kind: "pin", version: source.pin.version }),
-          `    loaded := true.`,
-          ...(source.pin.telemetry
-            ? [`    phase := 'telemetry'.`, telemetryLoad(source.pin.version), `    phase := nil.`]
-            : []),
-          `    ].`,
+          pinLoad({ kind: "pin", ...source.pin }),
+          `    loaded := true ].`,
         ].join("\n")
       : `  ${smalltalkPath(source.script)} asFileReference fileIn.`;
   const attaches =
@@ -169,7 +153,7 @@ function copyScript(source: Extract<PrepareSource, { kind: "copy" }>): string {
           `        (here contains: place asFileReference) ifTrue: [ clones add: place asFileReference fullName ] ] ] ].`,
         ].join("\n");
   return `"Written by PLexus to prepare this copy of another image. Do not edit."
-| dir status repositoriesBefore clones here sources loaded phase |
+| dir status repositoriesBefore clones here sources loaded |
 dir := FileLocator imageDirectory asFileReference / 'plexus'.
 dir ensureCreateDirectory.
 status := dir / 'prepare-status.properties'.
@@ -222,7 +206,7 @@ ${statusLines}
   Smalltalk snapshot: true andQuit: true ]
     on: Error
     do: [ :error |
-${failureWriter("status", "      ", "phase")}
+${failureWriter("status", "      ")}
       Smalltalk exitFailure ]
 `;
 }
@@ -250,32 +234,21 @@ const statusLines = [
   `        ifTrue: [ 'on' ] ifFalse: [ 'off' ]); cr.`,
 ].join("\n");
 
-function metacello(version: string): string[] {
-  const repository = pharoMcpRepository(version);
+function pinLoad(source: Extract<PrepareSource, { kind: "pin" }>): string {
+  const repository = pharoMcpRepository(source.version);
   return [
     `  Metacello new`,
     `    githubUser: ${smalltalkString(repository.githubUser)} project: ${smalltalkString(repository.project)} commitish: ${smalltalkString(repository.commitish)} path: ${smalltalkString(repository.path)};`,
     `    baseline: ${smalltalkString(repository.baseline)};`,
-  ];
-}
-
-const hasBackend = [
-  `  (Smalltalk globals at: #MCP ifAbsent: [ nil ]) ifNotNil: [ :class |`,
-  `    (class canUnderstand: #useOpenTelemetryObservability)`,
-  `      ifFalse: [ Error signal: 'MCP has no OpenTelemetry backend after loading its Telemetry group.' ] ].`,
-];
-
-function pinLoad(source: Extract<PrepareSource, { kind: "pin" }>): string {
-  return [
-    ...metacello(source.version),
     source.telemetry ? `    load: #( 'default' 'Telemetry' ).` : `    load.`,
-    ...(source.telemetry ? hasBackend : []),
+    ...(source.telemetry
+      ? [
+          `  (Smalltalk globals at: #MCP ifAbsent: [ nil ]) ifNotNil: [ :class |`,
+          `    (class canUnderstand: #useOpenTelemetryObservability)`,
+          `      ifFalse: [ Error signal: 'MCP has no OpenTelemetry backend after loading its Telemetry group.' ] ].`,
+        ]
+      : []),
   ].join("\n");
-}
-
-/** MCP's Telemetry group, loaded once its default one is. */
-function telemetryLoad(version: string): string {
-  return [...metacello(version), `    load: #( 'Telemetry' ).`, ...hasBackend].join("\n");
 }
 
 /**

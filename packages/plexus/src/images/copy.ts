@@ -15,13 +15,12 @@ import { imageVmId, slotVersion } from "../launcher/vms.js";
 import type { ImageTelemetry } from "../types.js";
 import { plexusVersion } from "../version.js";
 import { moveIntoStore, renameImage } from "./bases.js";
-import { buildingState, claimContent } from "./claims.js";
+import { claimContent } from "./claims.js";
 import type { ImagesContext } from "./context.js";
 import { canonicalPath, diskName } from "./names.js";
 import { prepare } from "./prepare.js";
 import {
   exists,
-  filesOfDirectory,
   imageFiles,
   isFile,
   isImage,
@@ -47,23 +46,10 @@ interface Source {
   diskName: string;
   /** The files of the other images its directory holds, left out of the copy. */
   others: string[];
-  /**
-   * The directory is the image's own, named after it as Pharo Launcher and
-   * the store name theirs: the copy takes all of it. Another, such as a
-   * download folder or a checkout, gives only the image's own files.
-   */
+  /** Its directory is named after it, as Pharo Launcher and the store name theirs: the copy takes all of it. */
   whole: boolean;
   template?: string;
   category?: string;
-}
-
-/** What a copy writes, decided before anything is: directories, files, links, and what it leaves out. */
-interface CopyPlan {
-  dirs: string[];
-  files: { from: string; to: string }[];
-  links: { to: string; target: string }[];
-  /** Links leading outside the directory copied, by their path in it: copying them would share their target with it. */
-  leftOut: string[];
 }
 
 /** The oldest Pharo whose major version MCP loads on. */
@@ -79,24 +65,23 @@ export async function createFromImage(
   files: ImageFiles,
   from: string,
   options: { script?: string; everyStart: boolean; disposable: boolean; attaches?: string },
-): Promise<{ sourceRunning: boolean; leftOut: string[]; imageFilesOnly?: string }> {
+): Promise<{ sourceRunning: boolean }> {
   const source = sourceOf(context, from);
   checkCopiable(source);
-  const plan = planCopy(source);
   const sourceRunning = await context.launcher().runsImageFile(source.imagePath);
 
   const telemetry = context.telemetry && options.script === undefined;
-  await copyIntoStore(context, files, source, plan);
+  await copyIntoStore(context, files, source);
   // The directory is this create's now, as a script's build is once renamed in.
   try {
     let prepared = await prepareCopy(context, files, source, options, telemetry);
     let telemetryFailed: string | undefined;
-    if (prepared.failure !== undefined && prepared.phase === "telemetry") {
-      // Telemetry never fails a create: the copy is made again without it,
-      // since the failed load leaves clones the image saved none of.
+    if (prepared.failure !== undefined && telemetry) {
+      // Telemetry never fails a create: the copy is made again, from the
+      // start since a failed load leaves clones behind, without it.
       telemetryFailed = prepared.failure;
       removeDirectory(context.home, files.dir);
-      await copyIntoStore(context, files, source, plan);
+      await copyIntoStore(context, files, source);
       prepared = await prepareCopy(context, files, source, options, false);
     }
     if (prepared.failure !== undefined) {
@@ -127,7 +112,7 @@ export async function createFromImage(
     removeDirectory(context.home, files.dir);
     throw error;
   }
-  return { sourceRunning, leftOut: plan.leftOut, ...(source.whole ? {} : { imageFilesOnly: source.givenDir }) };
+  return { sourceRunning };
 }
 
 /**
@@ -135,11 +120,11 @@ export async function createFromImage(
  * renamed in with its building marker, as a script's build is, so that the
  * store never lists half a copy. Refused when the image was saved meanwhile.
  */
-async function copyIntoStore(context: ImagesContext, files: ImageFiles, source: Source, plan: CopyPlan): Promise<void> {
+async function copyIntoStore(context: ImagesContext, files: ImageFiles, source: Source): Promise<void> {
   const assembly = ownedName(path.join(tmpRoot(context.home), `${files.diskName}-`));
   try {
     const before = stamp(source.imagePath);
-    await copyPlanned(plan, assembly);
+    await copySource(source, assembly);
     if (stamp(source.imagePath) !== before) {
       throw new PlexusError("create-failed", texts.savedWhileCopied(source.shown));
     }
@@ -165,7 +150,7 @@ function prepareCopy(
 ): ReturnType<typeof prepare> {
   return prepare(context, files, {
     kind: "copy",
-    sources: [...new Set([source.givenDir, ...spellings(source.dir)])],
+    sources: [...new Set([source.givenDir, source.dir])],
     pin: { version: defaultPharoMcpVersion, ...(telemetry ? { telemetry: true } : {}) },
     ...(options.script === undefined ? {} : { script: options.script }),
     ...(options.attaches === undefined ? {} : { attaches: options.attaches }),
@@ -180,7 +165,6 @@ function sourceOf(context: ImagesContext, from: string): Source {
   if (namesAnImage(from)) {
     const files = imageFiles(context, from);
     if (isImage(files)) {
-      checkFinished(context, files);
       const created = readProperties(files.created);
       return {
         imagePath: files.imagePath,
@@ -207,37 +191,9 @@ function namesAnImage(from: string): boolean {
   }
 }
 
-/**
- * A refusal for an image PLexus is creating, or whose create ended before it
- * was done: named as this scope names it, or by its path when given one,
- * since it may be another scope's.
- */
-function checkFinished(context: ImagesContext, files: ImageFiles, given?: string): void {
-  const building = buildingState(context, files);
-  if (building.state === "held") {
-    throw new PlexusError(
-      "building",
-      given === undefined ? texts.stillBuilding(files.name, building.holder?.pid) : texts.cannotCopy(given, "PLexus is still creating it"),
-    );
-  }
-  if (building.state === "stale") {
-    throw new PlexusError(
-      "building",
-      given === undefined
-        ? texts.neverFinished(files.name)
-        : texts.cannotCopy(given, "the PLexus create that made it ended before it was done"),
-    );
-  }
-}
-
 /** A path given as `~` or under `~/` names the user's home directory. */
 function expandHome(given: string): string {
   return given === "~" || /^~[\\/]/.test(given) ? path.join(os.homedir(), given.slice(1)) : given;
-}
-
-/** Whether two file names are the same file on a disk that ignores case or Unicode normalization. */
-function sameName(left: string, right: string): boolean {
-  return left.normalize("NFC").toLowerCase() === right.normalize("NFC").toLowerCase();
 }
 
 function sourceAt(context: ImagesContext, given: string): Source {
@@ -245,7 +201,8 @@ function sourceAt(context: ImagesContext, given: string): Source {
   let real: string;
   let stat: fs.Stats;
   try {
-    // A link is followed to the image it leads to, which is the one copied.
+    // A link is followed to the image it leads to; the real path spells each
+    // name as the disk does, whatever case or Unicode form it was given in.
     real = fs.realpathSync.native(givenPath);
     stat = fs.statSync(real);
   } catch {
@@ -257,12 +214,10 @@ function sourceAt(context: ImagesContext, given: string): Source {
   const dir = stat.isDirectory() ? real : path.dirname(real);
   const givenDir = stat.isDirectory() ? givenPath : path.dirname(givenPath);
   const images = imageFilesIn(dir);
-  // As the directory spells it, whatever case or normalization it was given in.
-  const spelled = (name: string) => images.find((image) => image === name) ?? images.find((image) => sameName(image, name));
   // The image file given, else the one named after its directory, as Pharo
   // Launcher names it, beside which "Save as" leaves others; else the only one.
-  const named = spelled(`${path.basename(dir)}.image`);
-  const chosen = stat.isFile() ? spelled(path.basename(real)) : (named ?? (images.length === 1 ? images[0] : undefined));
+  const named = images.find((image) => image === `${path.basename(dir)}.image`);
+  const chosen = stat.isFile() ? path.basename(real) : (named ?? (images.length === 1 ? images[0] : undefined));
   if (chosen === undefined) {
     throw images.length === 0 || stat.isFile()
       ? new PlexusError("no-such-image", texts.noImageAt(given))
@@ -272,9 +227,6 @@ function sourceAt(context: ImagesContext, given: string): Source {
   const shown = stat.isFile() ? givenPath : path.join(givenPath, chosen);
   if (contains(dir, canonicalPath(context.home))) {
     throw new PlexusError("invalid-arguments", texts.cannotCopy(shown, `its directory holds PLexus's own, ${context.home}`));
-  }
-  if (isFile(path.join(dir, "plexus", "building"))) {
-    checkFinished(context, filesOfDirectory(dir, path.basename(dir)), shown);
   }
   const diskName = chosen.slice(0, -".image".length);
   const others = images
@@ -293,105 +245,57 @@ function sourceAt(context: ImagesContext, given: string): Source {
   };
 }
 
-/** Beside an image whose directory is not its own, what of that directory is the image's: Pharo's files and its local directory. */
-function imageOwn(name: string, diskName: string): boolean {
-  const lower = name.toLowerCase();
-  return (
-    sameName(name, `${diskName}.image`) ||
-    sameName(name, `${diskName}.changes`) ||
-    lower.endsWith(".sources") ||
-    ["pharo.version", "meta-inf.ston", "pharo-local"].includes(lower)
-  );
+/**
+ * Copy the image's directory into `target`, all of it but PLexus's `plexus`
+ * folder and the other images, or only the image's own files when the
+ * directory is not named after it. A link is copied as what it leads to, so
+ * that the copy writes only its own files; one leading nowhere is left out.
+ * Files are cloned where the file system can, a file at a time, so that the
+ * server keeps answering other calls meanwhile.
+ */
+async function copySource(source: Source, target: string): Promise<void> {
+  const own = (name: string) =>
+    name === `${source.diskName}.image` ||
+    name === `${source.diskName}.changes` ||
+    /\.sources$|^(pharo\.version|meta-inf\.ston|pharo-local)$/i.test(name);
+  await fs.promises.cp(source.dir, target, {
+    recursive: true,
+    dereference: true,
+    mode: fs.constants.COPYFILE_FICLONE,
+    filter: (file) => {
+      const name = path.basename(file);
+      const top = path.dirname(file) === source.dir;
+      return (
+        file === source.dir ||
+        (fs.existsSync(file) && !(top && (name === "plexus" || source.others.includes(name) || (!source.whole && !own(name)))))
+      );
+    },
+  });
 }
 
 /**
- * What a copy of the image takes, walked before anything is written: its
- * directory but PLexus's `plexus` folder and the other images' files, or only
- * the image's own files when the directory is not its own. A link to a file
- * is copied as that file, so that the copy writes only its own. A link to a
- * directory within the one copied becomes a link to the copy's; one leading
- * outside it, or nowhere, is left out.
+ * What keeps the image from being copied: PLexus has not finished creating
+ * it, it is 32 bits, or it has no Pharo version PLexus reads or one MCP does
+ * not load on.
  */
-function planCopy(source: Source): CopyPlan {
-  const plan: CopyPlan = { dirs: [""], files: [], links: [], leftOut: [] };
-  const walk = (relative: string, top: boolean) => {
-    for (const entry of fs.readdirSync(path.join(source.dir, relative), { withFileTypes: true })) {
-      if (top && (entry.name === "plexus" || source.others.includes(entry.name) || (!source.whole && !imageOwn(entry.name, source.diskName)))) {
-        continue;
-      }
-      const inside = path.join(relative, entry.name);
-      const from = path.join(source.dir, inside);
-      if (entry.isDirectory()) {
-        plan.dirs.push(inside);
-        walk(inside, false);
-      } else if (entry.isFile()) {
-        plan.files.push({ from, to: inside });
-      } else if (entry.isSymbolicLink()) {
-        let target: string;
-        let isDirectory: boolean;
-        try {
-          target = fs.realpathSync.native(from);
-          isDirectory = fs.statSync(target).isDirectory();
-        } catch {
-          plan.leftOut.push(inside);
-          continue;
-        }
-        const within = path.relative(source.dir, target);
-        if (!isDirectory) {
-          plan.files.push({ from: target, to: inside });
-        } else if (within !== "" && !within.startsWith("..") && !path.isAbsolute(within)) {
-          plan.links.push({ to: inside, target: within });
-        } else {
-          plan.leftOut.push(inside);
-        }
-      }
-    }
-  };
-  walk("", true);
-  return plan;
-}
-
-/**
- * Write what the plan says under `target`, cloning files where the file
- * system can, a file at a time so that a server serving other calls meanwhile
- * keeps answering them.
- */
-async function copyPlanned(plan: CopyPlan, target: string): Promise<void> {
-  for (const dir of plan.dirs) {
-    await fs.promises.mkdir(path.join(target, dir), { recursive: true });
-  }
-  for (const file of plan.files) {
-    await fs.promises.copyFile(file.from, path.join(target, file.to), fs.constants.COPYFILE_FICLONE);
-  }
-  for (const link of plan.links) {
-    const to = path.join(target, link.to);
-    const counterpart = path.join(target, link.target);
-    // Windows makes a link to a directory a junction, which needs no privilege and takes an absolute path.
-    await (process.platform === "win32"
-      ? fs.promises.symlink(counterpart, to, "junction")
-      : fs.promises.symlink(path.relative(path.dirname(to), counterpart), to, "dir"));
-  }
-}
-
-/** What the image's files say keeps it from being copied: 32 bits, no Pharo version, or one MCP does not load on. */
 function checkCopiable(source: Source): void {
+  if (isFile(path.join(source.dir, "plexus", "building"))) {
+    throw new PlexusError("building", texts.cannotCopy(source.shown, "PLexus has not finished creating it"));
+  }
   const record = readImageRecord({ name: source.diskName, directory: source.dir, imagePath: source.imagePath });
   if (record.architecture === "32") {
     throw new PlexusError("invalid-arguments", texts.cannotCopy(source.shown, "it is a 32-bit image, which PLexus does not run"));
   }
   const vm = imageVmId(record);
-  if (vm === undefined) {
+  const version = vm === undefined ? undefined : slotVersion(vm);
+  if (version === undefined) {
     throw new PlexusError(
       "invalid-arguments",
       texts.cannotCopy(
         source.shown,
-        `neither its pharo.version, its meta-inf.ston nor its template gives its Pharo version, which picks its VM. ${texts.writePharoVersion()}`,
+        "neither its pharo.version, its meta-inf.ston nor its template gives a Pharo version PLexus reads, which picks its VM. Writing it into a pharo.version file beside it, as 130 for Pharo 13, lets it be copied",
       ),
     );
-  }
-  const version = slotVersion(vm);
-  if (version === undefined) {
-    throw new PlexusError("invalid-arguments", texts.cannotCopy(source.shown, `its Pharo version, ${vm}, is not one PLexus reads. ${texts.writePharoVersion()}`));
   }
   const major = Number(version.slice(0, -1));
   if (major < oldestPharo) {
@@ -422,17 +326,6 @@ function stamp(imagePath: string): string {
   } catch {
     return "gone";
   }
-}
-
-/** The directory as given and as its real path, which the image may have recorded either way. */
-function spellings(dir: string): string[] {
-  let real: string;
-  try {
-    real = fs.realpathSync.native(dir);
-  } catch {
-    real = dir;
-  }
-  return real === dir ? [dir] : [dir, real];
 }
 
 function contains(dir: string, inner: string): boolean {

@@ -98,29 +98,12 @@ function olderPin(row: Pick<ImageInfo, "mcp">): string | undefined {
   return row.mcp?.source === "pin" && row.mcp.version !== defaultPharoMcpVersion ? row.mcp.version : undefined;
 }
 
-/** The MCP a copy kept, as its record says it, when it is older than the pin or does not say: `unknown` then. */
+/** The MCP a copy kept, as its record says it, when it is not the pin, as for a pinned image, or does not say: `unknown` then. */
 function keptOlder(row: Pick<ImageInfo, "mcp">): string | undefined {
   if (row.mcp?.source !== "image") {
     return undefined;
   }
-  const version = row.mcp.version;
-  return version === undefined ? "unknown" : olderVersion(version, defaultPharoMcpVersion) ? version : undefined;
-}
-
-/** Whether release `version` comes before `than`, compared number by number. */
-export function olderVersion(version: string, than: string): boolean {
-  const numbers = (text: string) => text.replace(/^v/, "").split(/[.-]/).map((part) => Number.parseInt(part, 10));
-  const [left, right] = [numbers(version), numbers(than)];
-  for (let at = 0; at < Math.max(left.length, right.length); at += 1) {
-    const [a, b] = [left[at] ?? 0, right[at] ?? 0];
-    if (Number.isNaN(a) || Number.isNaN(b)) {
-      return false;
-    }
-    if (a !== b) {
-      return a < b;
-    }
-  }
-  return false;
+  return row.mcp.version === defaultPharoMcpVersion ? undefined : (row.mcp.version ?? "unknown");
 }
 
 /** One warning per problem that keeps images from taking calls, naming every image it keeps, in record order. */
@@ -349,8 +332,6 @@ export function created(
   result: Pick<ImageInfo, "name" | "mcp" | "telemetry" | "disposable" | "template" | "from"> & {
     olderBuild?: string;
     sourceRunning?: true;
-    linksLeftOut?: string[];
-    imageFilesOnly?: string;
   },
   enrollment: Enrollment = {},
   how: { template?: string; started?: boolean } = {},
@@ -371,8 +352,6 @@ export function created(
     fields: said.fields,
     warnings: [
       ...(result.sourceRunning === true && result.from !== undefined ? [texts.copiedWhileRunning(result.from)] : []),
-      ...(result.imageFilesOnly === undefined ? [] : [texts.imageFilesOnly(result.name, result.imageFilesOnly)]),
-      ...(result.linksLeftOut === undefined ? [] : [texts.linksLeftOut(result.name, result.linksLeftOut)]),
       ...(keptOlder(result) === undefined ? [] : [texts.keptOlderMcp([result.name], keptOlder(result)!, defaultPharoMcpVersion)]),
       ...(result.olderBuild === undefined ? [] : [texts.olderBuild(result.name, result.template, result.olderBuild)]),
       ...said.warnings,

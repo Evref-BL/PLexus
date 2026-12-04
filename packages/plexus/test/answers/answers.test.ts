@@ -338,19 +338,7 @@ describe("image_create, image_start, image_stop and image_delete", () => {
     expect(created(row("mute", { from: "/i/M/M.image", mcp: { source: "image" } })).warnings).toEqual([
       `Image mute holds a Pharo MCP that does not say its version, kept from the image it was copied from, and images are created with ${defaultPharoMcpVersion} now, so its tools may differ from the current ones. Updating MCP in the image it was copied from, and copying that again, brings them.`,
     ]);
-    expect(created(row("new", { from: "/i/N/N.image", mcp: { source: "image", version: "99.0.0" } })).warnings).toEqual([]);
-  });
-
-  it("says when a copy took only the image's own files, and which links it left out", () => {
-    const answer = created({
-      ...row("work", { from: "/Downloads/Work.image", mcp: pinned }),
-      imageFilesOnly: "/Downloads",
-      linksLeftOut: ["shared", "pharo-local/iceberg/owner/repo"],
-    });
-    expect(answer.warnings).toEqual([
-      "Image work holds only the image's own files: /Downloads is not named after the image, so the other files there were left out.",
-      "Image work was copied without shared and pharo-local/iceberg/owner/repo: links leading outside the directory copied, or nowhere, which the copy would have written through.",
-    ]);
+    expect(created(row("new", { from: "/i/N/N.image", mcp: { source: "image", version: defaultPharoMcpVersion } })).warnings).toEqual([]);
   });
 
   it("says why a copy records nothing, and what makes it, by where its MCP came from", () => {
@@ -359,7 +347,7 @@ describe("image_create, image_start, image_stop and image_delete", () => {
       "Image work does not record its calls: its MCP has no OpenTelemetry backend. Its MCP came with the image it was copied from: loading MCP's Telemetry group there and copying it again gives it one.",
     );
     expect(render(created(row("work", { from: "/i/W/W.image", mcp: pinned, telemetry: { on: false, reason: "load-failed", detail: "Preparing the copy failed: offline." } }), enrolled))).toContain(
-      "Image work does not record its calls: MCP's Telemetry group failed to load in it (Preparing the copy failed: offline), so it was copied again without it. Copying it again tries again.",
+      "Image work does not record its calls: loading MCP with its Telemetry group failed in it (Preparing the copy failed: offline), so it was copied again without that group. Copying it again tries again.",
     );
   });
 

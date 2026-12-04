@@ -259,7 +259,7 @@ export function recordsNothing(
   const reasons: Record<string, string> = {
     "not-asked": "the PLexus that made it, or last started it, did not enroll images in OpenTelemetry.",
     "base-failed": `the base with MCP's Telemetry group failed to build${why.detail ? ` (${why.detail})` : ""}, so it was copied from the base without it. A create tries that base again a day after it failed.`,
-    "load-failed": `MCP's Telemetry group failed to load in it${why.detail ? ` (${why.detail.replace(/\.$/, "")})` : ""}, so it was copied again without it. Copying it again tries again.`,
+    "load-failed": `loading MCP with its Telemetry group failed in it${why.detail ? ` (${why.detail.replace(/\.$/, "")})` : ""}, so it was copied again without that group. Copying it again tries again.`,
     "no-backend": `its MCP has no OpenTelemetry backend. ${remedies[mcp ?? "pin"]}`,
     "switch-failed": `its MCP server failed to switch to OpenTelemetry${why.detail ? `: ${why.detail.replace(/\.$/, "")}` : ""}.`,
   };
@@ -308,7 +308,7 @@ export function created(
   return `Created ${from.disposable ? "disposable " : ""}image ${name}${template}${script}${from.started ? "." : "; image_start starts it."}`;
 }
 
-/** A copy kept an MCP older than the one images are created with now, or one that does not say its version. */
+/** A copy kept an MCP other than the one images are created with now, or one that does not say its version. */
 export function keptOlderMcp(names: readonly string[], version: string, current: string): string {
   const held = version === "unknown" ? "a Pharo MCP that does not say its version" : `Pharo MCP ${version}`;
   return names.length === 1
@@ -334,21 +334,6 @@ export function severalImagesIn(dir: string, images: readonly string[]): string 
 /** An image a copy refuses before copying anything, for `reason`. */
 export function cannotCopy(imagePath: string, reason: string): string {
   return `${imagePath} cannot be copied: ${reason.replace(/\.$/, "")}.`;
-}
-
-/** What gives an image that does not say its Pharo version one. */
-export function writePharoVersion(): string {
-  return "Writing it into a pharo.version file beside it, as 130 for Pharo 13, lets it be copied";
-}
-
-/** Links in the image's directory left out of its copy, since they lead outside it or nowhere. */
-export function linksLeftOut(name: string, links: readonly string[]): string {
-  return `Image ${name} was copied without ${andList(links)}: ${links.length === 1 ? "a link" : "links"} leading outside the directory copied, or nowhere, which the copy would have written through.`;
-}
-
-/** A copy of an image whose directory holds other files than the image's own: only the image's were copied. */
-export function imageFilesOnly(name: string, dir: string): string {
-  return `Image ${name} holds only the image's own files: ${dir} is not named after the image, so the other files there were left out.`;
 }
 
 /** The image copied was saved while it was copied, so the copy may hold half of each save. */

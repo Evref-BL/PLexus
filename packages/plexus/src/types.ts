@@ -40,8 +40,8 @@ export type ImageState = "creating" | "unfinished" | "stopped" | "starting" | "r
  *   to enroll images in OpenTelemetry;
  * - `base-failed`: the base holding MCP's `Telemetry` group could not be
  *   built, so it is a copy of the base without it;
- * - `load-failed`: MCP's `Telemetry` group failed to load in a copy of
- *   another image, so the image was copied again without it;
+ * - `load-failed`: loading MCP with its `Telemetry` group failed in a copy
+ *   of another image, so the image was copied again without that group;
  * - `no-backend`: its MCP has no OpenTelemetry backend;
  * - `switch-failed`: its MCP server did not switch to that backend when it
  *   started.
@@ -109,10 +109,6 @@ export type CreateResult = ImageInfo & {
   olderBuild?: string;
   /** For a copy: a VM ran the image copied, so the copy holds what it last saved. */
   sourceRunning?: true;
-  /** For a copy: the links in the directory copied it left out, leading outside it or nowhere. */
-  linksLeftOut?: string[];
-  /** For a copy: the image's directory was not named after it, so only the image's own files were copied. */
-  imageFilesOnly?: string;
 };
 
 export interface StartResult {

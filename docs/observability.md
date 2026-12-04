@@ -166,9 +166,9 @@ them through its OpenTelemetry backend, is kept with it: a create writes it in
 start said and otherwise what its create gave it, with a `detail` where there
 is one. The reason is `not-asked` (made, or last started, by a PLexus that
 did not enroll images), `base-failed` (the base with the `Telemetry` group failed to build,
-and `detail` says what failed), `load-failed` (the group failed to load in a
-copy of another image, which was copied again without it, and `detail` says
-what failed), `no-backend` (its MCP has no OpenTelemetry
+and `detail` says what failed), `load-failed` (loading MCP with the group failed
+in a copy of another image, copied again without it, and `detail` says what
+failed), `no-backend` (its MCP has no OpenTelemetry
 backend), or `switch-failed` (its server failed to switch, and `detail` says
 why). Enrolled, `plexus mcp` says it too: `image_list` marks an image that
 does not record its calls, and `image_create`, `image_start` and `image_list`

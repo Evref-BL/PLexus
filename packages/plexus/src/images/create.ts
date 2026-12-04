@@ -69,8 +69,6 @@ export async function create(
     return {
       ...describe(context, files, []),
       ...(copied.sourceRunning ? { sourceRunning: true as const } : {}),
-      ...(copied.leftOut.length === 0 ? {} : { linksLeftOut: copied.leftOut }),
-      ...(copied.imageFilesOnly === undefined ? {} : { imageFilesOnly: copied.imageFilesOnly }),
       fromBase: false,
       seconds: Math.round((context.now() - startedAt) / 100) / 10,
     };

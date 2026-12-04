@@ -37,10 +37,7 @@ export async function prepare(
   context: ImagesContext,
   files: ImageFiles,
   source: PrepareSource,
-): Promise<
-  | { failure: string; phase?: string }
-  | { failure?: undefined; phase?: undefined; telemetry?: boolean; mcp?: { loaded: boolean; version?: string } }
-> {
+): Promise<{ failure: string } | { failure?: undefined; telemetry?: boolean; mcp?: { loaded: boolean; version?: string } }> {
   fs.mkdirSync(files.plexusDir, { recursive: true });
   fs.rmSync(files.prepareStatus, { force: true });
   fs.writeFileSync(files.prepareScript, prepareScript(source), "utf8");
@@ -82,7 +79,7 @@ export async function prepare(
       ? reasons
       : ["The preparation ended without saying whether MCP loaded.", ...launchOutputTail(result)]),
   ].join("\n");
-  return { failure, ...(status?.status === "failed" && status.phase ? { phase: status.phase } : {}) };
+  return { failure };
 }
 
 /**

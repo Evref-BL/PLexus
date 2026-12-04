@@ -70,11 +70,11 @@ describe("the preparation script", () => {
 });
 
 describe("the preparation of a copy", () => {
-  const copy = (script?: string, more: { telemetry?: boolean; attaches?: string } = {}) =>
+  const copy = (script?: string, more: { attaches?: string } = {}) =>
     prepareScript({
       kind: "copy",
       sources: ["/images/It's", "/private/images/It's"],
-      pin: { version: "3.7.0", ...(more.telemetry ? { telemetry: true } : {}) },
+      pin: { version: "3.7.0" },
       ...(script === undefined ? {} : { script }),
       ...(more.attaches === undefined ? {} : { attaches: more.attaches }),
     });
@@ -126,29 +126,12 @@ describe("the preparation of a copy", () => {
     expect(source.indexOf("#initializeServerSocket")).toBeLessThan(source.indexOf("Metacello new"));
   });
 
-  it("loads the Telemetry group apart, so that its failure says so", () => {
-    expect(copy()).not.toContain("'Telemetry'");
-    const source = copy(undefined, { telemetry: true });
-    const order = [
-      "    load.",
-      "loaded := true.",
-      "phase := 'telemetry'.",
-      "load: #( 'Telemetry' ).",
-      "MCP has no OpenTelemetry backend after loading its Telemetry group.",
-      "phase := nil.",
-      "phase ifNotNil: [ :each | stream nextPutAll: 'phase='; nextPutAll: each; cr ] ].",
-    ].map((part) => source.indexOf(part));
-    expect(order.every((index) => index >= 0)).toBe(true);
-    expect([...order].sort((left, right) => left - right)).toEqual(order);
-    expect(source).not.toContain("load: #( 'default' 'Telemetry' )");
-  });
-
   it("loads the pinned MCP only when the image has none, forgets that load's clones, and says which MCP it holds", () => {
     const source = copy();
     const order = [
       "(Smalltalk globals includesKey: #MCP) ifFalse: [",
       "commitish: 'v3.7.0'",
-      "loaded := true.",
+      "loaded := true ].",
       "loaded ifTrue: [",
       "(class registry reject: [ :each | repositoriesBefore includes: each ]) do: [ :each |",
       "nextPutAll: 'mcp.loaded='; nextPutAll: loaded printString",
