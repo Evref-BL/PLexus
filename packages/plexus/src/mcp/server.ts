@@ -135,7 +135,8 @@ An image takes one writer. A running image you did not start or create may be
 another session's: do not call, stop or delete it unless the user says so.
 image_create one for each new subject or parallel agent, named like a branch
 (pretty-print-formatter, not p15), and name the image in every call to its
-tools.
+tools. A checkout takes one writer too: when another agent, or an image the
+user works in, writes the same one, work in a worktree of it.
 
 Stop an image you started once its work pauses: a running image holds its
 memory. image_stop stops it without saving; save: true keeps what it holds.
