@@ -263,6 +263,29 @@ describe("forwarding", () => {
     });
   });
 
+  it("answers a result that carries no content with none, as MCP hosts read it", async () => {
+    for (const result of [{ structuredContent: { answer: 42 } }, {}]) {
+      const { url } = await fakeMcpServer((request) =>
+        request.method === "tools/call" ? { result } : standardAnswers(request),
+      );
+
+      expect(await callTool({ url }, "class_search")).toEqual({ ...result, content: [] });
+    }
+  });
+
+  it("refuses a result that is no tool result as other", async () => {
+    for (const result of ["text", { content: "text" }, { content: [{ text: "no type" }] }, { task: { taskId: "1" } }]) {
+      const { url } = await fakeMcpServer((request) =>
+        request.method === "tools/call" ? { result } : standardAnswers(request),
+      );
+
+      expect(await failureOf(callTool({ url }, "class_search")), JSON.stringify(result)).toEqual({
+        message: "MCP tools/call response did not include a tool result",
+        kind: "other",
+      });
+    }
+  });
+
   it("goes without a session when a legacy server takes no handshake", async () => {
     const { url, received } = await fakeMcpServer(
       (request) =>

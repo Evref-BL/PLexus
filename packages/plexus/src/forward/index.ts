@@ -115,18 +115,30 @@ export async function callTool(
     }
     response = await send(listed.inputSchema);
   }
-  if (!isToolResult(response.result)) {
-    throw forwardError(new Error("MCP tools/call response did not include a result.content list"), { kind: "other" });
+  const result = toolResult(response.result);
+  if (result === undefined) {
+    throw forwardError(new Error("MCP tools/call response did not include a tool result"), { kind: "other" });
   }
-  return response.result;
+  return result;
 }
 
-function isToolResult(result: unknown): result is ImageToolResult {
-  return (
-    isRecord(result) &&
-    Array.isArray(result.content) &&
-    result.content.every((item) => isRecord(item) && typeof item.type === "string")
-  );
+/** What a result carries in place of content when it is no tool result, such as a task. */
+const otherResultKeys = ["task", "inputRequests", "requestState"];
+
+/**
+ * The call's result as a tool result, with no content when it carries none
+ * and nothing in its place, as the MCP SDK reads one. Undefined for a result
+ * that is no object, whose content is no list, or lists an item with no type.
+ */
+function toolResult(result: unknown): ImageToolResult | undefined {
+  if (!isRecord(result)) {
+    return undefined;
+  }
+  const content = result.content === undefined && !otherResultKeys.some((key) => key in result) ? [] : result.content;
+  if (!Array.isArray(content) || !content.every((item) => isRecord(item) && typeof item.type === "string")) {
+    return undefined;
+  }
+  return { ...result, content };
 }
 
 /**
