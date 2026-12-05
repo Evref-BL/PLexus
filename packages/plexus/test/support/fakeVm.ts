@@ -7,7 +7,8 @@ import path from "node:path";
  * program it runs, Node taking its first argument for its script. So the
  * process list shows a VM on the image, and a kill ends a real process tree,
  * on Windows as elsewhere. Node refuses `--headless`, so a start of it opens
- * its window, as `display: "interactive"` asks.
+ * its window, as `display: "interactive"` asks, unless it was installed to
+ * take the flag.
  *
  * The program writes `cwd=` and `args=` lines, the arguments being what the
  * VM was given from the image file on. The script it is given, or the
@@ -16,15 +17,28 @@ import path from "node:path";
  * - `fail`: writes a VM error and exits with 3;
  * - `hang`: starts a process that holds its output, and runs on;
  * - `stubborn`: the same, both ignoring the request to stop;
+ * - `daemon`: starts a process that, asked to stop, writes `ppid=` and the
+ *   pid of its parent then to `daemon.log`, cleans up a while, and writes
+ *   `cleaned`, as a daemon unmounting would; the VM itself takes a moment
+ *   to end once asked;
  * - `serve`: answers MCP over HTTP, writes its endpoint as an image's start
  *   does, and quits once asked to evaluate a quit;
+ * - `deaf`: the same, but never answers a tool call;
  * - anything else: exits with 0.
  *
- * A process it starts writes its pid to `child.pid` beside the image.
+ * A VM that starts a process writes its own pid to `vm.pid` beside the
+ * image, then the process's to `child.pid`.
  */
-export function installFakeVm(vmDirectory: string): string {
+export function installFakeVm(vmDirectory: string, options: { headless?: boolean } = {}): string {
   fs.mkdirSync(vmDirectory, { recursive: true });
   const vm = path.join(vmDirectory, process.platform === "win32" ? "Pharo.exe" : "pharo");
+  if (options.headless === true) {
+    // POSIX only: a script that leaves the flag out and runs Node under a
+    // name the process list takes for a VM's.
+    fs.symlinkSync(process.execPath, path.join(vmDirectory, "pharo-node"));
+    fs.writeFileSync(vm, '#!/bin/sh\n[ "$1" = --headless ] && shift\nexec "$(dirname "$0")/pharo-node" "$@"\n', { mode: 0o755 });
+    return vm;
+  }
   if (process.platform !== "win32") {
     fs.symlinkSync(process.execPath, vm);
     return vm;
@@ -38,7 +52,7 @@ export function installFakeVm(vmDirectory: string): string {
   return vm;
 }
 
-export type FakeVmBehaviour = "serve";
+export type FakeVmBehaviour = "serve" | "deaf" | "hang" | "daemon";
 
 /** Writes the image file the fake VM runs. */
 export function writeFakeImage(imagePath: string, behaviour?: FakeVmBehaviour): void {
@@ -46,10 +60,19 @@ export function writeFakeImage(imagePath: string, behaviour?: FakeVmBehaviour): 
   fs.writeFileSync(imagePath, fakeVmProgram(behaviour));
 }
 
-/** The pid `child.pid` beside the image says, once the fake VM wrote it. */
+/** The pid of the process the fake VM started, once it wrote it beside the image. */
 export function childPid(imagePath: string): number | undefined {
+  return pidIn(path.join(path.dirname(imagePath), "child.pid"));
+}
+
+/** The pid of the fake VM that started a process, once it wrote it beside the image. */
+export function vmPid(imagePath: string): number | undefined {
+  return pidIn(path.join(path.dirname(imagePath), "vm.pid"));
+}
+
+function pidIn(file: string): number | undefined {
   try {
-    const pid = Number(fs.readFileSync(path.join(path.dirname(imagePath), "child.pid"), "utf8"));
+    const pid = Number(fs.readFileSync(file, "utf8"));
     return pid > 0 ? pid : undefined;
   } catch {
     return undefined;
@@ -77,11 +100,17 @@ function fakeVmProgram(behaviour: FakeVmBehaviour | undefined): string {
   const args = process.argv.slice(1);
   const directory = path.dirname(image);
   process.stdout.write("cwd=" + process.cwd() + "\\nargs=" + args.join(" ") + "\\n");
-  const behaviour = ${JSON.stringify(behaviour ?? "")} || ["fail", "stubborn", "hang"].find((each) => (args.at(-1) ?? "").includes(each));
+  const behaviour = ${JSON.stringify(behaviour ?? "")} || ["fail", "stubborn", "hang", "daemon"].find((each) => (args.at(-1) ?? "").includes(each));
   const runOn = () => setInterval(() => undefined, 1_000);
-  const startChild = (ignoresStop) => {
-    const code = (ignoresStop ? "process.on('SIGTERM', () => undefined);" : "") + "setInterval(() => undefined, 1000);";
+  const daemonLog = JSON.stringify(path.join(directory, "daemon.log"));
+  const daemon =
+    "const fs = require('node:fs'); const { EOL } = require('node:os'); process.on('SIGTERM', () => {" +
+    " fs.appendFileSync(" + daemonLog + ", 'ppid=' + process.ppid + EOL);" +
+    " setTimeout(() => { fs.appendFileSync(" + daemonLog + ", 'cleaned' + EOL); process.exit(0); }, 300); });";
+  const startChild = (ignoresStop, code = (ignoresStop ? "process.on('SIGTERM', () => undefined);" : "")) => {
+    code += "setInterval(() => undefined, 1000);";
     const child = spawn(process.execPath, ["-e", code], { stdio: ["ignore", "inherit", "inherit"] });
+    fs.writeFileSync(path.join(directory, "vm.pid"), String(process.pid));
     fs.writeFileSync(path.join(directory, "child.pid"), String(child.pid));
   };
   if (behaviour === "fail") {
@@ -94,7 +123,11 @@ function fakeVmProgram(behaviour: FakeVmBehaviour | undefined): string {
   } else if (behaviour === "hang") {
     startChild(false);
     runOn();
-  } else if (behaviour === "serve") {
+  } else if (behaviour === "daemon") {
+    process.on("SIGTERM", () => setTimeout(() => process.exit(0), 100));
+    startChild(false, daemon);
+    runOn();
+  } else if (behaviour === "serve" || behaviour === "deaf") {
     const server = http.createServer((request, response) => {
       let body = "";
       request.on("data", (chunk) => (body += chunk));
@@ -107,6 +140,9 @@ function fakeVmProgram(behaviour: FakeVmBehaviour | undefined): string {
         const result =
           message.method === "tools/list" ? { tools: [] } :
           message.method === "tools/call" ? { content: [{ type: "text", text: "done" }] } : {};
+        if (behaviour === "deaf" && message.method === "tools/call") {
+          return;
+        }
         const quits = message.method === "tools/call" && String(message.params?.arguments?.code ?? "").includes("andQuit: true");
         response.writeHead(200, { "content-type": "application/json" });
         response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }), () => quits && process.exit(0));

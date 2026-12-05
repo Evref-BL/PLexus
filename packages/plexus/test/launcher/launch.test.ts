@@ -38,7 +38,7 @@ function setup(
 }
 
 /** Grace periods a test waits out in no time. */
-const grace = { outputGraceMs: 150, killGraceMs: 150 };
+const grace = { outputGraceMs: 150, killGraceMs: 150, groupGraceMs: 150 };
 
 /** Whether the process the fake VM started is gone, as a kill of its VM must leave it. */
 async function expectNoOrphan(imagePath: string): Promise<void> {
@@ -143,6 +143,10 @@ describe("a detached start", () => {
       timeout: 5_000,
       interval: 20,
     });
+    // The VM runs from the image's folder, which Windows will not remove
+    // while it runs: it ends before the test does.
+    const pid = result.launch!.pid!;
+    await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 5_000, interval: 20 });
   });
 });
 

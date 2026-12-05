@@ -5,6 +5,7 @@
 import path from "node:path";
 import { PlexusError } from "../errors.js";
 import { realPath } from "../launcher/files.js";
+import type { KillGrace } from "../launcher/kill.js";
 import {
   failureMessage,
   type LauncherProcess,
@@ -58,12 +59,13 @@ interface KillFailure {
 export async function killVms(
   context: ImagesContext,
   pids: readonly number[],
+  grace?: Partial<KillGrace>,
 ): Promise<KillFailure[]> {
   const launcher = context.launcher();
   const reasons = await Promise.all(
     pids.map(async (pid) => {
       try {
-        const result = await launcher.killProcess({ pid });
+        const result = await launcher.killProcess(grace === undefined ? { pid } : { pid, grace });
         return result.ok ? undefined : failureMessage(result);
       } catch (error) {
         return error instanceof Error ? error.message : String(error);

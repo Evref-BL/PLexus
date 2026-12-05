@@ -29,7 +29,7 @@ import {
   type Connection,
   type ForwardOptions,
   type ImagesApi,
-  type Launched,
+  Launches,
   type PlexusMcpServerOptions,
 } from "../../src/mcp/server.js";
 import { sessionOf, withTraceContext } from "../../src/telemetry/trace.js";
@@ -106,19 +106,35 @@ class FakeImages implements ImagesApi {
     };
   }
 
+  /** When set, a start waits for it before it launches its VM. */
+  beforeLaunch?: Promise<void>;
+  /** Whether a start, once it launched its VM, waits for a stop of its image, which fails it as a kill of its VM would. */
+  holdsStarts = false;
+  private readonly startsHeld = new Map<string, () => void>();
+
   async start(name: string, options?: StartOptions) {
-    this.calls.push(["start", name, options]);
+    const { onLaunch, ...given } = options ?? {};
+    this.calls.push(["start", name, options === undefined ? undefined : given]);
     if (name === "broken") {
       throw new PlexusError("start-failed", "Image broken exited during start.");
     }
     if (this.rows.some((each) => each.name === name && each.state === "running")) {
       return { name, pids: [100], endpoint: { url: "http://127.0.0.1:7001/", pid: 100 }, display: "headless" as const, seconds: 0, alreadyRunning: true as const };
     }
+    await this.beforeLaunch;
+    onLaunch?.(100);
+    if (this.holdsStarts) {
+      await new Promise<void>((_resolve, reject) =>
+        this.startsHeld.set(name, () => reject(new PlexusError("start-failed", `Image ${name} exited during start.`))),
+      );
+    }
     return { name, pids: [100], endpoint: { url: "http://127.0.0.1:7001/" }, display: options?.display ?? "headless", seconds: 2 };
   }
 
   async stop(name: string, options?: StopOptions) {
     this.calls.push(["stop", name, options]);
+    this.startsHeld.get(name)?.();
+    this.startsHeld.delete(name);
     if (name === "unsaved") {
       throw new PlexusError("stopped-unsaved", texts.stoppedUnsaved(name));
     }
@@ -170,7 +186,7 @@ async function connect(
     content: [{ type: "text", text: `${name} answered` }],
   }),
   extra: Partial<PlexusMcpServerOptions> = {},
-  launched: Launched = new Map(),
+  launches = new Launches(() => undefined),
 ) {
   const forwarded: Forwarded[] = [];
   const listened: Listened[] = [];
@@ -194,7 +210,7 @@ async function connect(
       forwarded.push({ endpoint, name, args, options });
       return answer(endpoint, name, args, options);
     },
-  }, launched);
+  }, launches);
   const client = new Client({ name: "test", version: "1.0.0" });
   let listChanged = 0;
   const changes: unknown[] = [];
@@ -231,6 +247,8 @@ async function connect(
 
 /** `plexus mcp` served over streams as over stdio, and a 2026-07-28 host calling its tools there. */
 function servedOverStreams(images: FakeImages, connection: Connection) {
+  // The VMs the close killed outright: none of the fake pids is to be signalled.
+  const killed: number[] = [];
   const input = new PassThrough();
   const output = new PassThrough();
   const answered = new Map<number, (message: { result?: CallToolResult }) => void>();
@@ -251,7 +269,7 @@ function servedOverStreams(images: FakeImages, connection: Connection) {
       listTools: async () => [],
       listen: () => ({ closed: new Promise(() => undefined), close: () => undefined }),
     },
-    { input, output, ...connection },
+    { input, output, killNow: (pid) => killed.push(pid), ...connection },
   );
   let id = 0;
   const call = (name: string, args: Record<string, unknown>) =>
@@ -265,7 +283,7 @@ function servedOverStreams(images: FakeImages, connection: Connection) {
       };
       input.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args, _meta: meta } })}\n`);
     });
-  return { serving, call };
+  return { serving, call, input, killed };
 }
 
 /** An error as callTool rejects with: its message, and its kind with what that carries. */
@@ -1067,50 +1085,100 @@ describe("plexus mcp", () => {
   });
 
   it("stops, as the host closes it, the disposable images whose VM it launched, and no other", async () => {
-    const launched: Launched = new Map();
+    const launches = new Launches(() => undefined);
     const images = new FakeImages([row("dev", { port: 7001 })]);
-    const { call } = await connect(images, {}, undefined, {}, launched);
+    const { call } = await connect(images, {}, undefined, {}, launches);
     await call("image_create", { image: "probe", disposable: true });
     await call("image_start", { image: "dev" });
-    expect([...launched]).toEqual([["probe", [100]]]);
+    expect([...launches.vms]).toEqual([["probe", [100]]]);
 
     images.rows = [
       row("dev", { port: 7001, fields: { disposable: true } }),
       row("probe", { port: 7002, fields: { disposable: true } }),
       row("kept", { port: 7003 }),
     ];
-    launched.set("kept", [100]);
-    await stopDisposables(images, launched);
+    launches.vms.set("kept", [100]);
+    await stopDisposables(images, launches);
     expect(images.calls.filter(([method]) => method === "stop")).toEqual([["stop", "probe", undefined]]);
 
     // Another server launched it again since.
     images.rows = [row("probe", { port: 7002, fields: { disposable: true, pids: [200] } })];
-    await stopDisposables(images, launched);
+    await stopDisposables(images, launches);
     expect(images.calls.filter(([method]) => method === "stop")).toHaveLength(1);
   });
 
-  it("stops, once asked to close, the disposable images whose VM it launched, before it returns", async () => {
+  it("stops, once asked to close, the disposable images whose VM it launched, killed without being asked to quit, before it returns", async () => {
     const images = new FakeImages();
     const closing = new AbortController();
-    const { serving, call } = servedOverStreams(images, { closing: closing.signal });
+    const { serving, call, killed } = servedOverStreams(images, { closing: closing.signal });
     await call("image_create", { image: "probe", disposable: true });
     images.rows = [row("probe", { port: 7002, fields: { disposable: true } })];
 
     closing.abort();
     await serving;
-    expect(images.calls.filter(([method]) => method === "stop")).toEqual([["stop", "probe", undefined]]);
+    expect(images.calls.filter(([method]) => method === "stop")).toEqual([
+      ["stop", "probe", { kill: { killGraceMs: expect.any(Number), groupGraceMs: expect.any(Number) } }],
+    ]);
+    expect(killed).toEqual([]);
   });
 
-  it("returns, once asked to close, within its wait however long a stop takes", async () => {
+  it("returns, once asked to close, within its wait however long a stop takes, having killed what still runs outright", async () => {
     const images = new FakeImages();
     images.stop = () => new Promise(() => undefined);
     const closing = new AbortController();
-    const { serving, call } = servedOverStreams(images, { closing: closing.signal, closeWaitMs: 100 });
+    const { serving, call, killed } = servedOverStreams(images, { closing: closing.signal, closeWaitMs: 100 });
     await call("image_create", { image: "probe", disposable: true });
     images.rows = [row("probe", { port: 7002, fields: { disposable: true } })];
 
     closing.abort();
     await serving;
+    expect(killed).toEqual([100]);
+  });
+
+  it("keeps the close's wait from the signal that comes once its input closed", async () => {
+    const images = new FakeImages();
+    images.stop = () => new Promise(() => undefined);
+    const closing = new AbortController();
+    const { serving, call, input, killed } = servedOverStreams(images, { closing: closing.signal, closeWaitMs: 100 });
+    await call("image_create", { image: "probe", disposable: true });
+    images.rows = [row("probe", { port: 7002, fields: { disposable: true } })];
+
+    input.end();
+    await vi.waitFor(() => expect(images.calls.some(([method]) => method === "list")).toBe(true));
+    closing.abort();
+    await serving;
+    expect(killed).toEqual([100]);
+  });
+
+  it("stops a disposable image whose start has not answered as it closes, with the start", async () => {
+    const images = new FakeImages([row("probe", { fields: { disposable: true } })]);
+    images.holdsStarts = true;
+    const closing = new AbortController();
+    const { serving, call } = servedOverStreams(images, { closing: closing.signal });
+    const started = call("image_start", { image: "probe" });
+    await vi.waitFor(() => expect(images.calls.some(([method]) => method === "start")).toBe(true));
+    images.rows = [row("probe", { running: true, problem: "it is starting", fields: { disposable: true } })];
+
+    closing.abort();
+    await serving;
+    expect(images.calls.filter(([method]) => method === "stop").map(([, name]) => name)).toEqual(["probe", "probe"]);
+    void started;
+  });
+
+  it("kills at once a VM launched once it closed, which no one is left to use", async () => {
+    const images = new FakeImages([row("late")]);
+    let launch: () => void = () => undefined;
+    images.beforeLaunch = new Promise((resolve) => (launch = resolve));
+    const closing = new AbortController();
+    const { serving, call, killed } = servedOverStreams(images, { closing: closing.signal });
+    const started = call("image_start", { image: "late" });
+    await vi.waitFor(() => expect(images.calls.some(([method]) => method === "start")).toBe(true));
+
+    closing.abort();
+    await serving;
+    launch();
+    await vi.waitFor(() => expect(killed).toEqual([100]));
+    void started;
   });
 
   it("refuses arguments that break a tool's schema before any of it runs", async () => {

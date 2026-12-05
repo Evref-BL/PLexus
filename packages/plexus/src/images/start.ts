@@ -104,6 +104,9 @@ export async function start(
     // image (a path it cannot read back), and which a failed start must not
     // leave running unseen.
     const launched = launchedPid(launch);
+    if (launched !== undefined) {
+      options.onLaunch?.(launched);
+    }
     const killOnFailure = (pids: readonly number[]) =>
       killVms(context, [
         ...new Set([

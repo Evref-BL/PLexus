@@ -15,6 +15,7 @@ import type {
   StartImageResult,
 } from "../../src/launcher/models.js";
 import type { LauncherPort } from "../../src/launcher/port.js";
+import type { KillGrace } from "../../src/launcher/kill.js";
 
 const tempDirs: string[] = [];
 
@@ -151,7 +152,7 @@ export class FakeLauncher implements LauncherPort {
     return this.runningFiles.has(imagePath) || this.processes.some((vm) => vm.imagePath === imagePath);
   }
 
-  async killProcess(input: { pid: number }): Promise<LauncherResult> {
+  async killProcess(input: { pid: number; grace?: Partial<KillGrace> }): Promise<LauncherResult> {
     this.calls.push({ method: "killProcess", input });
     if (!this.immortal.has(input.pid)) {
       this.processes = this.processes.filter((vm) => vm.pid !== input.pid);
