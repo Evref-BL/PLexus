@@ -4,32 +4,41 @@
  * as the events come.
  */
 
-/** Takes the stream's text as it comes, and calls `onData` with the data of each event that has some. */
+/**
+ * Takes the stream's text as it comes, and calls `onData` with the data of
+ * each event that has some. Each chunk is read once: an event as large as a
+ * response takes time in proportion to its size, whatever the chunks.
+ */
 export function eventStreamReader(onData: (data: string) => void): (chunk: string) => void {
-  let pending = "";
-  return (chunk) => {
-    pending += chunk;
-    // A CR at the end of a chunk may be the first half of a CRLF.
-    const complete = pending.endsWith("\r") ? pending.length - 1 : pending.length;
-    let text = pending.slice(0, complete).replace(/\r\n?/g, "\n");
-    pending = pending.slice(complete);
-    let end: number;
-    while ((end = text.indexOf("\n\n")) >= 0) {
-      const data = eventData(text.slice(0, end));
-      text = text.slice(end + 2);
-      if (data !== undefined) {
-        onData(data);
+  // What came of the line not ended yet, and the data lines of the event.
+  let line: string[] = [];
+  let data: string[] = [];
+  // A chunk that ended with a CR ended a line, and an LF opening the next
+  // one is the rest of that CRLF.
+  let afterCr = false;
+  const lineEnded = (text: string) => {
+    if (text === "") {
+      if (data.length > 0) {
+        onData(data.join("\n"));
       }
+      data = [];
+    } else if (text.startsWith("data:")) {
+      data.push(text.slice(text.startsWith("data: ") ? 6 : 5));
     }
-    pending = text + pending;
   };
-}
-
-/** The data an event's `data:` lines carry, joined by newlines, or nothing for an event with none. */
-function eventData(event: string): string | undefined {
-  const lines = event
-    .split("\n")
-    .filter((line) => line.startsWith("data:"))
-    .map((line) => line.slice(5).replace(/^ /, ""));
-  return lines.length === 0 ? undefined : lines.join("\n");
+  return (chunk) => {
+    const text = (afterCr && chunk.startsWith("\n") ? chunk.slice(1) : chunk).replace(/\r\n?/g, "\n");
+    afterCr = chunk.endsWith("\r");
+    let start = 0;
+    let end: number;
+    while ((end = text.indexOf("\n", start)) >= 0) {
+      line.push(text.slice(start, end));
+      lineEnded(line.length === 1 ? line[0] : line.join(""));
+      line = [];
+      start = end + 1;
+    }
+    if (start < text.length) {
+      line.push(text.slice(start));
+    }
+  };
 }
