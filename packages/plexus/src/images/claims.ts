@@ -7,22 +7,26 @@
 import fs from "node:fs";
 import { longCommandTimeoutMs } from "../launcher/port.js";
 import type { ImagesContext } from "./context.js";
-import { errorCode, isPidAlive, type ImageFiles } from "./store.js";
+import { errorCode, isPidAlive, ownedName, type ImageFiles } from "./store.js";
 
 export interface ClaimHolder {
   pid: number;
   at: string;
 }
 
-// A held claim names no holder while its creator has not written it yet.
+// A held claim names no holder while its creator has not written it yet. A
+// stale one is known by its identity, so that only that file is removed.
 export type ClaimState =
   | { state: "free" }
   | { state: "held"; holder?: ClaimHolder }
-  | { state: "stale"; content: string };
+  | { state: "stale"; identity: string };
 
 // An exclusive create makes the file empty, and the claim is written into it
 // right after: a claim that cannot be read yet is its creator's this long.
 const writingMs = 10_000;
+
+/** How often a release looks again whether another process's turn is over. */
+const turnPollMs = 10;
 
 /** What this process writes to hold a claim. */
 export function claimContent(context: ImagesContext): string {
@@ -30,32 +34,19 @@ export function claimContent(context: ImagesContext): string {
 }
 
 export function readClaim(context: ImagesContext, file: string, maxAgeMs: number): ClaimState {
-  let content: string;
-  let writtenAt: number;
-  let descriptor: number;
-  try {
-    descriptor = fs.openSync(file, "r");
-  } catch (error) {
-    if (errorCode(error) === "ENOENT") {
-      return { state: "free" };
-    }
-    throw error;
+  const found = claimFile(file);
+  if (found === undefined) {
+    return { state: "free" };
   }
-  try {
-    content = fs.readFileSync(descriptor, "utf8");
-    writtenAt = fs.fstatSync(descriptor).mtimeMs;
-  } finally {
-    fs.closeSync(descriptor);
-  }
-
+  const { content, writtenAt, identity } = found;
   const holder = parseHolder(content);
   if (holder === undefined) {
-    return context.now() - writtenAt < writingMs ? { state: "held" } : { state: "stale", content };
+    return context.now() - writtenAt < writingMs ? { state: "held" } : { state: "stale", identity };
   }
   const age = context.now() - Date.parse(holder.at);
   return isPidAlive(holder.pid) && age < maxAgeMs
     ? { state: "held", holder }
-    : { state: "stale", content };
+    : { state: "stale", identity };
 }
 
 /**
@@ -66,14 +57,15 @@ export function takeClaim(
   context: ImagesContext,
   file: string,
   maxAgeMs: number,
-): { release: () => void } | { heldBy?: ClaimHolder } {
+): { release: () => Promise<void> } | { heldBy?: ClaimHolder } {
   const content = claimContent(context);
   // Each round either creates the claim, finds it held, or removes a stale
   // one; losing every round to other processes is losing to a live holder.
   for (let round = 0; round < 3; round += 1) {
     try {
       fs.writeFileSync(file, content, { flag: "wx" });
-      return { release: () => releaseClaim(file, content) };
+      const made = claimFile(file)?.identity;
+      return { release: () => releaseClaim(context, file, made) };
     } catch (error) {
       if (errorCode(error) !== "EEXIST") {
         throw error;
@@ -84,62 +76,133 @@ export function takeClaim(
       return found.holder === undefined ? {} : { heldBy: found.holder };
     }
     if (found.state === "stale") {
-      removeStaleClaim(context, file, found.content);
+      removeStaleClaim(context, file, found.identity);
     }
   }
   return {};
 }
 
-/** Remove the claim this process made, unless it is another's now. */
-function releaseClaim(file: string, content: string): void {
-  if (claimText(file) === content) {
-    fs.rmSync(file, { force: true });
+/**
+ * Remove the claim this process made, unless another's is there now. A
+ * remover may find it stale, since a taker that waits less holds it for
+ * less, so a release takes its turn as removers do, once another's is over.
+ */
+async function releaseClaim(context: ImagesContext, file: string, made: string | undefined): Promise<void> {
+  if (made === undefined) {
+    return;
+  }
+  for (;;) {
+    const endTurn = takeTurn(context, file);
+    if (endTurn !== undefined) {
+      try {
+        removeIfSame(file, made);
+      } finally {
+        endTurn();
+      }
+      return;
+    }
+    await context.sleep(turnPollMs);
   }
 }
 
 /**
- * Remove a stale claim if it still says `content`. Several processes can
- * find the same stale claim, and once the first removed it another may have
- * made its own, which a second remover must not take away. So removers take
- * turns, each holding `<file>.removing` while it reads the claim again and
- * removes it; a process that finds another's turn leaves the claim to it.
+ * Remove a stale claim if it is still the file found stale. Several processes
+ * can find the same stale claim, and once the first removed it another may
+ * have made its own, which a second remover must not take away. So removers,
+ * and releases, take turns, each holding `<file>.removing` while it looks at
+ * the claim again and removes it; a remover that finds another's turn leaves
+ * the claim to it.
  */
-export function removeStaleClaim(context: ImagesContext, file: string, content: string): void {
+export function removeStaleClaim(context: ImagesContext, file: string, identity: string): void {
+  const endTurn = takeTurn(context, file);
+  if (endTurn === undefined) {
+    return;
+  }
+  try {
+    removeIfSame(file, identity);
+  } finally {
+    endTurn();
+  }
+}
+
+/**
+ * Take the turn to remove the claim `file` names, and answer how to end it;
+ * nothing while another process has it. The turn of a process that died in
+ * it, which would hold every other off, is removed.
+ */
+function takeTurn(context: ImagesContext, file: string): (() => void) | undefined {
   const turn = `${file}${removingSuffix}`;
   try {
     fs.writeFileSync(turn, claimContent(context), { flag: "wx" });
+    const mine = claimFile(turn)?.identity;
+    return () => {
+      if (mine !== undefined) {
+        removeIfSame(turn, mine);
+      }
+    };
   } catch (error) {
     if (errorCode(error) !== "EEXIST") {
       throw error;
     }
-    // A remover that died during its turn would hold every other off.
-    const found = readClaim(context, turn, writingMs);
-    if (found.state === "stale" && claimText(turn) === found.content) {
-      fs.rmSync(turn, { force: true });
-    }
-    return;
   }
-  try {
-    if (claimText(file) === content) {
-      fs.rmSync(file, { force: true });
-    }
-  } finally {
-    fs.rmSync(turn, { force: true });
+  const found = readClaim(context, turn, writingMs);
+  if (found.state === "stale") {
+    removeIfSame(turn, found.identity);
   }
+  return undefined;
 }
 
 /** Beside a claim while a process removes it. */
 const removingSuffix = ".removing";
 
-/** What the claim says, or nothing when there is none. */
-function claimText(file: string): string | undefined {
+/**
+ * Remove the file if it is still the one `identity` names. It is moved aside
+ * first: on a Windows volume without POSIX deletes, a file removed while
+ * another process has it open keeps its name until it is closed, and making
+ * a new claim of that name fails meanwhile.
+ */
+function removeIfSame(file: string, identity: string): void {
+  if (claimFile(file)?.identity !== identity) {
+    return;
+  }
+  const aside = ownedName(`${file}-`);
   try {
-    return fs.readFileSync(file, "utf8");
+    fs.renameSync(file, aside);
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") {
+      return;
+    }
+    throw error;
+  }
+  fs.rmSync(aside, { force: true });
+}
+
+/**
+ * What a claim file says, when it was last written, and its identity: its
+ * device and inode, when it was last written and what it says. A file made
+ * after another was removed may get its inode, but not also its time and
+ * what it says.
+ */
+function claimFile(file: string): { content: string; writtenAt: number; identity: string } | undefined {
+  let descriptor: number;
+  try {
+    descriptor = fs.openSync(file, "r");
   } catch (error) {
     if (errorCode(error) === "ENOENT") {
       return undefined;
     }
     throw error;
+  }
+  try {
+    const content = fs.readFileSync(descriptor, "utf8");
+    const stats = fs.fstatSync(descriptor, { bigint: true });
+    return {
+      content,
+      writtenAt: Number(stats.mtimeMs),
+      identity: `${stats.dev}:${stats.ino}:${stats.mtimeNs}:${content}`,
+    };
+  } finally {
+    fs.closeSync(descriptor);
   }
 }
 

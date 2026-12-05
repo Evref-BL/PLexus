@@ -144,7 +144,7 @@ export async function start(
       ...(telemetry === undefined ? {} : { telemetry }),
     };
   } finally {
-    release();
+    await release();
   }
 }
 
@@ -228,7 +228,7 @@ async function takeLaunchLock(
   files: ImageFiles,
   timeoutMs: number,
   startedAt: number,
-): Promise<() => void> {
+): Promise<() => Promise<void>> {
   try {
     // Not recursive: a delete that took the image away since it was found
     // must not get its directory back, empty, from a start.
