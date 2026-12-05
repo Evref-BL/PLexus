@@ -3,6 +3,7 @@ import { SpanKind, type Attributes } from "@opentelemetry/api";
 import { contentAttributes, errorType, failed, identifierOrOther, inSpan, withTraceContext } from "../telemetry/trace.js";
 import { plexusVersion } from "../version.js";
 import { headerValue } from "./headers.js";
+import { eventStreamReader } from "./sse.js";
 
 /** The modern revision PLexus asks for first. */
 export const modernProtocolVersion = "2026-07-28";
@@ -412,19 +413,25 @@ function socketError(error: unknown, signal: AbortSignal | undefined): ForwardEr
   });
 }
 
+/** The most of an answer's body a request reads: a server sending more is not read to the end. */
+const maxResponseBytes = 64 * 1024 * 1024;
+
 /**
- * One POST, waiting at most `timeoutMs` for the server to say anything, and
- * no longer than `signal` lets it: an abort destroys the request in flight.
- * A status other than 2xx is the answer when its body is a JSON-RPC error,
- * which says why the server refused the request; otherwise it fails as an
- * HTTP error.
+ * One POST, waiting at most `timeoutMs` for the whole answer, and no longer
+ * than `signal` lets it: an abort destroys the request in flight. A status
+ * other than 2xx is the answer when its body is a JSON-RPC error, which says
+ * why the server refused the request; otherwise it fails as an HTTP error.
+ * The answer is a JSON body, or an event stream, as the request accepts both:
+ * the event carrying the response to the request, read as soon as it comes.
+ * A body past `maxBytes` fails the request.
  */
-function post(
+export function post(
   url: string,
   payload: Record<string, unknown>,
   timeoutMs: number,
   headers: Record<string, string>,
   signal?: AbortSignal,
+  maxBytes: number = maxResponseBytes,
 ): Promise<HttpAnswer> {
   const target = new URL(url);
   if (target.protocol !== "http:") {
@@ -466,14 +473,44 @@ function post(
       (response) => {
         // A connection that closes in the middle of the body ends nothing.
         response.on("error", fail);
+        const status = response.statusCode;
+        const sessionId = response.headers["mcp-session-id"];
+        const answer = (data: unknown): HttpAnswer => ({
+          payload: data,
+          status: status as number,
+          ...(typeof sessionId === "string" ? { sessionId } : {}),
+        });
+        let read = 0;
+        const withinBound = (chunk: Buffer): boolean => {
+          read += chunk.length;
+          if (read <= maxBytes) {
+            return true;
+          }
+          reject(
+            forwardError(new Error(`MCP response was larger than ${byteSize(maxBytes)}, the most PLexus reads`), {
+              kind: "other",
+            }),
+          );
+          outgoing.destroy();
+          return false;
+        };
+        const ok = status !== undefined && status >= 200 && status < 300;
+        if (ok && /^\s*text\/event-stream\b/i.test(String(response.headers["content-type"] ?? ""))) {
+          readEventStream(response, payload.id, withinBound, (data) => {
+            resolve(answer(data));
+            outgoing.destroy();
+          }, reject);
+          return;
+        }
         const chunks: Buffer[] = [];
-        response.on("data", (chunk: Buffer | string) => {
-          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        response.on("data", (chunk: Buffer) => {
+          if (withinBound(chunk)) {
+            chunks.push(chunk);
+          }
         });
         response.on("end", () => {
-          const status = response.statusCode;
           const text = Buffer.concat(chunks).toString("utf8");
-          if (status === undefined || status < 200 || status >= 300) {
+          if (!ok) {
             const refusal = jsonRpcError(text);
             if (refusal !== undefined && status !== undefined) {
               resolve({ payload: refusal, status });
@@ -490,7 +527,7 @@ function post(
 
           if (!text.trim()) {
             // A notification is answered with an empty 202.
-            resolve({ payload: undefined, status });
+            resolve(answer(undefined));
             return;
           }
           let data: unknown;
@@ -509,12 +546,7 @@ function post(
             );
             return;
           }
-          const sessionId = response.headers["mcp-session-id"];
-          resolve({
-            payload: data,
-            status,
-            ...(typeof sessionId === "string" ? { sessionId } : {}),
-          });
+          resolve(answer(data));
         });
       },
     );
@@ -530,6 +562,56 @@ function post(
     outgoing.on("error", fail);
     outgoing.end(body);
   });
+}
+
+/**
+ * Reads an event stream for the response to the request with `id`: a server
+ * may send its own requests and notifications first, which are not answers.
+ * A stream that ends without it closed after the request was sent; one
+ * answering a notification, which has no id, is answered by its end.
+ */
+function readEventStream(
+  response: http.IncomingMessage,
+  id: unknown,
+  withinBound: (chunk: Buffer) => boolean,
+  found: (response: Record<string, unknown> | undefined) => void,
+  reject: (error: unknown) => void,
+): void {
+  let answered = false;
+  const read = eventStreamReader((data) => {
+    let message: unknown;
+    try {
+      message = JSON.parse(data);
+    } catch {
+      return;
+    }
+    if (!answered && id !== undefined && isRecord(message) && message.id === id && ("result" in message || "error" in message)) {
+      answered = true;
+      found(message);
+    }
+  });
+  const decoder = new TextDecoder();
+  response.on("data", (chunk: Buffer) => {
+    if (!answered && withinBound(chunk)) {
+      read(decoder.decode(chunk, { stream: true }));
+    }
+  });
+  response.on("end", () => {
+    if (answered) {
+      return;
+    }
+    if (id === undefined) {
+      answered = true;
+      found(undefined);
+      return;
+    }
+    reject(forwardError(new Error("MCP response stream ended without an answer"), { kind: "closed" }));
+  });
+}
+
+function byteSize(bytes: number): string {
+  const mebibyte = 1024 * 1024;
+  return bytes % mebibyte === 0 ? `${bytes / mebibyte} MiB` : `${bytes} bytes`;
 }
 
 /** The JSON-RPC error response a body holds, or nothing when it holds none. */

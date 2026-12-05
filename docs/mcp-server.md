@@ -92,10 +92,11 @@ never offered.
 
 `image_create` given `disposable: true` makes an image for a check that will
 hold no work to keep: every stop deletes it, `image_stop` refuses to save it,
-and `image_list` marks it. When the host closes the server's input, the
-server stops, and so deletes, the disposable images whose VM it launched; a
-host that kills it instead, a crash or a reboot leaves them stopped, still
-marked.
+and `image_list` marks it. When the host closes the server's input, or ends
+it with SIGTERM or SIGINT, the server stops, and so deletes, the disposable
+images whose VM it launched, within ten seconds of a signal; a second signal
+ends it at once. A host that kills it outright, a crash or a reboot leaves
+them stopped, still marked.
 
 Its own tools answer in plain text, for a model: what happened first, then
 what it found. `image_list` gives each image one line under its state, running
@@ -104,5 +105,6 @@ it was last used and how large it is; named, an image is given whole, with its
 path. A warning that holds for several images is said once, naming them. A refusal, a call whose arguments break the tool's schema
 among them, is an error result that says what happened and what to do. A
 forwarded call waits as long as the call's own time limit allows, and at least
-a minute; whatever the image answers passes through as it is, and a call that
-gets no answer says what became of the image.
+a minute; whatever the image answers, as a JSON body or an event stream,
+passes through as it is, and a call that gets no answer says what became of
+the image.

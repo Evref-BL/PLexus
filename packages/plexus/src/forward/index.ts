@@ -4,7 +4,7 @@
  */
 import type { Endpoint, ImageTool, ImageToolResult } from "../types.js";
 import { annotationProblem, parameterHeaders } from "./headers.js";
-import { type ClientIdentity, jsonRpcMessage, request } from "./jsonRpc.js";
+import { type ClientIdentity, jsonRpcMessage, post, request } from "./jsonRpc.js";
 
 const defaultTimeoutMs = 60_000;
 
@@ -160,26 +160,12 @@ export function evaluationTool(tools: ReadonlyArray<{ name: string }>): string |
  * carries the active trace context in its `_meta`.
  */
 export async function ping(endpoint: Endpoint, timeoutMs = 1_000): Promise<boolean> {
-  // The answer's body as well as its headers within the time.
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const answer = await fetch(endpoint.url, {
-      method: "POST",
-      headers: {
-        accept: "application/json, text/event-stream",
-        "content-type": "application/json",
-      },
-      body: JSON.stringify(jsonRpcMessage("ping", undefined, "plexus-ping")),
-      signal: controller.signal,
-    });
-    const payload: unknown = await answer.json().catch(() => undefined);
+    const { payload } = await post(endpoint.url, jsonRpcMessage("ping", undefined, "plexus-ping"), timeoutMs, {});
     return isRecord(payload) && payload.jsonrpc === "2.0" && ("result" in payload || "error" in payload);
   } catch {
     // Not listening yet.
     return false;
-  } finally {
-    clearTimeout(timeout);
   }
 }
 

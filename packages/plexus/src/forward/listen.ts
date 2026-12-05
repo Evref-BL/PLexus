@@ -5,6 +5,7 @@
 import http from "node:http";
 import { plexusVersion } from "../version.js";
 import { type ClientIdentity, bareHost, jsonRpcMessage, modernHeaders, withProtocolMeta } from "./jsonRpc.js";
+import { eventStreamReader } from "./sse.js";
 
 /** An open stream: `closed` settles once it ends, however it ends, and `close` ends it. */
 export interface Listening {
@@ -58,18 +59,14 @@ export function listenForToolChanges(
         return;
       }
       response.setEncoding("utf8");
-      let pending = "";
-      response.on("data", (chunk: string) => {
-        pending += chunk.replace(/\r\n?/g, "\n");
-        let end: number;
-        while ((end = pending.indexOf("\n\n")) >= 0) {
-          const event = pending.slice(0, end);
-          pending = pending.slice(end + 2);
-          if (isToolListChange(event)) {
+      response.on(
+        "data",
+        eventStreamReader((data) => {
+          if (isToolListChange(data)) {
             toolsChanged();
           }
-        }
-      });
+        }),
+      );
       response.on("error", () => outgoing.destroy());
     },
   );
@@ -81,15 +78,7 @@ export function listenForToolChanges(
 }
 
 /** Whether an event's data is the notification that the image's tools changed. */
-function isToolListChange(event: string): boolean {
-  const data = event
-    .split("\n")
-    .filter((line) => line.startsWith("data:"))
-    .map((line) => line.slice(5).replace(/^ /, ""))
-    .join("\n");
-  if (data === "") {
-    return false;
-  }
+function isToolListChange(data: string): boolean {
   try {
     return (JSON.parse(data) as { method?: unknown }).method === "notifications/tools/list_changed";
   } catch {
