@@ -35,30 +35,8 @@ const killedWaitMs = 1_000;
  * one `process.kill` would read as a group, as 0 names this process's and -1
  * every process the user owns.
  */
-export function isVmPid(pid: number): boolean {
+function isVmPid(pid: number): boolean {
   return Number.isInteger(pid) && pid > 1 && pid <= 0x7fffffff;
-}
-
-/**
- * Sends `signal` to the process and what it started: to the process group it
- * leads, or to the process alone when it leads none, as a VM another program
- * started may not. On Windows, ends the tree whatever the signal. Rejects as
- * `process.kill` does, with ESRCH for a process that is gone, and with
- * EINVAL for a pid no VM has.
- */
-export async function signalTree(pid: number, signal: "SIGTERM" | "SIGKILL"): Promise<void> {
-  refuseNonVm(pid);
-  if (process.platform === "win32") {
-    return taskkill(pid);
-  }
-  try {
-    process.kill(-pid, signal);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
-      throw error;
-    }
-    process.kill(pid, signal);
-  }
 }
 
 /**
