@@ -27,7 +27,8 @@ import path from "node:path";
  * - anything else: exits with 0.
  *
  * A VM that starts a process writes its own pid to `vm.pid` beside the
- * image, then the process's to `child.pid`.
+ * image, and the process writes its own to `child.pid` once it takes
+ * signals as it means to.
  */
 export function installFakeVm(vmDirectory: string, options: { headless?: boolean } = {}): string {
   fs.mkdirSync(vmDirectory, { recursive: true });
@@ -107,11 +108,12 @@ function fakeVmProgram(behaviour: FakeVmBehaviour | undefined): string {
     "const fs = require('node:fs'); const { EOL } = require('node:os'); process.on('SIGTERM', () => {" +
     " fs.appendFileSync(" + daemonLog + ", 'ppid=' + process.ppid + EOL);" +
     " setTimeout(() => { fs.appendFileSync(" + daemonLog + ", 'cleaned' + EOL); process.exit(0); }, 300); });";
+  // The process writes its pid itself, once it takes signals as it means to.
+  const childPidFile = JSON.stringify(path.join(directory, "child.pid"));
   const startChild = (ignoresStop, code = (ignoresStop ? "process.on('SIGTERM', () => undefined);" : "")) => {
-    code += "setInterval(() => undefined, 1000);";
-    const child = spawn(process.execPath, ["-e", code], { stdio: ["ignore", "inherit", "inherit"] });
+    code += "require('node:fs').writeFileSync(" + childPidFile + ", String(process.pid)); setInterval(() => undefined, 1000);";
+    spawn(process.execPath, ["-e", code], { stdio: ["ignore", "inherit", "inherit"] });
     fs.writeFileSync(path.join(directory, "vm.pid"), String(process.pid));
-    fs.writeFileSync(path.join(directory, "child.pid"), String(child.pid));
   };
   if (behaviour === "fail") {
     process.stderr.write("VM Error: it failed\\n");
