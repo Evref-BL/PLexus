@@ -51,27 +51,29 @@ export interface KillFailure {
 }
 
 /**
- * Kill each VM, and say which kills failed and why. A kill that fails on a VM
- * that is gone meanwhile did what it was asked.
+ * Kill each VM, all at once, since a kill may wait for a VM that ignores the
+ * request to stop, and say which kills failed and why. A kill that fails on a
+ * VM that is gone meanwhile did what it was asked.
  */
 export async function killVms(
   context: ImagesContext,
   pids: readonly number[],
 ): Promise<KillFailure[]> {
-  const failures: KillFailure[] = [];
-  for (const pid of pids) {
-    let reason: string | undefined;
-    try {
-      const result = await context.launcher().killProcess({ pid });
-      reason = result.ok ? undefined : failureMessage(result);
-    } catch (error) {
-      reason = error instanceof Error ? error.message : String(error);
-    }
-    if (reason !== undefined && isPidAlive(pid)) {
-      failures.push({ pid, reason });
-    }
-  }
-  return failures;
+  const launcher = context.launcher();
+  const reasons = await Promise.all(
+    pids.map(async (pid) => {
+      try {
+        const result = await launcher.killProcess({ pid });
+        return result.ok ? undefined : failureMessage(result);
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+    }),
+  );
+  return pids.flatMap((pid, index) => {
+    const reason = reasons[index];
+    return reason !== undefined && isPidAlive(pid) ? [{ pid, reason }] : [];
+  });
 }
 
 export function killFailureLines(failures: readonly KillFailure[]): string[] {

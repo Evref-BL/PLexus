@@ -1,11 +1,12 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { plexusHome, storeRoot } from "../../src/home.js";
 import { failureMessage, launchLogPaths, openLauncherPort } from "../../src/launcher/port.js";
 import { homeProfile, homeTemplateSources } from "../../src/launcher/profile.js";
 import { tempHome } from "../support/fakeLauncher.js";
+import { childPid, installFakeVm, isAlive, writeFakeImage } from "../support/fakeVm.js";
 import { stubDownloads } from "../support/fetchStub.js";
 import { zipArchive } from "../support/zip.js";
 import { sourcesList } from "../support/sourcesList.js";
@@ -191,31 +192,35 @@ describe("the port", () => {
     expect(requested).toEqual(["https://files.pharo.org/pharo-launcher/sources.list"]);
   });
 
-  it.skipIf(process.platform === "win32")("kills a VM it started only while it runs", async () => {
-    const home = tempHome();
-    const directory = path.join(storeRoot(home), "dev");
-    fs.mkdirSync(directory, { recursive: true });
-    fs.writeFileSync(path.join(directory, "dev.image"), "");
-    fs.writeFileSync(path.join(directory, "dev.changes"), "");
-    fs.writeFileSync(path.join(directory, "pharo.version"), "140");
-    const vm = path.join(home, "profiles", "vms", "140-x64", "pharo");
-    fs.mkdirSync(path.dirname(vm), { recursive: true });
-    fs.writeFileSync(vm, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  it("kills a VM it started only while it runs", async () => {
+    const { home } = homeWithFakeVm();
     const port = openLauncherPort(home);
 
-    const started = await port.startImage({ image: "dev", detached: true, displayMode: "headless" });
+    const started = await port.startImage({ image: "dev", detached: true, displayMode: "interactive" });
     const pid = started.launch!.pid!;
-    const deadline = Date.now() + 5_000;
-    while (isAlive(pid) && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    // Its exit is told on the next turns of the event loop.
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 5_000, interval: 20 });
+    // Its exit is told on a later turn of the event loop than the one it ended in.
+    await vi.waitFor(
+      async () =>
+        expect(await port.killProcess({ pid })).toEqual({
+          ok: false,
+          diagnostic: `No VM of an image of the store has pid ${pid}.`,
+        }),
+      { timeout: 10_000, interval: 20 },
+    );
+  }, 15_000);
 
-    expect(await port.killProcess({ pid })).toEqual({
-      ok: false,
-      diagnostic: `No VM of an image of the store has pid ${pid}.`,
-    });
+  it("kills a VM with the process it started, outright once its grace has passed when they ignore the request to stop", async () => {
+    const { home, imagePath } = homeWithFakeVm();
+    const port = openLauncherPort(home, { killGraceMs: 150 });
+
+    const started = await port.startImage({ image: "dev", script: "stubborn", detached: true, displayMode: "interactive" });
+    const pid = started.launch!.pid!;
+    await vi.waitFor(() => expect(childPid(imagePath)).toBeDefined(), { timeout: 5_000, interval: 20 });
+    const child = childPid(imagePath)!;
+
+    expect(await port.killProcess({ pid })).toEqual({ ok: true });
+    await vi.waitFor(() => expect([isAlive(pid), isAlive(child)]).toEqual([false, false]), { timeout: 2_000, interval: 20 });
   });
 
   it("kills no process that is not a VM of the store's images", async () => {
@@ -226,11 +231,14 @@ describe("the port", () => {
   });
 });
 
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
+/** A home whose store holds image dev, which the fake VM runs. */
+function homeWithFakeVm(): { home: string; imagePath: string } {
+  const home = tempHome();
+  const directory = path.join(storeRoot(home), "dev");
+  const imagePath = path.join(directory, "dev.image");
+  writeFakeImage(imagePath);
+  fs.writeFileSync(path.join(directory, "dev.changes"), "");
+  fs.writeFileSync(path.join(directory, "pharo.version"), "140");
+  installFakeVm(path.join(home, "profiles", "vms", "140-x64"));
+  return { home, imagePath };
 }
