@@ -143,6 +143,10 @@ describe("a detached start", () => {
       timeout: 5_000,
       interval: 20,
     });
+    // The VM runs from the image's folder, which Windows will not remove
+    // while it runs: it ends before the test does.
+    const pid = result.launch!.pid!;
+    await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 5_000, interval: 20 });
   });
 });
 
