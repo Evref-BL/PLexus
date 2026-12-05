@@ -7,7 +7,7 @@
 import fs from "node:fs";
 import { longCommandTimeoutMs } from "../launcher/port.js";
 import type { ImagesContext } from "./context.js";
-import { errorCode, isPidAlive, ownedName, type ImageFiles } from "./store.js";
+import { errorCode, isPidAlive, type ImageFiles } from "./store.js";
 
 export interface ClaimHolder {
   pid: number;
@@ -73,7 +73,7 @@ export function takeClaim(
   for (let round = 0; round < 3; round += 1) {
     try {
       fs.writeFileSync(file, content, { flag: "wx" });
-      return { release: () => removeClaim(file, content) };
+      return { release: () => releaseClaim(file, content) };
     } catch (error) {
       if (errorCode(error) !== "EEXIST") {
         throw error;
@@ -84,42 +84,62 @@ export function takeClaim(
       return found.holder === undefined ? {} : { heldBy: found.holder };
     }
     if (found.state === "stale") {
-      removeClaim(file, found.content);
+      removeStaleClaim(context, file, found.content);
     }
   }
   return {};
 }
 
+/** Remove the claim this process made, unless it is another's now. */
+function releaseClaim(file: string, content: string): void {
+  if (claimText(file) === content) {
+    fs.rmSync(file, { force: true });
+  }
+}
+
 /**
- * Remove the claim if it still says `content`. Two processes can find the
- * same stale claim, and the first to remove it may have made its own by the
- * time the second removes: so the claim is moved aside first, and one that
- * says something else is put back.
+ * Remove a stale claim if it still says `content`. Several processes can
+ * find the same stale claim, and once the first removed it another may have
+ * made its own, which a second remover must not take away. So removers take
+ * turns, each holding `<file>.removing` while it reads the claim again and
+ * removes it; a process that finds another's turn leaves the claim to it.
  */
-export function removeClaim(file: string, content: string): void {
-  const aside = ownedName(`${file}-`);
+export function removeStaleClaim(context: ImagesContext, file: string, content: string): void {
+  const turn = `${file}${removingSuffix}`;
   try {
-    fs.renameSync(file, aside);
+    fs.writeFileSync(turn, claimContent(context), { flag: "wx" });
   } catch (error) {
-    if (errorCode(error) === "ENOENT") {
-      return;
+    if (errorCode(error) !== "EEXIST") {
+      throw error;
     }
-    throw error;
+    // A remover that died during its turn would hold every other off.
+    const found = readClaim(context, turn, writingMs);
+    if (found.state === "stale" && claimText(turn) === found.content) {
+      fs.rmSync(turn, { force: true });
+    }
+    return;
   }
   try {
-    const moved = fs.readFileSync(aside, "utf8");
-    if (moved !== content) {
-      try {
-        fs.writeFileSync(file, moved, { flag: "wx" });
-      } catch (error) {
-        // A third process claimed it meanwhile, and holds it now.
-        if (errorCode(error) !== "EEXIST") {
-          throw error;
-        }
-      }
+    if (claimText(file) === content) {
+      fs.rmSync(file, { force: true });
     }
   } finally {
-    fs.rmSync(aside, { force: true });
+    fs.rmSync(turn, { force: true });
+  }
+}
+
+/** Beside a claim while a process removes it. */
+const removingSuffix = ".removing";
+
+/** What the claim says, or nothing when there is none. */
+function claimText(file: string): string | undefined {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") {
+      return undefined;
+    }
+    throw error;
   }
 }
 
