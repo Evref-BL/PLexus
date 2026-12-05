@@ -1,3 +1,5 @@
+import type { KillGrace } from "./launcher/kill.js";
+
 export type Display = "headless" | "interactive";
 
 /** An MCP server an image runs: `http://127.0.0.1:<port><path>`. */
@@ -237,6 +239,13 @@ export interface StartOptions {
   display?: Display;
   /** How long the image has to answer: 300000 unless given. */
   timeoutMs?: number;
+  /**
+   * Told the pid of the VM as soon as it is launched, before the image
+   * answers.
+   *
+   * @internal `plexus mcp`'s, which stops what it launched as it closes.
+   */
+  onLaunch?: (pid: number) => void;
 }
 
 export interface StopOptions {
@@ -245,6 +254,14 @@ export interface StopOptions {
    * given, it is asked to quit without saving, and killed if it does not.
    */
   save?: boolean;
+  /**
+   * Kill the VMs without asking the image to quit, given these grace periods
+   * rather than the usual ones.
+   *
+   * @internal `plexus mcp`'s, which has little time to stop what it launched
+   * as it closes.
+   */
+  kill?: Partial<KillGrace>;
 }
 
 /** The library reads no environment: what the command takes from it, a program passes here. */

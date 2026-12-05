@@ -93,10 +93,12 @@ never offered.
 `image_create` given `disposable: true` makes an image for a check that will
 hold no work to keep: every stop deletes it, `image_stop` refuses to save it,
 and `image_list` marks it. When the host closes the server's input, or ends
-it with SIGTERM or SIGINT, the server stops, and so deletes, the disposable
-images whose VM it launched, within ten seconds of a signal; a second signal
-ends it at once. A host that kills it outright, a crash or a reboot leaves
-them stopped, still marked.
+it with SIGTERM, SIGINT or SIGHUP, the server stops, and so deletes, the
+disposable images whose VM it launched, a start that had not answered
+included: their VMs are killed without being asked to quit. A second and a
+half after a signal, it kills outright those still running and ends; a
+second signal ends it at once. A host that kills it outright, a crash or a
+reboot leaves them stopped, still marked.
 
 Its own tools answer in plain text, for a model: what happened first, then
 what it found. `image_list` gives each image one line under its state, running

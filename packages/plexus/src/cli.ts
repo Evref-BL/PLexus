@@ -27,12 +27,16 @@ function end(code: number): void {
   void telemetry.shutdown().finally(() => process.stdout.write("", () => process.exit(code)));
 }
 
-// A signal ends a command at once. `plexus mcp` closes first, and stops the
-// disposable images it launched within the bound its close keeps; a second
-// signal ends it at once.
+// A signal ends a command at once, through `end`, so that the VM a start
+// waits for, which leads a process group of its own and so gets no signal
+// the terminal sends, is killed as the process exits: a hangup too. `plexus
+// mcp` closes first, and stops the disposable images it launched within the
+// bound its close keeps; a second signal ends it at once.
 const closing = new AbortController();
 let signalled: number | undefined;
-for (const [signal, code] of [["SIGTERM", 143], ["SIGINT", 130]] as const) {
+// Windows has no SIGQUIT to listen to.
+const signals = [["SIGTERM", 143], ["SIGINT", 130], ["SIGHUP", 129], ...(process.platform === "win32" ? [] : [["SIGQUIT", 131]] as const)] as const;
+for (const [signal, code] of signals) {
   process.on(signal, () => {
     if (argv[0] !== "mcp" || signalled !== undefined) {
       end(signalled ?? code);
