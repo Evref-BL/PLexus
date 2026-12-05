@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { realPath } from "../launcher/files.js";
 import { failureMessage, launchOutputTail } from "../launcher/port.js";
 import type { ImagesContext } from "./context.js";
 import { prepareScript, type PrepareSource } from "./scripts.js";
@@ -114,13 +115,5 @@ function deleteForgottenClones(files: ImageFiles): void {
         // Left: a later load of that project may then need it deleted by hand.
       }
     }
-  }
-}
-
-function realPath(file: string): string {
-  try {
-    return fs.realpathSync.native(file);
-  } catch {
-    return path.resolve(file);
   }
 }

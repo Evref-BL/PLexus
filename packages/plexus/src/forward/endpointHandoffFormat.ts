@@ -6,6 +6,8 @@
  * read as something, because forwarding to a guess sends tool calls to
  * whatever else holds that port.
  */
+import { parseProperties } from "../properties.js";
+
 export interface EndpointHandoff {
   transport: "http";
   host: string;
@@ -20,28 +22,16 @@ export interface EndpointHandoff {
   pid?: number;
 }
 
-export function parseEndpointHandoff(source: string): EndpointHandoff {
-  return validatedEndpoint(parseProperties(source));
-}
-
-function parseProperties(source: string): Record<string, string> {
-  const parsed: Record<string, string> = {};
-  // Image-side writers use Pharo's cr, so a bare CR separates the lines.
-  for (const rawLine of source.split(/\r\n|\n|\r/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) {
-      continue;
-    }
-
-    const separator = line.indexOf("=");
-    if (separator <= 0) {
-      throw new Error(`Invalid endpoint handoff line: ${rawLine}`);
-    }
-
-    parsed[line.slice(0, separator).trim()] = line.slice(separator + 1).trim();
-  }
-
-  return parsed;
+/**
+ * What an endpoint file says: where the image answers, and every property it
+ * wrote, such as what its start says of telemetry. Throws why it cannot be
+ * read.
+ */
+export function readEndpointHandoff(source: string): { handoff: EndpointHandoff; properties: Record<string, string> } {
+  const properties = parseProperties(source, (line) => {
+    throw new Error(`Invalid endpoint handoff line: ${line}`);
+  });
+  return { handoff: validatedEndpoint(properties), properties };
 }
 
 function pidProperty(value: string | undefined): { pid?: number } {

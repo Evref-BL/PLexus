@@ -882,7 +882,7 @@ describe("plexus mcp", () => {
     const checkout = path.join(temporary, "hello-world");
     fs.mkdirSync(path.join(checkout, ".git"), { recursive: true });
     fs.mkdirSync(path.join(checkout, "pharo"));
-    const attached: NonNullable<PlexusMcpServerOptions["callTool"]> = async (_endpoint, name, args) => ({
+    const attached: NonNullable<PlexusMcpServerOptions["callTool"]> = async (_endpoint, _name, args) => ({
       content: [
         {
           type: "text",

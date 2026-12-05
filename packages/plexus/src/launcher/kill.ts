@@ -5,6 +5,7 @@
  * no signals, taskkill ends the process tree outright.
  */
 import { execFile } from "node:child_process";
+import { isPidAlive } from "../images/store.js";
 
 /** How long a VM asked to stop has before it is killed outright. */
 export const defaultKillGraceMs = 5_000;
@@ -52,23 +53,14 @@ export async function endTree(pid: number, graceMs: number = defaultKillGraceMs)
 /** Whether any process of the group the process leads runs, or the process itself when it leads none. */
 function treeRuns(pid: number): boolean {
   if (process.platform === "win32") {
-    return runs(pid);
+    return isPidAlive(pid);
   }
   try {
     process.kill(-pid, 0);
     return true;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    return code === "EPERM" || (code === "ESRCH" && runs(pid));
-  }
-}
-
-function runs(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    return code !== "ESRCH" || isPidAlive(pid);
   }
 }
 
@@ -78,7 +70,7 @@ function taskkill(pid: number): Promise<void> {
     execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, (error, _stdout, stderr) => {
       if (error === null) {
         resolve();
-      } else if (!runs(pid)) {
+      } else if (!isPidAlive(pid)) {
         reject(Object.assign(new Error(`kill ESRCH ${pid}`), { code: "ESRCH" }));
       } else {
         reject(new Error(String(stderr).trim() || error.message));

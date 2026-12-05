@@ -3,6 +3,7 @@
  * to mirror from the body: the value encoding they share, and the tool
  * parameters a schema annotates with `x-mcp-header`.
  */
+import { isRecord } from "../json.js";
 
 const annotation = "x-mcp-header";
 
@@ -137,8 +138,4 @@ function annotationsOf(inputSchema: unknown): { annotations: Annotation[]; probl
   }
 
   return problems.length === 0 ? { annotations } : { annotations, problem: problems.join("; ") };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }

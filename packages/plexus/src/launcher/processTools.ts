@@ -16,7 +16,7 @@ export type NativeProcessCommandRunner = (
   timeoutMs: number,
 ) => Promise<string>;
 
-export interface NativeProcessOptions {
+interface NativeProcessOptions {
   platform?: NodeJS.Platform;
   runCommand?: NativeProcessCommandRunner;
 }

@@ -27,7 +27,7 @@ import {
   type ImageFiles,
 } from "./store.js";
 
-export const defaultStartTimeoutMs = 300_000;
+const defaultStartTimeoutMs = 300_000;
 
 export type { StartResult } from "../types.js";
 

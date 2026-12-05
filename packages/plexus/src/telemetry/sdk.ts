@@ -33,7 +33,7 @@ const defaultTimeoutMs = 2_000;
 /** The longest a process waits for its spans as it ends. */
 const longestExitWaitMs = 1_000;
 
-export interface TelemetryOptions {
+interface TelemetryOptions {
   /**
    * The process serves until its input closes (`plexus mcp`): its batches go
    * in the background with the whole export timeout, the SDK is installed
@@ -65,7 +65,7 @@ export function exportTimings(
     : { exportTimeoutMs: exitWaitMs, deadlineMs: Math.max(1, Math.floor(exitWaitMs * 0.9)), exitWaitMs };
 }
 
-export interface TracesExport {
+interface TracesExport {
   protocol: "http/protobuf" | "http/json";
   timeoutMs: number;
   /** The `OTEL_BSP_*` settings the environment gives, which the SDK's batch processor does not read itself. */
@@ -73,7 +73,7 @@ export interface TracesExport {
 }
 
 /** How the batch processor groups spans, as `OTEL_BSP_SCHEDULE_DELAY`, `OTEL_BSP_MAX_QUEUE_SIZE` and `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` set it. */
-export interface BatchSettings {
+interface BatchSettings {
   scheduledDelayMillis?: number;
   maxQueueSize?: number;
   maxExportBatchSize?: number;
@@ -117,7 +117,7 @@ export function tracesExport(env: NodeJS.ProcessEnv): TracesExport | undefined {
  * reads only its options, so without this a participant's
  * `OTEL_BSP_SCHEDULE_DELAY` would reach the images and not PLexus.
  */
-export function batchSettings(env: NodeJS.ProcessEnv): BatchSettings {
+function batchSettings(env: NodeJS.ProcessEnv): BatchSettings {
   const settings: BatchSettings = {};
   const delay = positive(env.OTEL_BSP_SCHEDULE_DELAY);
   const queue = positive(env.OTEL_BSP_MAX_QUEUE_SIZE);
@@ -217,7 +217,7 @@ export async function startTelemetry(env: NodeJS.ProcessEnv, options: TelemetryO
 }
 
 /** The parent a caller passes in `TRACEPARENT`, `TRACESTATE` and `BAGGAGE`, as the environment carrier has it. */
-export function parentFromEnvironment(env: NodeJS.ProcessEnv) {
+function parentFromEnvironment(env: NodeJS.ProcessEnv) {
   const carrier: Record<string, string> = {};
   for (const [key, variable] of [
     ["traceparent", "TRACEPARENT"],

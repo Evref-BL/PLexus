@@ -5,6 +5,8 @@
     "declaration": false,
     "declarationMap": false,
     "sourceMap": false,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
     "types": ["node"]
   },
   "include": ["packages/*/src/**/*.ts", "packages/*/test/**/*.ts"]

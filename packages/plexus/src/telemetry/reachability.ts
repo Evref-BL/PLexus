@@ -20,12 +20,12 @@ import type { ExportResult } from "@opentelemetry/core";
 import type { ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace";
 
 /** An endpoint's failures in a row, and when to try it again. */
-export interface Unreachable {
+interface Unreachable {
   failures: number;
   retryAt: number;
 }
 
-export type ReachabilityState = Record<string, Unreachable>;
+type ReachabilityState = Record<string, Unreachable>;
 
 const firstDelayMs = 5 * 60_000;
 const longestDelayMs = 6 * 60 * 60_000;
@@ -189,7 +189,7 @@ export class Reachability {
 }
 
 /** The export result codes, from the SDK the exporter came with. */
-export interface ResultCodes {
+interface ResultCodes {
   SUCCESS: ExportResult["code"];
   FAILED: ExportResult["code"];
 }

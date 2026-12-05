@@ -1,7 +1,7 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { parseEndpointHandoff } from "../../src/forward/endpointHandoffFormat.js";
+import { readEndpointHandoff } from "../../src/forward/endpointHandoffFormat.js";
 import { callTool, callWaitMs, listTools, ping } from "../../src/forward/index.js";
 import { post, type ForwardError } from "../../src/forward/jsonRpc.js";
 import type { ImageTool } from "../../src/types.js";
@@ -627,7 +627,7 @@ describe("x-mcp-header", () => {
 
 describe("the endpoint file", () => {
   it("reads what an image writes, with Pharo's bare cr", () => {
-    expect(parseEndpointHandoff("transport=http\rhost=127.0.0.1\rport=8080\rpath=/\rpid=42\r")).toEqual({
+    expect(readEndpointHandoff("transport=http\rhost=127.0.0.1\rport=8080\rpath=/\rpid=42\r").handoff).toEqual({
       transport: "http",
       host: "127.0.0.1",
       port: 8080,
@@ -645,7 +645,7 @@ describe("the endpoint file", () => {
       "transport=http\nhost=127.0.0.1\nport=8080\npath=mcp\n",
       "transport=http\nhost=127.0.0.1\nport=8080\npath=/\npid=0\n",
     ]) {
-      expect(() => parseEndpointHandoff(body), body).toThrow();
+      expect(() => readEndpointHandoff(body), body).toThrow();
     }
   });
 });

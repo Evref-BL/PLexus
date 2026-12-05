@@ -2,9 +2,9 @@
  * A running image is a process whose command line names its image file. The
  * host's process list, asked once per call, is the only source.
  */
-import fs from "node:fs";
 import path from "node:path";
 import { PlexusError } from "../errors.js";
+import { realPath } from "../launcher/files.js";
 import {
   failureMessage,
   type LauncherProcess,
@@ -45,7 +45,7 @@ export function displayOf(process: LauncherProcess): Display {
     : "interactive";
 }
 
-export interface KillFailure {
+interface KillFailure {
   pid: number;
   reason: string;
 }
@@ -84,14 +84,6 @@ export function killFailureLines(failures: readonly KillFailure[]): string[] {
 // the process list does not say.
 function imagePathOf(process: LauncherProcess): string | undefined {
   return path.isAbsolute(process.imagePath) ? process.imagePath : undefined;
-}
-
-function realPath(file: string): string {
-  try {
-    return fs.realpathSync.native(file);
-  } catch {
-    return path.resolve(file);
-  }
 }
 
 function samePath(left: string, right: string): boolean {

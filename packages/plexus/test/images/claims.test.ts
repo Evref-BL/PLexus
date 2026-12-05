@@ -35,7 +35,7 @@ describe("a claim", () => {
   });
 
   it("puts back a claim made in place of the stale one it removes", () => {
-    const { home, context, file } = setup();
+    const { home, file } = setup();
     const stale = JSON.stringify({ pid: 2_147_483_646, at: "2026-11-13T12:00:00.000Z" });
     const fresh = JSON.stringify({ pid: process.pid, at: "2026-11-13T12:00:00.000Z" });
     fs.writeFileSync(file, fresh);

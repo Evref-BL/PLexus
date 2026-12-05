@@ -163,7 +163,7 @@ function writeFailure(file: string, at: number, detail: string): void {
 }
 
 /** A base to copy: whether this create built it, and why it is not the current build when a rebuild failed. */
-export interface Base {
+interface Base {
   dir: string;
   built: boolean;
   older?: string;
@@ -520,7 +520,7 @@ export function moveIntoStore(dir: string, files: ImageFiles): void {
 // Clone where the filesystem can: an image is hundreds of megabytes that the
 // copy then rewrites a little of at a time. `skip` leaves out entries of the
 // top directory by name.
-export function copyTree(source: string, target: string, skip: (name: string) => boolean = () => false): void {
+function copyTree(source: string, target: string, skip: (name: string) => boolean = () => false): void {
   fs.mkdirSync(target, { recursive: true });
   for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
     if (skip(entry.name)) {

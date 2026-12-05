@@ -2,9 +2,10 @@
  * Forwarding: one JSON-RPC request to an image's endpoint per call. Nothing
  * is cached, so nothing can name an image that has since stopped.
  */
+import { isRecord } from "../json.js";
 import type { Endpoint, ImageTool, ImageToolResult } from "../types.js";
 import { annotationProblem, parameterHeaders } from "./headers.js";
-import { type ClientIdentity, jsonRpcMessage, post, request } from "./jsonRpc.js";
+import { type ClientIdentity, forwardError, isForwardError, jsonRpcMessage, post, request } from "./jsonRpc.js";
 
 const defaultTimeoutMs = 60_000;
 
@@ -102,7 +103,8 @@ export async function callTool(
   try {
     response = await send(options.inputSchema);
   } catch (error) {
-    if (options.inputSchema !== undefined || (error as { rpcCode?: number }).rpcCode !== headerMismatch) {
+    const headersRefused = isForwardError(error) && error.kind === "answered" && error.rpcCode === headerMismatch;
+    if (options.inputSchema !== undefined || !headersRefused) {
       throw error;
     }
     const listed = (
@@ -113,7 +115,18 @@ export async function callTool(
     }
     response = await send(listed.inputSchema);
   }
-  return response.result as ImageToolResult;
+  if (!isToolResult(response.result)) {
+    throw forwardError(new Error("MCP tools/call response did not include a result.content list"), { kind: "other" });
+  }
+  return response.result;
+}
+
+function isToolResult(result: unknown): result is ImageToolResult {
+  return (
+    isRecord(result) &&
+    Array.isArray(result.content) &&
+    result.content.every((item) => isRecord(item) && typeof item.type === "string")
+  );
 }
 
 /**
@@ -179,8 +192,4 @@ function checkedTool(value: unknown, index: number): ImageTool {
     );
   }
   return value as ImageTool;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }

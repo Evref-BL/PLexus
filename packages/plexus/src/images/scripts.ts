@@ -4,7 +4,7 @@
  */
 
 /** Where the pinned MCP comes from: the release's tag of Evref-BL/MCP. */
-export function pharoMcpRepository(version: string) {
+function pharoMcpRepository(version: string) {
   return {
     githubUser: "Evref-BL",
     project: "MCP",

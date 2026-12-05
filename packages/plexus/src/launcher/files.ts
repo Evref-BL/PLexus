@@ -1,9 +1,11 @@
 /**
- * Moving and removing what PLexus unpacked. On Windows a file just written is
- * often held a moment by another program (an antivirus, the indexer), which
- * makes renaming or removing its directory fail with EPERM, EACCES or EBUSY.
+ * Files as PLexus handles them: moving and removing what it unpacked, and
+ * the real path of one. On Windows a file just written is often held a moment
+ * by another program (an antivirus, the indexer), which makes renaming or
+ * removing its directory fail with EPERM, EACCES or EBUSY.
  */
 import fs from "node:fs";
+import path from "node:path";
 
 const heldCodes = new Set(["EPERM", "EACCES", "EBUSY"]);
 
@@ -33,5 +35,14 @@ export function removeQuietly(directory: string): void {
     fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5 });
   } catch {
     // Left for the sweep.
+  }
+}
+
+/** The file's path with its links resolved, or as given, made absolute, when it is not there. */
+export function realPath(file: string): string {
+  try {
+    return fs.realpathSync.native(file);
+  } catch {
+    return path.resolve(file);
   }
 }

@@ -11,6 +11,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { realPath } from "./files.js";
 import type { ImageRecord, LauncherProcess } from "./models.js";
 import type { NativeProcess } from "./processTools.js";
 import {
@@ -23,7 +24,7 @@ import {
 } from "./ston.js";
 
 /** An image of the store: its name and its files. */
-export interface ImageEntry {
+interface ImageEntry {
   name: string;
   directory: string;
   imagePath: string;
@@ -233,14 +234,6 @@ export function whereCommandLineNamesFile(
   return -1;
 }
 
-function realPath(filePath: string): string | undefined {
-  try {
-    return fs.realpathSync.native(filePath);
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * The processes running these images, each named as its image and given the
  * path as the reader built it: a VM runs image `D` when its command line names
@@ -257,7 +250,7 @@ export function processesOfImages(
     const real = realPath(image.imagePath);
     return {
       image,
-      paths: real && real !== image.imagePath ? [image.imagePath, real] : [image.imagePath],
+      paths: real !== image.imagePath ? [image.imagePath, real] : [image.imagePath],
     };
   });
 

@@ -1,15 +1,16 @@
 import http from "node:http";
 import { SpanKind, type Attributes } from "@opentelemetry/api";
+import { isRecord } from "../json.js";
 import { contentAttributes, errorType, failed, identifierOrOther, inSpan, withTraceContext } from "../telemetry/trace.js";
 import { plexusVersion } from "../version.js";
 import { headerValue } from "./headers.js";
 import { eventStreamReader } from "./sse.js";
 
 /** The modern revision PLexus asks for first. */
-export const modernProtocolVersion = "2026-07-28";
+const modernProtocolVersion = "2026-07-28";
 
 /** The legacy revision it asks for when a server takes only the handshake. */
-export const legacyProtocolVersion = "2025-11-25";
+const legacyProtocolVersion = "2025-11-25";
 
 /** What a legacy handshake agreed, and so what the requests after it carry. */
 interface Session {
@@ -68,7 +69,7 @@ export function clientIdentity(value: unknown): ClientIdentity | undefined {
 }
 
 /** What waits for a legacy server's handshake, and whether its timing out fails the request. */
-export interface Handshake {
+interface Handshake {
   timeoutMs: number;
   failOnTimeout?: boolean;
 }
@@ -165,7 +166,7 @@ export async function request(
       return payload;
     },
     (error) => (options.endsImage && endedImage(error) ? undefined : requestErrorType(error)),
-    (error) => (error as Partial<ForwardError> | undefined)?.kind === "answered" ? (error as { rpcMessage?: string }).rpcMessage : undefined,
+    (error) => (isForwardError(error) && error.kind === "answered" ? error.rpcMessage : undefined),
   );
 }
 
@@ -212,8 +213,7 @@ function sessionHeaders(session: Session): Record<string, string> {
  */
 function isLegacyRefusal(answer: unknown): boolean {
   if (answer instanceof Error) {
-    const failure = answer as Partial<ForwardError> & { httpStatus?: number };
-    return failure.kind === "other" && isClientError(failure.httpStatus);
+    return isForwardError(answer) && answer.kind === "other" && isClientError(answer.httpStatus);
   }
   const { payload, status } = answer as HttpAnswer;
   if (!isClientError(status) || !isRecord(payload) || !isRecord(payload.error)) {
@@ -244,8 +244,7 @@ function eraAttributes(era: Era): Attributes {
 
 /** Whether a request failed as one that ends the image may: its connection closed, or no answer came in time. */
 function endedImage(error: unknown): boolean {
-  const kind = (error as Partial<ForwardError> | undefined)?.kind;
-  return kind === "closed" || kind === "timeout";
+  return isForwardError(error) && (error.kind === "closed" || error.kind === "timeout");
 }
 
 /**
@@ -299,21 +298,21 @@ export function jsonRpcMessage(
  * error's class.
  */
 function requestErrorType(error: unknown): string {
-  const failure = error as Partial<ForwardError> | undefined;
-  switch (failure?.kind) {
+  if (!isForwardError(error)) {
+    return errorType(error);
+  }
+  switch (error.kind) {
     case "answered":
-      return failure.rpcCode === undefined ? "_OTHER" : String(failure.rpcCode);
+      return error.rpcCode === undefined ? "_OTHER" : String(error.rpcCode);
     case "timeout":
     case "no-handshake":
       return "timeout";
     case "refused":
     case "closed":
     case "cancelled":
-      return failure.kind;
+      return error.kind;
     case "other":
-      return failure.httpStatus === undefined ? errorType(error) : String(failure.httpStatus);
-    default:
-      return errorType(error);
+      return error.httpStatus === undefined ? errorType(error) : String(error.httpStatus);
   }
 }
 
@@ -345,7 +344,7 @@ async function initialize(url: string, handshake: Handshake, client: ClientIdent
       signal,
     );
   } catch (error) {
-    const kind = (error as Partial<ForwardError>).kind;
+    const kind = isForwardError(error) ? error.kind : undefined;
     if (kind === "cancelled") {
       throw error;
     }
@@ -379,7 +378,7 @@ async function initialize(url: string, handshake: Handshake, client: ClientIdent
 // data, and its message alone says only "Invalid method parameter(s)". The
 // data goes into the message as the server sent it: PLexus forwards to any
 // MCP server and does not know the shape of its data.
-export function jsonRpcErrorText(value: unknown): string {
+function jsonRpcErrorText(value: unknown): string {
   if (!isRecord(value) || typeof value.message !== "string") {
     return JSON.stringify(value);
   }
@@ -388,8 +387,13 @@ export function jsonRpcErrorText(value: unknown): string {
   return `${code}${value.message}${data}`;
 }
 
+/** Whether an error is a forwarded request's failure, whose kind says what became of the request. */
+export function isForwardError(error: unknown): error is ForwardError {
+  return error instanceof Error && typeof (error as { kind?: unknown }).kind === "string";
+}
+
 /** The error with its kind, its message kept. */
-function forwardError(error: Error, kind: ForwardErrorKind): ForwardError {
+export function forwardError(error: Error, kind: ForwardErrorKind): ForwardError {
   return Object.assign(error, kind) as ForwardError;
 }
 
@@ -403,10 +407,10 @@ function socketError(error: unknown, signal: AbortSignal | undefined): ForwardEr
   if (signal?.aborted) {
     return cancelled();
   }
-  const failure = error instanceof Error ? error : new Error(String(error));
-  if ("kind" in failure) {
-    return failure as ForwardError;
+  if (isForwardError(error)) {
+    return error;
   }
+  const failure = error instanceof Error ? error : new Error(String(error));
   const code = (failure as NodeJS.ErrnoException).code;
   return forwardError(failure, {
     kind: code === "ECONNREFUSED" ? "refused" : code === "ECONNRESET" || code === "EPIPE" ? "closed" : "other",
@@ -623,8 +627,4 @@ function jsonRpcError(text: string): Record<string, unknown> | undefined {
     return undefined;
   }
   return isRecord(data) && data.jsonrpc === "2.0" && isRecord(data.error) ? data : undefined;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
