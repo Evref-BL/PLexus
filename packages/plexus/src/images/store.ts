@@ -289,13 +289,19 @@ export function errorCode(error: unknown): string | undefined {
     : undefined;
 }
 
-/** Whether a process is still running. */
+/**
+ * Whether a process runs with this pid. One of 0 or less names a group, and
+ * one no process can have is refused: neither is a process that runs.
+ */
 export function isPidAlive(pid: number): boolean {
+  if (!(pid > 0)) {
+    return false;
+  }
   try {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    // EPERM is a process this one may not signal, which still exists.
-    return errorCode(error) !== "ESRCH";
+    // A process this one may not signal still runs.
+    return errorCode(error) === "EPERM";
   }
 }

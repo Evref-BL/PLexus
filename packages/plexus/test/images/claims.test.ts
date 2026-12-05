@@ -37,6 +37,23 @@ describe("a claim", () => {
     expect(fs.readFileSync(file, "utf8")).toBe(theirs);
   });
 
+  it("is taken over from a holder whose pid names no process", () => {
+    for (const pid of [2 ** 31, 0, -1]) {
+      const { context, file } = setup();
+      fs.writeFileSync(file, JSON.stringify({ pid, at: new Date(context.now()).toISOString() }));
+
+      expect("release" in takeClaim(context, file, 60_000), String(pid)).toBe(true);
+    }
+  });
+
+  // Windows has no process this one may not ask whether it runs.
+  it.skipIf(process.platform === "win32")("is held by a process this one may not signal", () => {
+    const { context, file } = setup();
+    fs.writeFileSync(file, JSON.stringify({ pid: 1, at: new Date(context.now()).toISOString() }));
+
+    expect(takeClaim(context, file, 60_000)).toEqual({ heldBy: { pid: 1, at: new Date(context.now()).toISOString() } });
+  });
+
   it("is taken over from a holder that is gone", () => {
     const { home, context, file } = setup();
     fs.writeFileSync(file, JSON.stringify({ pid: deadPid, at: "2026-11-13T12:00:00.000Z" }));
