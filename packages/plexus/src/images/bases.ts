@@ -482,6 +482,11 @@ function treeBytes(dir: string): number {
  * A copy of the base as the image `files` names, assembled outside the store
  * and renamed in, so that a half-copied image is never listed. `finish` adds
  * what the image keeps about itself before the rename.
+ *
+ * A rebuild may swap a new base in while the copy runs, which would leave the
+ * image half of each: an image with changes it was not saved with. So when
+ * the base in place is no longer the one the copy began from, the copy is
+ * made again, from the new one.
  */
 export function copyBase(
   context: ImagesContext,
@@ -489,15 +494,47 @@ export function copyBase(
   files: ImageFiles,
   finish: (assembled: ImageFiles) => void,
 ): void {
-  const assembly = ownedName(path.join(tmpRoot(context.home), `${files.diskName}-`));
-  const assembled = filesOfDirectory(assembly, files.name, files.diskName);
+  for (let attempt = 1; ; attempt += 1) {
+    const assembly = ownedName(path.join(tmpRoot(context.home), `${files.diskName}-`));
+    try {
+      const began = directoryIdentity(base);
+      let failure: unknown;
+      try {
+        copyTree(base, assembly);
+      } catch (error) {
+        failure = error;
+      }
+      const swapped = began === undefined || directoryIdentity(base) !== began;
+      if (swapped && attempt < copyAttempts) {
+        continue;
+      }
+      if (failure !== undefined) {
+        throw failure;
+      }
+      if (swapped) {
+        throw new PlexusError("create-failed", "The base was built again each time it was copied. Create the image again.");
+      }
+      const assembled = filesOfDirectory(assembly, files.name, files.diskName);
+      renameImage(assembly, baseFileName, files.diskName);
+      finish(assembled);
+      moveIntoStore(assembly, files);
+      return;
+    } finally {
+      fs.rmSync(assembly, { recursive: true, force: true });
+    }
+  }
+}
+
+/** How many times a create copies a base that rebuilds keep swapping out as it copies. */
+const copyAttempts = 3;
+
+/** Which directory is at `dir`: a rename keeps it, a directory renamed in its place is another. Nothing when there is none. */
+function directoryIdentity(dir: string): string | undefined {
   try {
-    copyTree(base, assembly);
-    renameImage(assembly, baseFileName, files.diskName);
-    finish(assembled);
-    moveIntoStore(assembly, files);
-  } finally {
-    fs.rmSync(assembly, { recursive: true, force: true });
+    const { dev, ino } = fs.statSync(dir, { bigint: true });
+    return `${dev}:${ino}`;
+  } catch {
+    return undefined;
   }
 }
 
