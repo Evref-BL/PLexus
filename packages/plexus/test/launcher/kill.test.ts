@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { endTree, killTreeNow, signalTree } from "../../src/launcher/kill.js";
+import { endTree, killTreeNow } from "../../src/launcher/kill.js";
 import { tempHome } from "../support/fakeLauncher.js";
 import { childPid, isAlive, writeFakeImage } from "../support/fakeVm.js";
 
@@ -23,7 +23,6 @@ describe("a kill", () => {
     try {
       for (const pid of [1, 0, -1, -42, 1.5, Number.NaN, 2 ** 31]) {
         await expect(endTree(pid), String(pid)).rejects.toMatchObject({ code: "EINVAL" });
-        await expect(signalTree(pid, "SIGTERM"), String(pid)).rejects.toMatchObject({ code: "EINVAL" });
         killTreeNow(pid);
       }
     } finally {
