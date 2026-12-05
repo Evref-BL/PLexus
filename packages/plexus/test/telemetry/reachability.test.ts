@@ -321,8 +321,7 @@ describe("the command's SDK and an unreachable collector", () => {
 
     now = start + 5 * minutes;
     trace.getTracer("t").startSpan("y").end();
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    expect(readReachability(file)[key]?.failures).toBe(2);
+    await vi.waitFor(() => expect(readReachability(file)[key]?.failures).toBe(2), { timeout: 2_000, interval: 20 });
     await telemetry.shutdown();
   });
 

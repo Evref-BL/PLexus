@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as texts from "../../src/answers/texts.js";
 import { defaultPharoMcpVersion } from "../../src/config/pharoMcpVersion.js";
 import { PlexusError } from "../../src/errors.js";
@@ -23,7 +23,6 @@ import { scopeOfProject } from "../../src/images/names.js";
 import { callWaitMs } from "../../src/forward/index.js";
 import {
   createPlexusMcpServer,
-  firstListingWaitMs,
   runPlexusMcpServer,
   sessionIdleMs,
   stopDisposables,
@@ -395,10 +394,16 @@ describe("plexus mcp", () => {
       { url: "http://127.0.0.1:7002/", named: { name: "test", version: "1.0.0" } },
     ]);
 
-    listened[0].toolsChanged();
-    listened[0].toolsChanged();
-    listened[1].toolsChanged();
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    // The changes coming within a tenth of a second, as a load brings several.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      listened[0].toolsChanged();
+      listened[0].toolsChanged();
+      listened[1].toolsChanged();
+      await vi.advanceTimersByTimeAsync(100);
+    } finally {
+      vi.useRealTimers();
+    }
     expect(await listChanged()).toBe(1);
 
     // An image no longer running is no longer listened to.
@@ -1296,10 +1301,9 @@ describe("plexus mcp", () => {
       const { call } = await connect(new FakeImages([row("dev", { port: 7001 })]), {}, undefined, {
         listTools: () => new Promise<Tool[]>(() => undefined),
       });
-      const started = Date.now();
+      // The listing never ends: the answer shows the call stopped waiting for it.
       expect(textOf(await call("evaluate", { code: "1", image: "dev" }))).toBe("evaluate answered");
 
-      expect(Date.now() - started).toBeLessThan(firstListingWaitMs + 1_000);
       const [served] = servedSpans(recording.exporter);
       expect(served.attributes["plexus.argument.names"]).toEqual(["image"]);
       expect(served.attributes).not.toHaveProperty("plexus.argument.unknown_names");

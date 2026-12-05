@@ -83,9 +83,19 @@ async function fakeMcpServer(
         return;
       }
       if (reply === "trickle") {
-        // Headers at once, then a byte now and then, never the end.
+        // Headers at once, then a byte now and then, and only two seconds
+        // in the answer, which a request that waited for it gets.
         response.writeHead(200, { "content-type": "application/json" });
-        const drip = setInterval(() => response.write(" "), 50);
+        let drops = 0;
+        const drip = setInterval(() => {
+          drops += 1;
+          if (drops < 40) {
+            response.write(" ");
+            return;
+          }
+          clearInterval(drip);
+          response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {} }));
+        }, 50);
         response.on("close", () => clearInterval(drip));
         return;
       }
@@ -319,9 +329,8 @@ describe("forwarding", () => {
 
   it("pings within its time, however slowly an answer trickles in", async () => {
     const { url } = await fakeMcpServer(() => "trickle");
-    const startedAt = Date.now();
+    // A ping that waited for the trickle to end would be answered.
     expect(await ping({ url }, 200)).toBe(false);
-    expect(Date.now() - startedAt).toBeLessThan(2_000);
   });
 
   it("pings: any JSON-RPC answer counts, and nothing listening does not", async () => {

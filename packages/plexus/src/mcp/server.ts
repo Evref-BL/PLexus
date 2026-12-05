@@ -395,7 +395,7 @@ function imageTelemetryValue(telemetry: ImageTelemetry): string {
 }
 
 /** How long the first call to an image whose tools the host has not listed waits, once answered, for their listing. */
-export const firstListingWaitMs = 500;
+const firstListingWaitMs = 500;
 
 /** The promise's end, or the bound's, whichever comes first. */
 async function settledWithin(work: Promise<unknown>, boundMs: number): Promise<void> {
