@@ -103,9 +103,10 @@ otherwise, and `OTEL_BSP_SCHEDULE_DELAY`, `OTEL_BSP_MAX_QUEUE_SIZE` and
 spans one second at most, or the export timeout when it is shorter;
 `plexus mcp` exports its batches in the background with the whole export
 timeout, and sends what is left, within that second, when its input closes or
-SIGTERM or SIGINT ends it. Either then exits, whatever an export still waits
-on. A command's answer, output and exit status never depend on its spans, and
-telemetry prints nothing. The SDK packages are
+SIGTERM or SIGINT ends it, once it stopped the disposable images it launched.
+Either then exits, whatever an export still waits on. A command's answer,
+output and exit status never depend on its spans, and telemetry prints
+nothing. The SDK packages are
 optional dependencies: installed without them, the command runs untraced.
 
 A collector that cannot be reached is remembered, so that it costs a command

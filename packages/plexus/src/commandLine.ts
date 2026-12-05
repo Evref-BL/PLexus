@@ -17,6 +17,8 @@ export interface CliIo {
   stdout(text: string): void;
   stderr(text: string): void;
   env: NodeJS.ProcessEnv;
+  /** Aborted when the process is asked to end: `plexus mcp` then closes, and stops what it launched. */
+  closing?: AbortSignal;
 }
 
 /** What the command reaches of `Images`: what the MCP server does, and the logs. */
@@ -29,12 +31,12 @@ export interface CliDependencies {
    * `endpointNamed` whether the environment sends traces to an OTLP endpoint
    * it names, as `tracesExport` reads it for PLexus's own SDK.
    */
-  serveMcp(options: PlexusMcpServerOptions): Promise<void>;
+  serveMcp(options: PlexusMcpServerOptions, closing?: AbortSignal): Promise<void>;
 }
 
 const defaultDependencies: CliDependencies = {
   images: (options) => new Images(options),
-  serveMcp: (options) => runPlexusMcpServer(options),
+  serveMcp: (options, closing) => runPlexusMcpServer(options, closing === undefined ? {} : { closing }),
 };
 
 type Verb = "templates" | "create" | "start" | "stop" | "delete" | "list" | "logs";
@@ -424,7 +426,7 @@ export async function runCli(
           ),
         telemetry: options.telemetry === true,
         endpointNamed: tracesExport(io.env) !== undefined,
-      });
+      }, io.closing);
       return 0;
     }
 

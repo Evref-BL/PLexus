@@ -16,10 +16,11 @@ import {
   type ServerContext,
   type Tool,
 } from "@modelcontextprotocol/server";
-import { serveStdio } from "@modelcontextprotocol/server/stdio";
+import { serveStdio, StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { context, SpanKind } from "@opentelemetry/api";
 import * as answers from "../answers/index.js";
@@ -992,22 +993,52 @@ export function createPlexusMcpServer(
   return server;
 }
 
+/** How long a server asked to close waits for the disposable images it launched to stop. */
+const closeWaitMs = 10_000;
+
+/** Where a server is served: stdio unless given streams, and what asks it to close. */
+export interface Connection {
+  input?: Readable;
+  output?: Writable;
+  /**
+   * Aborted to close the server, as a signal to the process asks: it takes
+   * no more calls, and stops what it launched within `closeWaitMs`.
+   */
+  closing?: AbortSignal;
+  closeWaitMs?: number;
+}
+
 /**
  * Serves over stdio, in either era, and returns once the host closes its
- * input and the disposable images it launched are stopped.
+ * input, or the server is asked to close, and the disposable images it
+ * launched are stopped: within the close's wait when it was asked, since a
+ * host that sends a signal kills the process soon after.
  */
-export async function runPlexusMcpServer(options: PlexusMcpServerOptions): Promise<void> {
+export async function runPlexusMcpServer(options: PlexusMcpServerOptions, connection: Connection = {}): Promise<void> {
+  const input = connection.input ?? process.stdin;
+  const closing = connection.closing;
   const closed = new Promise<void>((resolve) => {
-    process.stdin.once("end", resolve);
-    process.stdin.once("close", resolve);
+    input.once("end", resolve);
+    input.once("close", resolve);
+    closing?.addEventListener("abort", () => resolve(), { once: true });
+    if (closing?.aborted) {
+      resolve();
+    }
   });
   const launched: Launched = new Map();
   const served: Served = {};
   // The opening message pins the connection to its era, and to one server.
-  serveStdio(() => createPlexusMcpServer(options, launched, served));
+  const handle = serveStdio(
+    () => createPlexusMcpServer(options, launched, served),
+    connection.input === undefined && connection.output === undefined
+      ? {}
+      : { transport: new StdioServerTransport(input, connection.output ?? process.stdout) },
+  );
   await closed;
+  await handle.close().catch(() => undefined);
   if (served.current !== undefined) {
-    await stopDisposables(served.current.images, launched);
+    const stopping = stopDisposables(served.current.images, launched);
+    await (closing?.aborted ? settledWithin(stopping, connection.closeWaitMs ?? closeWaitMs) : stopping);
   }
 }
 

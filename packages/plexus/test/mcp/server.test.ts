@@ -13,6 +13,7 @@ import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@open
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import * as texts from "../../src/answers/texts.js";
@@ -23,8 +24,10 @@ import { callWaitMs } from "../../src/forward/index.js";
 import {
   createPlexusMcpServer,
   firstListingWaitMs,
+  runPlexusMcpServer,
   sessionIdleMs,
   stopDisposables,
+  type Connection,
   type ForwardOptions,
   type ImagesApi,
   type Launched,
@@ -225,6 +228,45 @@ async function connect(
     call: async (name: string, args: Record<string, unknown> = {}) =>
       (await client.callTool({ name, arguments: args })) as CallToolResult,
   };
+}
+
+/** `plexus mcp` served over streams as over stdio, and a 2026-07-28 host calling its tools there. */
+function servedOverStreams(images: FakeImages, connection: Connection) {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const answered = new Map<number, (message: { result?: CallToolResult }) => void>();
+  let buffer = "";
+  output.setEncoding("utf8").on("data", (chunk: string) => {
+    buffer += chunk;
+    let end: number;
+    while ((end = buffer.indexOf("\n")) >= 0) {
+      const message = JSON.parse(buffer.slice(0, end)) as { id?: number; result?: CallToolResult };
+      buffer = buffer.slice(end + 1);
+      if (message.id !== undefined) answered.get(message.id)?.(message);
+    }
+  });
+  const serving = runPlexusMcpServer(
+    {
+      images,
+      imagesIn: () => images,
+      listTools: async () => [],
+      listen: () => ({ closed: new Promise(() => undefined), close: () => undefined }),
+    },
+    { input, output, ...connection },
+  );
+  let id = 0;
+  const call = (name: string, args: Record<string, unknown>) =>
+    new Promise<{ result?: CallToolResult }>((resolve) => {
+      id += 1;
+      answered.set(id, resolve);
+      const meta = {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": { name: "test", version: "1.0.0" },
+        "io.modelcontextprotocol/clientCapabilities": {},
+      };
+      input.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args, _meta: meta } })}\n`);
+    });
+  return { serving, call };
 }
 
 /** An error as callTool rejects with: its message, and its kind with what that carries. */
@@ -1040,6 +1082,30 @@ describe("plexus mcp", () => {
     images.rows = [row("probe", { port: 7002, fields: { disposable: true, pids: [200] } })];
     await stopDisposables(images, launched);
     expect(images.calls.filter(([method]) => method === "stop")).toHaveLength(1);
+  });
+
+  it("stops, once asked to close, the disposable images whose VM it launched, before it returns", async () => {
+    const images = new FakeImages();
+    const closing = new AbortController();
+    const { serving, call } = servedOverStreams(images, { closing: closing.signal });
+    await call("image_create", { image: "probe", disposable: true });
+    images.rows = [row("probe", { port: 7002, fields: { disposable: true } })];
+
+    closing.abort();
+    await serving;
+    expect(images.calls.filter(([method]) => method === "stop")).toEqual([["stop", "probe", undefined]]);
+  });
+
+  it("returns, once asked to close, within its wait however long a stop takes", async () => {
+    const images = new FakeImages();
+    images.stop = () => new Promise(() => undefined);
+    const closing = new AbortController();
+    const { serving, call } = servedOverStreams(images, { closing: closing.signal, closeWaitMs: 100 });
+    await call("image_create", { image: "probe", disposable: true });
+    images.rows = [row("probe", { port: 7002, fields: { disposable: true } })];
+
+    closing.abort();
+    await serving;
   });
 
   it("refuses arguments that break a tool's schema before any of it runs", async () => {

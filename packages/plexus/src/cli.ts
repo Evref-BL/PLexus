@@ -26,8 +26,21 @@ function end(code: number): void {
   process.exitCode = code;
   void telemetry.shutdown().finally(() => process.stdout.write("", () => process.exit(code)));
 }
+
+// A signal ends a command at once. `plexus mcp` closes first, and stops the
+// disposable images it launched within the bound its close keeps; a second
+// signal ends it at once.
+const closing = new AbortController();
+let signalled: number | undefined;
 for (const [signal, code] of [["SIGTERM", 143], ["SIGINT", 130]] as const) {
-  process.once(signal, () => end(code));
+  process.on(signal, () => {
+    if (argv[0] !== "mcp" || signalled !== undefined) {
+      end(signalled ?? code);
+      return;
+    }
+    signalled = code;
+    closing.abort();
+  });
 }
 
 telemetry
@@ -36,9 +49,13 @@ telemetry
       stdout: (text) => process.stdout.write(text),
       stderr: (text) => process.stderr.write(text),
       env: process.env,
+      closing: closing.signal,
     }),
   )
-  .then(end, (error: unknown) => {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-    end(1);
-  });
+  .then(
+    (code) => end(signalled ?? code),
+    (error: unknown) => {
+      process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+      end(1);
+    },
+  );
