@@ -212,7 +212,7 @@ describe("the port", () => {
 
   it("kills a VM with the process it started, outright once its grace has passed when they ignore the request to stop", async () => {
     const { home, imagePath } = homeWithFakeVm();
-    const port = openLauncherPort(home, { killGraceMs: 150 });
+    const port = openLauncherPort(home, { killGraceMs: 150, groupGraceMs: 150 });
 
     const started = await port.startImage({ image: "dev", script: "stubborn", detached: true, displayMode: "interactive" });
     const pid = started.launch!.pid!;

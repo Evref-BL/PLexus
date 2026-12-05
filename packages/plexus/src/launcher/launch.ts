@@ -8,7 +8,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { readImageDirectory, readImageRecord } from "./imageStore.js";
-import { defaultKillGraceMs, signalTree } from "./kill.js";
+import { defaultKillGrace, endTree, killTreeNow, type KillGrace } from "./kill.js";
 import { launchLogPaths, pruneLaunchLogs, sweepLaunchLogs } from "./launchLogs.js";
 import type { LaunchReport, StartImageInput, StartImageResult } from "./models.js";
 import type { Profile } from "./profile.js";
@@ -62,7 +62,8 @@ export async function startImage(
     : runWaited(vm.vmPath, args, cwd, report, {
         timeoutMs: options.timeoutMs,
         outputGraceMs: options.outputGraceMs ?? defaultOutputGraceMs,
-        killGraceMs: options.killGraceMs ?? defaultKillGraceMs,
+        killGraceMs: options.killGraceMs ?? defaultKillGrace.killGraceMs,
+        groupGraceMs: options.groupGraceMs ?? defaultKillGrace.groupGraceMs,
       });
 }
 
@@ -127,12 +128,9 @@ async function runDetached(
   return result;
 }
 
-/** The grace periods of a start that waits. */
-interface WaitedGrace {
-  /** How long it reads the output of a VM that ended. */
+/** The grace periods of a start that waits: those of its kill, and how long it reads the output of a VM that ended. */
+interface WaitedGrace extends KillGrace {
   outputGraceMs: number;
-  /** How long a VM it asked to stop has before it is killed. */
-  killGraceMs: number;
 }
 
 const defaultOutputGraceMs = 2_000;
@@ -146,7 +144,7 @@ function runWaited(
   args: string[],
   cwd: string,
   report: LaunchReport,
-  { timeoutMs, outputGraceMs, killGraceMs }: { timeoutMs: number } & WaitedGrace,
+  { timeoutMs, outputGraceMs, ...grace }: { timeoutMs: number } & WaitedGrace,
 ): Promise<StartImageResult> {
   return new Promise((resolve) => {
     let child: ReturnType<typeof spawn>;
@@ -157,20 +155,10 @@ function runWaited(
       return;
     }
     const pid = child.pid;
-    const kill = (signal: "SIGTERM" | "SIGKILL") => {
-      if (pid !== undefined) {
-        signalTree(pid, signal).catch(() => undefined);
-      }
-    };
     // An exit runs no timer: only a signal sent now reaches the group.
     const killOnExit = () => {
-      if (pid === undefined) {
-        return;
-      }
-      try {
-        process.kill(process.platform === "win32" ? pid : -pid, "SIGKILL");
-      } catch {
-        // Gone already.
+      if (pid !== undefined) {
+        killTreeNow(pid);
       }
     };
     process.once("exit", killOnExit);
@@ -216,11 +204,8 @@ function runWaited(
     // ignore the request, and the answer comes whatever it does.
     later(timeoutMs, () => {
       timedOut = true;
-      kill("SIGTERM");
-      later(killGraceMs, () => {
-        kill("SIGKILL");
-        later(outputGraceMs, () => finish(null, "SIGKILL"));
-      });
+      const ended = pid === undefined ? Promise.resolve() : endTree(pid, grace).catch(() => undefined);
+      void ended.then(() => later(outputGraceMs, () => finish(null, "SIGKILL")));
     });
     child.on("error", (error) => {
       settle(failed(`The VM ${command} did not start: ${error.message}`));

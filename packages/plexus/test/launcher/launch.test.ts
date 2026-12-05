@@ -38,7 +38,7 @@ function setup(
 }
 
 /** Grace periods a test waits out in no time. */
-const grace = { outputGraceMs: 150, killGraceMs: 150 };
+const grace = { outputGraceMs: 150, killGraceMs: 150, groupGraceMs: 150 };
 
 /** Whether the process the fake VM started is gone, as a kill of its VM must leave it. */
 async function expectNoOrphan(imagePath: string): Promise<void> {

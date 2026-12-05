@@ -14,7 +14,7 @@ import { findTemplate, hasCatalog, readCatalog, updateCatalog } from "./catalog.
 import { createImageFromTemplate } from "./create.js";
 import { currentBuild } from "./download.js";
 import { processesOfImages, scanImages } from "./imageStore.js";
-import { defaultKillGraceMs, endTree } from "./kill.js";
+import { defaultKillGrace, endTree, type KillGrace } from "./kill.js";
 import { startImage } from "./launch.js";
 import { removeLaunchLogs } from "./launchLogs.js";
 import type {
@@ -65,10 +65,10 @@ export interface LauncherPort {
   runsImageFile(imagePath: string): Promise<boolean>;
   /**
    * Kills a VM among those `listProcesses` sees, or one this port started,
-   * with the processes it started: asked to stop first, killed outright once
-   * its grace has passed.
+   * then the processes it started: each asked to stop first, killed outright
+   * once its grace has passed, the port's unless given.
    */
-  killProcess(input: { pid: number }): Promise<LauncherResult>;
+  killProcess(input: { pid: number; grace?: Partial<KillGrace> }): Promise<LauncherResult>;
 }
 
 // Downloading a template, or a start that waits while an image loads MCP and
@@ -77,12 +77,9 @@ export const longCommandTimeoutMs = 60 * 60_000;
 
 export function openLauncherPort(
   home: string,
-  options: {
-    /** How long a VM asked to stop has before it is killed outright. */
-    killGraceMs?: number;
-  } = {},
+  options: Partial<KillGrace> = {},
 ): LauncherPort {
-  const killGraceMs = options.killGraceMs ?? defaultKillGraceMs;
+  const grace: KillGrace = { ...defaultKillGrace, ...options };
   const profile = homeProfile(home);
   const sources = homeTemplateSources(home);
   const staging = () => ownedName(path.join(tmpRoot(home), "launcher-"));
@@ -161,7 +158,7 @@ export function openLauncherPort(
       const result = await startImage(profile, input, {
         staging,
         timeoutMs: longCommandTimeoutMs,
-        killGraceMs,
+        ...grace,
         // Once it ended, its pid may be another program's.
         onExit: (pid) => started.delete(pid),
       });
@@ -172,7 +169,7 @@ export function openLauncherPort(
     },
     deleteLaunchLogs: async (input) => removeLaunchLogs(profile.logsDir, profile.imagesDir, input.image),
     listProcesses,
-    killProcess: async ({ pid }) => {
+    killProcess: async ({ pid, grace: given }) => {
       if (!started.has(pid)) {
         const listed = await listProcesses();
         if (!listed.ok) {
@@ -183,7 +180,7 @@ export function openLauncherPort(
         }
       }
       try {
-        await endTree(pid, killGraceMs);
+        await endTree(pid, { ...grace, ...given });
         return { ok: true };
       } catch (error) {
         return (error as NodeJS.ErrnoException).code === "ESRCH"

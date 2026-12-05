@@ -58,8 +58,10 @@ prints the version.
   true` with the `evaluate` tool its MCP server lists, so that it does what it
   does before it goes, such as sending the telemetry it still holds; every VM
   still running it a few seconds later is killed, as is one that takes no
-  calls. A kill reaches the processes the VM started too, and a VM that is
-  still there five seconds after it was asked to stop is killed outright.
+  calls. A VM that is still there five seconds after it was asked to stop
+  is killed outright. Once it is gone, the processes it started are asked to
+  stop in turn, which lets a daemon among them unmount what it mounted, and
+  are killed outright ten seconds later.
   With `--save`, the image first saves itself with the `save` tool its MCP
   server has from 4.8.0 on, and once its image file was written it is
   stopped as above. An image whose MCP server has no `save` tool saves itself
