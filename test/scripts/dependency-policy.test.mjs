@@ -9,18 +9,18 @@ const manifests = [
   "packages/plexus/package.json",
 ];
 
-function dependenciesOf(file) {
+/** What installing the package installs: its dependencies, optional ones included. */
+function installedWith(file) {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, file), "utf8"));
-  return { ...manifest.dependencies };
+  return { ...manifest.dependencies, ...manifest.optionalDependencies };
 }
 
-test("every component of the stack is pinned to one released version", () => {
+test("every dependency an install brings is pinned to one released version", () => {
   // Nothing publishes a lockfile, and the documented install is npx, so a
-  // range on a component of our own is resolved fresh on every user's machine:
-  // a patch release would reach them with no release anywhere in the chain.
+  // range is resolved fresh on every user's machine: a release of any
+  // dependency would reach them with no release of PLexus.
   for (const file of manifests) {
-    for (const [name, range] of Object.entries(dependenciesOf(file))) {
-      if (!name.startsWith("@evref-bl/")) continue;
+    for (const [name, range] of Object.entries(installedWith(file))) {
       assert.match(
         range,
         /^\d+\.\d+\.\d+$/,
