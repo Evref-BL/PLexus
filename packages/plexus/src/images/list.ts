@@ -7,7 +7,7 @@ import type { LauncherProcess } from "../launcher/port.js";
 import type { Endpoint, ImageInfo, ImageState, ImageTelemetry } from "../types.js";
 import { buildingState, type ClaimState } from "./claims.js";
 import type { ImagesContext } from "./context.js";
-import { parseEndpointHandoff, type EndpointHandoff } from "../forward/endpointHandoffFormat.js";
+import { readEndpointHandoff, type EndpointHandoff } from "../forward/endpointHandoffFormat.js";
 import { endpointUrl, observeEndpoint, type EndpointObservation } from "./endpoint.js";
 import { nameOfDisk } from "./names.js";
 import { displayOf, hostProcesses, vmsOn } from "./processes.js";
@@ -15,8 +15,8 @@ import {
   existingImage,
   filesOfDirectory,
   isImage,
+  isPidAlive,
   mcpSourceOf,
-  parseProperties,
   readFirstLine,
   readProperties,
   telemetryOf,
@@ -80,17 +80,18 @@ export function answeringFromEndpoints(
       continue;
     }
     let handoff: EndpointHandoff;
+    let properties: Record<string, string>;
     try {
-      handoff = parseEndpointHandoff(text);
+      ({ handoff, properties } = readEndpointHandoff(text));
     } catch {
       return undefined;
     }
     if (handoff.pid === undefined) {
       return undefined;
     }
-    if (isAlive(handoff.pid)) {
+    if (isPidAlive(handoff.pid)) {
       const url = endpointUrl(handoff);
-      const said = telemetryOf(parseProperties(text));
+      const said = telemetryOf(properties);
       const telemetry = imageTelemetry(
         { endpoint: { url, pid: handoff.pid }, ...(said === undefined ? {} : { telemetry: said }) },
         telemetryOf(readProperties(files.created)),
@@ -107,15 +108,6 @@ export function answeringFromEndpoints(
     endpoint: { url: only.url, pid: only.pid },
     ...(only.telemetry === undefined ? {} : { telemetry: only.telemetry }),
   };
-}
-
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
 }
 
 /** The images in scope, by name, those of the earlier scope among them. */

@@ -9,7 +9,7 @@
  */
 import { defaultPharoMcpVersion } from "../config/pharoMcpVersion.js";
 import { listTools } from "../forward/index.js";
-import type { ForwardError } from "../forward/jsonRpc.js";
+import { forwardError, isForwardError } from "../forward/jsonRpc.js";
 import { endpointOf } from "../images/endpoint.js";
 import type { StartResult } from "../images/start.js";
 import type { Endpoint, ImageInfo, ImageState, ImageTelemetry, ImageTool, Template } from "../types.js";
@@ -18,10 +18,10 @@ import * as texts from "./texts.js";
 export * as texts from "./texts.js";
 
 /** A field, or a pair of a record: its key, then its value as it reads. */
-export type Pair = [key: string, value: string];
+type Pair = [key: string, value: string];
 
 /** One line of a list: what tells it from the others, bare, then all its pairs. */
-export interface ToolRecord {
+interface ToolRecord {
   name: string;
   pairs: Pair[];
 }
@@ -221,7 +221,7 @@ export function templates(listed: readonly Template[]): ToolAnswer {
 const listedStates: readonly ImageState[] = ["running", "unreachable", "starting", "creating", "unfinished", "stopped"];
 
 /** The images of every scope: the scope of each of another scope than this one, and how many scopes there are. */
-export interface EveryScope {
+interface EveryScope {
   scopeOf: ReadonlyMap<ImageInfo, string>;
   scopes: number;
 }
@@ -498,21 +498,18 @@ export async function callFailed(
   listToolsAt: (endpoint: Endpoint) => Promise<ReadonlyArray<{ name: string }>> = (endpoint) =>
     listTools(endpoint, { timeoutMs: listingWaitMs }),
 ): Promise<ToolAnswer | undefined> {
-  const failure = (error instanceof Error ? error : new Error(String(error))) as Error & {
-    kind?: ForwardError["kind"];
-    rpcCode?: number;
-    waitedMs?: number;
-  };
-  const kind = failure.kind ?? "other";
-  if (kind === "cancelled") {
+  const failure = isForwardError(error)
+    ? error
+    : forwardError(new Error(error instanceof Error ? error.message : String(error)), { kind: "other" });
+  if (failure.kind === "cancelled") {
     return undefined;
   }
-  if (kind === "answered" && failure.rpcCode !== methodNotFound) {
+  if (failure.kind === "answered" && failure.rpcCode !== methodNotFound) {
     return said(failure.message);
   }
 
   const row = await rowOf().catch(() => undefined);
-  if (kind === "answered") {
+  if (failure.kind === "answered") {
     return noSuchTool(image, tool, row, await listedNames(row, listToolsAt));
   }
   if (row === undefined) {
@@ -521,7 +518,7 @@ export async function callFailed(
   if (!row.running) {
     return said(texts.stoppedBeforeAnswering(image, tool));
   }
-  switch (kind) {
+  switch (failure.kind) {
     case "no-handshake":
       return said(texts.noHandshake(image, tool, secondsOf(failure.waitedMs)));
     case "timeout":

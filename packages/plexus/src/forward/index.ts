@@ -2,9 +2,10 @@
  * Forwarding: one JSON-RPC request to an image's endpoint per call. Nothing
  * is cached, so nothing can name an image that has since stopped.
  */
+import { isRecord } from "../json.js";
 import type { Endpoint, ImageTool, ImageToolResult } from "../types.js";
 import { annotationProblem, parameterHeaders } from "./headers.js";
-import { type ClientIdentity, jsonRpcMessage, post, request } from "./jsonRpc.js";
+import { type ClientIdentity, forwardError, isForwardError, jsonRpcMessage, post, request } from "./jsonRpc.js";
 
 const defaultTimeoutMs = 60_000;
 
@@ -102,7 +103,8 @@ export async function callTool(
   try {
     response = await send(options.inputSchema);
   } catch (error) {
-    if (options.inputSchema !== undefined || (error as { rpcCode?: number }).rpcCode !== headerMismatch) {
+    const headersRefused = isForwardError(error) && error.kind === "answered" && error.rpcCode === headerMismatch;
+    if (options.inputSchema !== undefined || !headersRefused) {
       throw error;
     }
     const listed = (
@@ -113,7 +115,30 @@ export async function callTool(
     }
     response = await send(listed.inputSchema);
   }
-  return response.result as ImageToolResult;
+  const result = toolResult(response.result);
+  if (result === undefined) {
+    throw forwardError(new Error("MCP tools/call response did not include a tool result"), { kind: "other" });
+  }
+  return result;
+}
+
+/** What a result carries in place of content when it is no tool result, such as a task. */
+const otherResultKeys = ["task", "inputRequests", "requestState"];
+
+/**
+ * The call's result as a tool result, with no content when it carries none
+ * and nothing in its place, as the MCP SDK reads one. Undefined for a result
+ * that is no object, whose content is no list, or lists an item with no type.
+ */
+function toolResult(result: unknown): ImageToolResult | undefined {
+  if (!isRecord(result)) {
+    return undefined;
+  }
+  const content = result.content === undefined && !otherResultKeys.some((key) => key in result) ? [] : result.content;
+  if (!Array.isArray(content) || !content.every((item) => isRecord(item) && typeof item.type === "string")) {
+    return undefined;
+  }
+  return { ...result, content };
 }
 
 /**
@@ -179,8 +204,4 @@ function checkedTool(value: unknown, index: number): ImageTool {
     );
   }
   return value as ImageTool;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }

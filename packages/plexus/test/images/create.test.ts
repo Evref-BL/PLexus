@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { defaultPharoMcpVersion } from "../../src/config/pharoMcpVersion.js";
 import { basesRoot, storeRoot, tmpRoot } from "../../src/home.js";
 import {
@@ -99,6 +99,34 @@ describe("create without a script", () => {
       "telemetry.reason": "not-asked",
     });
     expect(created.telemetry).toEqual({ on: false, reason: "not-asked" });
+    expect(listing(tmpRoot(home))).toEqual([]);
+  });
+
+  it("copies the base again when a rebuild swaps a new one in during the copy, and never makes an image of both", async () => {
+    const { home, context } = setup();
+    const base = writeBase(home, key, "image of the old base");
+    fs.writeFileSync(path.join(base, "base.changes"), "changes of the old base");
+    const rebuilt = writeBase(home, "rebuilt", "image of the new base");
+    fs.writeFileSync(path.join(rebuilt, "base.changes"), "changes of the new base");
+    // A rebuild moves the old base aside and renames the new one in, here
+    // once the copy has copied the image or its changes, not yet both.
+    const copyFile = fs.copyFileSync.bind(fs);
+    const copying = vi.spyOn(fs, "copyFileSync").mockImplementation((from, to, mode) => {
+      copyFile(from, to, mode);
+      if (fs.existsSync(rebuilt) && path.basename(String(from)).startsWith("base.")) {
+        fs.renameSync(base, path.join(home, "aside"));
+        fs.renameSync(rebuilt, base);
+      }
+    });
+    try {
+      await create(context, "dev", { ...options });
+    } finally {
+      copying.mockRestore();
+    }
+
+    const dir = path.join(storeRoot(home), "dev");
+    expect(fs.readFileSync(path.join(dir, "dev.image"), "utf8")).toBe("image of the new base");
+    expect(fs.readFileSync(path.join(dir, "dev.changes"), "utf8")).toBe("changes of the new base");
     expect(listing(tmpRoot(home))).toEqual([]);
   });
 

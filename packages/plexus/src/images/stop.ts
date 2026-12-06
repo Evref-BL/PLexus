@@ -2,7 +2,7 @@ import fs from "node:fs";
 import * as texts from "../answers/texts.js";
 import { PlexusError } from "../errors.js";
 import { evaluationTool } from "../forward/index.js";
-import type { ForwardError } from "../forward/jsonRpc.js";
+import { isForwardError } from "../forward/jsonRpc.js";
 import type { LauncherProcess } from "../launcher/port.js";
 import type { Endpoint, ImageToolResult, StopOptions, StopResult } from "../types.js";
 import type { ImagesContext } from "./context.js";
@@ -136,7 +136,7 @@ async function askToQuit(
       return undefined;
     }
   } catch (error) {
-    const kind = (error as Partial<ForwardError>).kind;
+    const kind = isForwardError(error) ? error.kind : undefined;
     if (kind !== "closed" && kind !== "timeout") {
       return undefined;
     }
@@ -264,7 +264,7 @@ async function askToSave(context: ImagesContext, endpoint: Endpoint): Promise<"s
     }
     return { notTaken: line === undefined ? `${saveTool} answered an error with no text` : `${saveTool} answered "${line}"` };
   } catch (error) {
-    const kind = (error as Partial<ForwardError>).kind;
+    const kind = isForwardError(error) ? error.kind : undefined;
     if (kind === "answered") {
       return "no-save-tool";
     }
@@ -341,7 +341,7 @@ async function askToSaveAndQuit(context: ImagesContext, endpoint: Endpoint): Pro
       return { notTaken: line === undefined ? `${tool} answered an error with no text` : `${tool} answered "${line}"` };
     }
   } catch (error) {
-    const kind = (error as Partial<ForwardError>).kind;
+    const kind = isForwardError(error) ? error.kind : undefined;
     if (kind === "timeout") {
       return { exitWaitMs: 0 };
     }
@@ -357,21 +357,25 @@ async function askToSaveAndQuit(context: ImagesContext, endpoint: Endpoint): Pro
  * of the answers rather than the socket's or the parser's.
  */
 function notTakenReason(error: unknown): string {
-  const failure = error as Partial<ForwardError> & { message?: unknown; waitedMs?: number };
-  switch (failure.kind) {
+  if (!isForwardError(error)) {
+    return unreadable;
+  }
+  switch (error.kind) {
     case "no-handshake":
     case "timeout":
-      return `it did not answer within ${Math.round((failure.waitedMs ?? 0) / 1000)} s`;
+      return `it did not answer within ${Math.round(error.waitedMs / 1000)} s`;
     case "refused":
       return "it refused the connection";
     case "closed":
       return "it closed the connection";
     case "answered":
-      return `it answered ${String(failure.message).replace(/\.$/, "")}`;
+      return `it answered ${error.message.replace(/\.$/, "")}`;
     default:
-      return "it gave no answer an MCP client can read";
+      return unreadable;
   }
 }
+
+const unreadable = "it gave no answer an MCP client can read";
 
 /** The first line of a tool's text answer, or nothing for an answer with no text. */
 function firstLine(result: ImageToolResult): string | undefined {

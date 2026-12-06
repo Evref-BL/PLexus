@@ -1,13 +1,10 @@
 import fs from "node:fs";
 import * as texts from "../answers/texts.js";
 import { PlexusError } from "../errors.js";
-import {
-  parseEndpointHandoff,
-  type EndpointHandoff,
-} from "../forward/endpointHandoffFormat.js";
+import { readEndpointHandoff, type EndpointHandoff } from "../forward/endpointHandoffFormat.js";
 import type { LauncherProcess } from "../launcher/port.js";
 import type { Endpoint, ImageInfo, ImageTelemetry } from "../types.js";
-import { parseProperties, telemetryOf, type ImageFiles } from "./store.js";
+import { telemetryOf, type ImageFiles } from "./store.js";
 
 /**
  * Where a running image answers, and whether its server records its calls
@@ -42,8 +39,9 @@ export function observeEndpoint(
   }
 
   let handoff: EndpointHandoff;
+  let properties: Record<string, string>;
   try {
-    handoff = parseEndpointHandoff(text);
+    ({ handoff, properties } = readEndpointHandoff(text));
   } catch (error) {
     return {
       problem: `the endpoint file is invalid: ${error instanceof Error ? error.message : String(error)}`,
@@ -51,7 +49,7 @@ export function observeEndpoint(
   }
 
   const url = endpointUrl(handoff);
-  const telemetry = telemetryOf(parseProperties(text));
+  const telemetry = telemetryOf(properties);
   const said = telemetry === undefined ? {} : { telemetry };
   if (handoff.pid !== undefined) {
     return vms.some((vm) => vm.pid === handoff.pid)

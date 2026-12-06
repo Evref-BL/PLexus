@@ -24,6 +24,7 @@ import {
   type SpanKind,
 } from "@opentelemetry/api";
 import { PlexusError } from "../errors.js";
+import { isRecord } from "../json.js";
 import { plexusVersion } from "../version.js";
 
 const identifier = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
@@ -123,7 +124,7 @@ export function failed(span: Span, type: string, message?: string): void {
  * turns content on for spans: `SPAN_ONLY` or `SPAN_AND_EVENT`, in any case.
  * Off by default, and for any other value.
  */
-export function capturesContent(env: NodeJS.ProcessEnv = process.env): boolean {
+function capturesContent(env: NodeJS.ProcessEnv = process.env): boolean {
   const value = env.OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT?.trim().toUpperCase();
   return value === "SPAN_ONLY" || value === "SPAN_AND_EVENT";
 }
@@ -211,7 +212,7 @@ export function withTraceContext(
 }
 
 /** The context with `key` set to `value` in its baggage, beside the entries it has. */
-export function withBaggageEntry(active: Context, key: string, value: string): Context {
+function withBaggageEntry(active: Context, key: string, value: string): Context {
   const baggage = propagation.getBaggage(active) ?? propagation.createBaggage();
   return propagation.setBaggage(active, baggage.setEntry(key, { value }));
 }
@@ -225,8 +226,4 @@ export function contextFromMeta(meta: unknown) {
     },
     keys: (carrier) => Object.keys(carrier),
   });
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }

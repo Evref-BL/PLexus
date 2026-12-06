@@ -32,9 +32,10 @@ afterEach(async () => {
   );
 });
 
-/** A collector that keeps what it is sent, or never answers. */
-async function collector(answer = true) {
+/** A collector that keeps what it is sent, and answers at once or `answerAfterMs` later. */
+async function collector(answerAfterMs = 0) {
   const received: Array<{ path: string; type: string; body: Buffer }> = [];
+  let answered = 0;
   const server = http.createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -44,14 +45,16 @@ async function collector(answer = true) {
         type: request.headers["content-type"] ?? "",
         body: Buffer.concat(chunks),
       });
-      if (answer) {
+      const answer = setTimeout(() => {
+        answered += 1;
         response.writeHead(200, { "content-type": "application/json" }).end("{}");
-      }
+      }, answerAfterMs);
+      response.on("close", () => clearTimeout(answer));
     });
   });
   servers.push(server);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return { endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, received };
+  return { endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, received, answered: () => answered };
 }
 
 describe("what the environment asks of traces", () => {
@@ -181,16 +184,17 @@ describe("the command's SDK", () => {
     expect(received.map((each) => [each.path, each.type])).toEqual([["/v1/traces", "application/x-protobuf"]]);
   });
 
-  it("ends within the export timeout when the collector does not answer, and fails nothing", async () => {
-    const { endpoint } = await collector(false);
+  it("ends within the export timeout when the collector answers late, and fails nothing", async () => {
+    const { endpoint, received, answered } = await collector(700);
     vi.stubEnv("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint);
     vi.stubEnv("OTEL_EXPORTER_OTLP_TIMEOUT", "200");
 
     const telemetry = await startTelemetry(process.env);
     trace.getTracer("t").startSpan("x").end();
-    const startedAt = Date.now();
     await telemetry.shutdown();
 
-    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    // Sent, and given up on: a shutdown waiting its usual second would have had the answer.
+    expect(received).toHaveLength(1);
+    expect(answered()).toBe(0);
   });
 });

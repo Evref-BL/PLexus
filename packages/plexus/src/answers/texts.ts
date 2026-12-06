@@ -8,7 +8,7 @@
  */
 
 /** "a", "a and b", "a, b, and c". */
-export function andList(items: readonly string[]): string {
+function andList(items: readonly string[]): string {
   if (items.length <= 2) {
     return items.join(" and ");
   }

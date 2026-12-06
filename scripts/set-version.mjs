@@ -2,6 +2,7 @@
 // and refuses to run unless both published workspaces carry the same one.
 // Moving three files by hand is how that goes wrong, so move them together.
 import fs from "node:fs";
+import { pathToFileURL } from "node:url";
 
 export const versionedManifests = [
   "package.json",
@@ -21,7 +22,8 @@ export function setVersion(version, { cwd = process.cwd() } = {}) {
   return version;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// A file URL, not the path: on Windows the path has a drive and backslashes.
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   setVersion(process.argv[2]);
   console.log("Set the version. Run npm install to refresh the lockfile.");
 }

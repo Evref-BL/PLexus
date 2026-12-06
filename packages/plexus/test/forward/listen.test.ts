@@ -1,6 +1,6 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { listenForToolChanges } from "../../src/forward/listen.js";
 
 const servers: http.Server[] = [];
@@ -81,13 +81,26 @@ describe("listening to an image", () => {
   });
 
   it("ends when closed, and hears nothing after", async () => {
+    const toolsChanged = event({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+    let streaming: (response: http.ServerResponse) => void = () => undefined;
+    const stream = new Promise<http.ServerResponse>((resolve) => (streaming = resolve));
+    let streamClosed = false;
     const url = await endpoint((response) => {
+      response.on("close", () => (streamClosed = true));
       response.writeHead(200, { "content-type": "text/event-stream" });
-      response.write(":\n\n");
+      response.write(toolsChanged);
+      streaming(response);
     });
+    let changes = 0;
 
-    const listening = listenForToolChanges(url, () => undefined);
+    const listening = listenForToolChanges(url, () => (changes += 1));
+    const response = await stream;
+    await vi.waitFor(() => expect(changes).toBe(1));
     listening.close();
+    response.write(toolsChanged);
     await listening.closed;
+
+    await vi.waitFor(() => expect(streamClosed).toBe(true));
+    expect(changes).toBe(1);
   });
 });

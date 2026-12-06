@@ -3,7 +3,6 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { defaultPharoMcpVersion } from "../../src/config/pharoMcpVersion.js";
 import { storeRoot, tmpRoot } from "../../src/home.js";
-import { claimContent } from "../../src/images/claims.js";
 import { create } from "../../src/images/create.js";
 import { readProperties } from "../../src/images/store.js";
 import type { StartImageInput } from "../../src/launcher/models.js";

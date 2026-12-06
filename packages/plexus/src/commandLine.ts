@@ -13,7 +13,7 @@ import { tracesExport } from "./telemetry/sdk.js";
 import type { Display, StartOptions } from "./types.js";
 import { plexusVersion } from "./version.js";
 
-export interface CliIo {
+interface CliIo {
   stdout(text: string): void;
   stderr(text: string): void;
   env: NodeJS.ProcessEnv;

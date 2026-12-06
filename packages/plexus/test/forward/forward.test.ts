@@ -1,7 +1,7 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { parseEndpointHandoff } from "../../src/forward/endpointHandoffFormat.js";
+import { readEndpointHandoff } from "../../src/forward/endpointHandoffFormat.js";
 import { callTool, callWaitMs, listTools, ping } from "../../src/forward/index.js";
 import { post, type ForwardError } from "../../src/forward/jsonRpc.js";
 import type { ImageTool } from "../../src/types.js";
@@ -83,9 +83,19 @@ async function fakeMcpServer(
         return;
       }
       if (reply === "trickle") {
-        // Headers at once, then a byte now and then, never the end.
+        // Headers at once, then a byte now and then, and only two seconds
+        // in the answer, which a request that waited for it gets.
         response.writeHead(200, { "content-type": "application/json" });
-        const drip = setInterval(() => response.write(" "), 50);
+        let drops = 0;
+        const drip = setInterval(() => {
+          drops += 1;
+          if (drops < 40) {
+            response.write(" ");
+            return;
+          }
+          clearInterval(drip);
+          response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {} }));
+        }, 50);
         response.on("close", () => clearInterval(drip));
         return;
       }
@@ -253,6 +263,29 @@ describe("forwarding", () => {
     });
   });
 
+  it("answers a result that carries no content with none, as MCP hosts read it", async () => {
+    for (const result of [{ structuredContent: { answer: 42 } }, {}]) {
+      const { url } = await fakeMcpServer((request) =>
+        request.method === "tools/call" ? { result } : standardAnswers(request),
+      );
+
+      expect(await callTool({ url }, "class_search")).toEqual({ ...result, content: [] });
+    }
+  });
+
+  it("refuses a result that is no tool result as other", async () => {
+    for (const result of ["text", { content: "text" }, { content: [{ text: "no type" }] }, { task: { taskId: "1" } }]) {
+      const { url } = await fakeMcpServer((request) =>
+        request.method === "tools/call" ? { result } : standardAnswers(request),
+      );
+
+      expect(await failureOf(callTool({ url }, "class_search")), JSON.stringify(result)).toEqual({
+        message: "MCP tools/call response did not include a tool result",
+        kind: "other",
+      });
+    }
+  });
+
   it("goes without a session when a legacy server takes no handshake", async () => {
     const { url, received } = await fakeMcpServer(
       (request) =>
@@ -319,9 +352,8 @@ describe("forwarding", () => {
 
   it("pings within its time, however slowly an answer trickles in", async () => {
     const { url } = await fakeMcpServer(() => "trickle");
-    const startedAt = Date.now();
+    // A ping that waited for the trickle to end would be answered.
     expect(await ping({ url }, 200)).toBe(false);
-    expect(Date.now() - startedAt).toBeLessThan(2_000);
   });
 
   it("pings: any JSON-RPC answer counts, and nothing listening does not", async () => {
@@ -627,7 +659,7 @@ describe("x-mcp-header", () => {
 
 describe("the endpoint file", () => {
   it("reads what an image writes, with Pharo's bare cr", () => {
-    expect(parseEndpointHandoff("transport=http\rhost=127.0.0.1\rport=8080\rpath=/\rpid=42\r")).toEqual({
+    expect(readEndpointHandoff("transport=http\rhost=127.0.0.1\rport=8080\rpath=/\rpid=42\r").handoff).toEqual({
       transport: "http",
       host: "127.0.0.1",
       port: 8080,
@@ -645,7 +677,7 @@ describe("the endpoint file", () => {
       "transport=http\nhost=127.0.0.1\nport=8080\npath=mcp\n",
       "transport=http\nhost=127.0.0.1\nport=8080\npath=/\npid=0\n",
     ]) {
-      expect(() => parseEndpointHandoff(body), body).toThrow();
+      expect(() => readEndpointHandoff(body), body).toThrow();
     }
   });
 });

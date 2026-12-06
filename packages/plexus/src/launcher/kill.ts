@@ -8,6 +8,7 @@
  * no signals, taskkill ends the process tree outright.
  */
 import { execFile } from "node:child_process";
+import { isPidAlive } from "../images/store.js";
 
 /** How long a kill waits for a VM, then for what it started, to end once asked. */
 export interface KillGrace {
@@ -69,11 +70,11 @@ export async function endTree(pid: number, grace: Partial<KillGrace> = {}): Prom
     return taskkill(pid);
   }
   const leads = groupRuns(pid);
-  if (runs(pid)) {
+  if (isPidAlive(pid)) {
     process.kill(pid, "SIGTERM");
-    if (!(await gone(() => runs(pid), killGraceMs))) {
+    if (!(await gone(() => isPidAlive(pid), killGraceMs))) {
       signalQuietly(pid, "SIGKILL");
-      await gone(() => runs(pid), killedWaitMs);
+      await gone(() => isPidAlive(pid), killedWaitMs);
     }
   } else if (!leads) {
     throw Object.assign(new Error(`kill ESRCH ${pid}`), { code: "ESRCH" });
@@ -123,22 +124,13 @@ function groupRuns(pid: number): boolean {
   }
 }
 
-function runs(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
 /** Ends the process tree; a process that is gone rejects with ESRCH, as `process.kill` does. */
 function taskkill(pid: number): Promise<void> {
   return new Promise((resolve, reject) => {
     execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, (error, _stdout, stderr) => {
       if (error === null) {
         resolve();
-      } else if (!runs(pid)) {
+      } else if (!isPidAlive(pid)) {
         reject(Object.assign(new Error(`kill ESRCH ${pid}`), { code: "ESRCH" }));
       } else {
         reject(new Error(String(stderr).trim() || error.message));

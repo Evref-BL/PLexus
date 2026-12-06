@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import * as texts from "../answers/texts.js";
 import { PlexusError } from "../errors.js";
+import { parseProperties } from "../properties.js";
 import { storeRoot, tmpRoot } from "../home.js";
 import type { ImageInfo, ImageTelemetry, TelemetryOffReason } from "../types.js";
 import type { ImagesContext } from "./context.js";
@@ -138,18 +139,7 @@ export function readProperties(file: string): Record<string, string> | undefined
   return parseProperties(text);
 }
 
-export function parseProperties(text: string): Record<string, string> {
-  const properties: Record<string, string> = {};
-  for (const line of text.split(/\r\n|\n|\r/)) {
-    const separator = line.indexOf("=");
-    if (separator > 0 && !line.startsWith("#")) {
-      properties[line.slice(0, separator).trim()] = line.slice(separator + 1).trim();
-    }
-  }
-  return properties;
-}
-
-export function writeProperties(file: string, properties: Record<string, string>): void {
+function writeProperties(file: string, properties: Record<string, string>): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(
     file,
@@ -205,7 +195,7 @@ export function writeCreated(
 }
 
 /** `telemetry=on`, or `telemetry=off` with `telemetry.reason` and `telemetry.detail` when known, as the start script writes them too. */
-export function telemetryProperties(telemetry: ImageTelemetry): Record<string, string> {
+function telemetryProperties(telemetry: ImageTelemetry): Record<string, string> {
   if (telemetry.on) {
     return { telemetry: "on" };
   }
@@ -251,7 +241,7 @@ export function mcpSourceOf(value: string | undefined): McpSource | undefined {
   return undefined;
 }
 
-export function randomSuffix(): string {
+function randomSuffix(): string {
   return crypto.randomBytes(4).toString("hex");
 }
 
@@ -299,13 +289,19 @@ export function errorCode(error: unknown): string | undefined {
     : undefined;
 }
 
-/** Whether a process is still running. */
+/**
+ * Whether a process runs with this pid. One of 0 or less names a group, and
+ * one no process can have is refused: neither is a process that runs.
+ */
 export function isPidAlive(pid: number): boolean {
+  if (!(pid > 0)) {
+    return false;
+  }
   try {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    // EPERM is a process this one may not signal, which still exists.
-    return errorCode(error) !== "ESRCH";
+    // A process this one may not signal still runs.
+    return errorCode(error) === "EPERM";
   }
 }
