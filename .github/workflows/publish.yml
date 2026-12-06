@@ -35,9 +35,12 @@ jobs:
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
 
+      # Trusted publishing needs npm 11.5.1 or later. One version, not a
+      # range: this job holds the id-token, and a range would run whatever
+      # npm publishes next.
       - name: Set up npm for trusted publishing
         run: |
-          npm install -g npm@^11.5.1
+          npm install -g npm@11.21.3
           npm --version
 
       - name: Install dependencies

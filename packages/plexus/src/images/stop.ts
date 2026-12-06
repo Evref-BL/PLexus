@@ -12,6 +12,7 @@ import { deleteImage } from "./delete.js";
 import { endpointOf } from "./endpoint.js";
 import { describe } from "./list.js";
 import { hostProcesses, killFailureLines, killVms, vmsOn } from "./processes.js";
+import type { KillGrace } from "../launcher/kill.js";
 import { exists, imageFiles, noSuchImage, readProperties, type ImageFiles } from "./store.js";
 
 export type { StopResult } from "../types.js";
@@ -80,7 +81,7 @@ export async function stop(
   if (options.save) {
     return saveAndStop(context, files, processes);
   }
-  const stopped = { name, ...(await quitOrKill(context, files, processes, pids)) };
+  const stopped = { name, ...(await quitOrKill(context, files, processes, pids, options.kill)) };
   return disposable ? deleted(context, name, stopped) : stopped;
 }
 
@@ -92,18 +93,20 @@ async function deleted(context: ImagesContext, name: string, stopped: StopResult
 
 /**
  * Has the image quit, kills the VMs that run it still or did not take the
- * quit, and answers which it killed and whether it quit.
+ * quit, and answers which it killed and whether it quit. Given `kill`, kills
+ * them without asking, with those grace periods.
  */
 async function quitOrKill(
   context: ImagesContext,
   files: ImageFiles,
   processes: readonly LauncherProcess[],
   pids: readonly number[],
+  kill?: Partial<KillGrace>,
 ): Promise<{ killed: number[]; quit?: true }> {
-  const quitters = await askToQuit(context, files, processes);
+  const quitters = kill === undefined ? await askToQuit(context, files, processes) : undefined;
   const left = quitters === undefined ? [...pids] : await vmsLeftAfterQuit(context, files, quitters);
   if (left.length > 0) {
-    await killAndWait(context, files, left);
+    await killAndWait(context, files, left, kill);
   }
   fs.rmSync(files.endpoint, { force: true });
   return { killed: left, ...(quitters !== undefined && left.length < pids.length ? { quit: true as const } : {}) };
@@ -161,10 +164,15 @@ async function vmsLeftAfterQuit(
   }
 }
 
-async function killAndWait(context: ImagesContext, files: ImageFiles, pids: readonly number[]): Promise<void> {
+async function killAndWait(
+  context: ImagesContext,
+  files: ImageFiles,
+  pids: readonly number[],
+  grace?: Partial<KillGrace>,
+): Promise<void> {
   // A VM the launcher would not kill is still there, and waiting for it to
   // go would only hide why.
-  const failures = await killVms(context, pids);
+  const failures = await killVms(context, pids, grace);
   if (failures.length > 0) {
     const survivors = failures.map((failure) => failure.pid);
     throw new PlexusError(

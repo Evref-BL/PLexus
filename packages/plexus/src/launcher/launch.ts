@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { readImageDirectory, readImageRecord } from "./imageStore.js";
+import { defaultKillGrace, endTree, killTreeNow, type KillGrace } from "./kill.js";
 import { launchLogPaths, pruneLaunchLogs, sweepLaunchLogs } from "./launchLogs.js";
 import type { LaunchReport, StartImageInput, StartImageResult } from "./models.js";
 import type { Profile } from "./profile.js";
@@ -21,7 +22,7 @@ export async function startImage(
     timeoutMs: number;
     /** Told when a detached VM this start started ends. */
     onExit?: (pid: number) => void;
-  },
+  } & Partial<WaitedGrace>,
 ): Promise<StartImageResult> {
   const startTime = Date.now();
   const entry = readImageDirectory(profile.imagesDir, input.image);
@@ -58,7 +59,12 @@ export async function startImage(
   const cwd = path.dirname(entry.imagePath);
   return input.detached
     ? runDetached(profile, entry.name, startTime, vm.vmPath, args, cwd, report, input.displayMode, options.onExit)
-    : runWaited(vm.vmPath, args, cwd, report, options.timeoutMs);
+    : runWaited(vm.vmPath, args, cwd, report, {
+        timeoutMs: options.timeoutMs,
+        outputGraceMs: options.outputGraceMs ?? defaultOutputGraceMs,
+        killGraceMs: options.killGraceMs ?? defaultKillGrace.killGraceMs,
+        groupGraceMs: options.groupGraceMs ?? defaultKillGrace.groupGraceMs,
+      });
 }
 
 // A detached child outlives this call, so the start answers once the system
@@ -122,28 +128,40 @@ async function runDetached(
   return result;
 }
 
-/** How long a waited start reads the output of a VM that ended. */
-const outputGraceMs = 2_000;
-/** How long a VM asked to stop has before it is killed. */
-const killGraceMs = 5_000;
+/** The grace periods of a start that waits: those of its kill, and how long it reads the output of a VM that ended. */
+interface WaitedGrace extends KillGrace {
+  outputGraceMs: number;
+}
+
+const defaultOutputGraceMs = 2_000;
 /** How much of each output a waited start keeps: its end, where the VM says why it stopped. */
 const outputKeptChars = 64 * 1024;
 
+// The VM leads a process group of its own, as a detached one does, so that
+// a kill reaches what it started; it goes with this process all the same.
 function runWaited(
   command: string,
   args: string[],
   cwd: string,
   report: LaunchReport,
-  timeoutMs: number,
+  { timeoutMs, outputGraceMs, ...grace }: { timeoutMs: number } & WaitedGrace,
 ): Promise<StartImageResult> {
   return new Promise((resolve) => {
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(command, args, { cwd, windowsHide: true });
+      child = spawn(command, args, { cwd, windowsHide: true, detached: process.platform !== "win32" });
     } catch (error) {
       resolve(failed(`The VM ${command} did not start: ${error instanceof Error ? error.message : String(error)}`));
       return;
     }
+    const pid = child.pid;
+    // An exit runs no timer: only a signal sent now reaches the group.
+    const killOnExit = () => {
+      if (pid !== undefined) {
+        killTreeNow(pid);
+      }
+    };
+    process.once("exit", killOnExit);
     const output = { stdout: "", stderr: "" };
     const keep = (stream: "stdout" | "stderr") => (chunk: string) => {
       const text = output[stream] + chunk;
@@ -163,6 +181,7 @@ function runWaited(
       if (!settled) {
         settled = true;
         timers.forEach(clearTimeout);
+        process.removeListener("exit", killOnExit);
         child.stdout?.destroy();
         child.stderr?.destroy();
         resolve(result);
@@ -181,15 +200,12 @@ function runWaited(
         settle({ ok: true, launch });
       }
     };
-    // Asked to stop first, then killed: a VM may ignore the request, and the
-    // answer comes whatever it does.
+    // Asked to stop first, then killed, with what it started: a VM may
+    // ignore the request, and the answer comes whatever it does.
     later(timeoutMs, () => {
       timedOut = true;
-      child.kill();
-      later(killGraceMs, () => {
-        child.kill("SIGKILL");
-        later(outputGraceMs, () => finish(null, "SIGKILL"));
-      });
+      const ended = pid === undefined ? Promise.resolve() : endTree(pid, grace).catch(() => undefined);
+      void ended.then(() => later(outputGraceMs, () => finish(null, "SIGKILL")));
     });
     child.on("error", (error) => {
       settle(failed(`The VM ${command} did not start: ${error.message}`));

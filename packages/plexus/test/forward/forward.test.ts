@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseEndpointHandoff } from "../../src/forward/endpointHandoffFormat.js";
 import { callTool, callWaitMs, listTools, ping } from "../../src/forward/index.js";
-import type { ForwardError } from "../../src/forward/jsonRpc.js";
+import { post, type ForwardError } from "../../src/forward/jsonRpc.js";
 import type { ImageTool } from "../../src/types.js";
 
 interface Received {
@@ -27,7 +27,7 @@ afterEach(async () => {
 });
 
 type Reply =
-  | { result?: unknown; error?: unknown; status?: number; afterMs?: number }
+  | { result?: unknown; error?: unknown; status?: number; afterMs?: number; stream?: "answered" | "unanswered" }
   | "never"
   | "hang up"
   | "half an answer"
@@ -98,7 +98,24 @@ async function fakeMcpServer(
         response.writeHead(202).end();
         return;
       }
-      const { afterMs, ...rest } = reply;
+      const { afterMs, stream, ...rest } = reply;
+      if (stream !== undefined) {
+        // As a streamable HTTP server may: its own messages before the
+        // answer, an event cut across writes, CRLF lines, and the stream left
+        // open after it.
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.write(": opened\r\n\r\n");
+        response.write(`data: ${JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progress: 1 } })}\n\n`);
+        response.write(`data: ${JSON.stringify({ jsonrpc: "2.0", id: "server-1", method: "roots/list" })}\n\n`);
+        if (stream === "unanswered") {
+          response.end();
+          return;
+        }
+        const answer = `event: message\r\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: message.id, ...rest })}\r\n\r\n`;
+        response.write(answer.slice(0, 30));
+        response.write(answer.slice(30));
+        return;
+      }
       setTimeout(() => {
         response.writeHead(rest.status ?? 200, {
           "content-type": "application/json",
@@ -249,6 +266,41 @@ describe("forwarding", () => {
     expect(received.map((request) => request.method)).toEqual(["tools/list", "initialize", "tools/list"]);
     expect(received.at(-1)?.sessionId).toBeUndefined();
     expect(received.at(-1)?.protocolVersion).toBeUndefined();
+  });
+
+  it("reads the answer an image streams, from the event that carries it, without waiting for the stream to end", async () => {
+    const { url } = await fakeMcpServer((request) => ({ ...standardAnswers(request), stream: "answered" }));
+
+    expect(await listTools({ url })).toEqual([classSearch]);
+    expect(await callTool({ url }, "class_search")).toEqual({ content: [{ type: "text", text: "class=MCPToolRegistry" }] });
+    expect(await ping({ url })).toBe(true);
+  });
+
+  it("says a stream that ends without the answer closed after the call was sent", async () => {
+    const { url } = await fakeMcpServer((request) =>
+      request.method === "tools/call" ? { stream: "unanswered" } : standardAnswers(request),
+    );
+
+    expect(await failureOf(callTool({ url }, "class_search"))).toEqual({
+      message: "MCP response stream ended without an answer",
+      kind: "closed",
+    });
+  });
+
+  it("reads no more of an answer than it takes, whether a body or a stream", async () => {
+    const big = "x".repeat(4_096);
+    const { url } = await fakeMcpServer((request) =>
+      request.method === "tools/list"
+        ? { result: { tools: [], padding: big } }
+        : { result: { padding: big }, stream: "answered" },
+    );
+
+    for (const method of ["tools/list", "tools/call"]) {
+      await expect(post(url, { jsonrpc: "2.0", id: "1", method }, 1_000, {}, undefined, 1_024)).rejects.toMatchObject({
+        message: "MCP response was larger than 1024 bytes, the most PLexus reads",
+        kind: "other",
+      });
+    }
   });
 
   it("puts what the server said about a refused call in the error, as answered with its code", async () => {

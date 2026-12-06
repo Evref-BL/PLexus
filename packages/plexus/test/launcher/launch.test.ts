@@ -1,52 +1,60 @@
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { startImage } from "../../src/launcher/launch.js";
 import { homeProfile, type Profile } from "../../src/launcher/profile.js";
 import { tempHome } from "../support/fakeLauncher.js";
+import { childPid, installFakeVm, isAlive, writeFakeImage } from "../support/fakeVm.js";
 import { stubDownloads } from "../support/fetchStub.js";
 
-// A VM that says what it was given, from where, and what the image's script asks.
+// A VM that says what it was given, from where, and what the image's script
+// asks: the fake VM, a shell script where one can be the VM.
 const echoVm = `#!/bin/sh
 echo "cwd=$(pwd -P)"
 echo "args=$*"
-case "$*" in
-  *fail*) echo "VM Error: it failed" >&2; exit 3 ;;
-  *stubborn*) trap '' TERM; sleep 30 ;;
-  *hang*) sleep 30 ;;
-esac
 `;
 
-function setup(options: { vm?: boolean; version?: string } = {}): { profile: Profile; staging: () => string } {
+function setup(
+  options: { vm?: false | "fake" | "shell"; version?: string } = {},
+): { profile: Profile; staging: () => string; imagePath: string } {
   const home = tempHome();
   const profile = homeProfile(home);
   const directory = path.join(profile.imagesDir, "dev");
-  fs.mkdirSync(directory, { recursive: true });
-  fs.writeFileSync(path.join(directory, "dev.image"), "image");
+  const imagePath = path.join(directory, "dev.image");
+  writeFakeImage(imagePath);
   fs.writeFileSync(path.join(directory, "dev.changes"), "");
   if (options.version !== "") {
     fs.writeFileSync(path.join(directory, "pharo.version"), options.version ?? "140");
   }
-  if (options.vm !== false) {
-    const vm = path.join(profile.vmsDir, "140-x64", "pharo");
-    fs.mkdirSync(path.dirname(vm), { recursive: true });
-    fs.writeFileSync(vm, echoVm, { mode: 0o755 });
+  const vmDirectory = path.join(profile.vmsDir, "140-x64");
+  if (options.vm === "shell") {
+    fs.mkdirSync(vmDirectory, { recursive: true });
+    fs.writeFileSync(path.join(vmDirectory, "pharo"), echoVm, { mode: 0o755 });
+  } else if (options.vm !== false) {
+    installFakeVm(vmDirectory);
   }
   let staged = 0;
-  return { profile, staging: () => path.join(home, "tmp", `staging-${staged++}`) };
+  return { profile, staging: () => path.join(home, "tmp", `staging-${staged++}`), imagePath };
 }
 
-const posix = process.platform !== "win32";
+/** Grace periods a test waits out in no time. */
+const grace = { outputGraceMs: 150, killGraceMs: 150, groupGraceMs: 150 };
+
+/** Whether the process the fake VM started is gone, as a kill of its VM must leave it. */
+async function expectNoOrphan(imagePath: string): Promise<void> {
+  const pid = childPid(imagePath);
+  expect(pid).toBeDefined();
+  await vi.waitFor(() => expect(isAlive(pid!)).toBe(false), { timeout: 2_000, interval: 20 });
+}
 
 describe("a start that waits", () => {
-  it.runIf(posix)("runs the image's VM on it, from its directory, and answers what the VM wrote", async () => {
-    const { profile, staging } = setup();
-    const imagePath = path.join(profile.imagesDir, "dev", "dev.image");
+  it("runs the image's VM on it, from its directory, and answers what the VM wrote", async () => {
+    const { profile, staging, imagePath } = setup();
 
     const result = await startImage(
       profile,
-      { image: "dev", script: "/x/prepare.st", detached: false, displayMode: "headless" },
-      { staging, timeoutMs: 10_000 },
+      { image: "dev", script: "/x/prepare.st", detached: false, displayMode: "interactive" },
+      { staging, timeoutMs: 10_000, ...grace },
     );
 
     expect(result.ok).toBe(true);
@@ -55,71 +63,74 @@ describe("a start that waits", () => {
       vmDirectory: path.join(profile.vmsDir, "140-x64"),
       vmUpdated: false,
     });
-    expect(result.launch?.output?.stdout).toContain(`cwd=${fs.realpathSync(path.dirname(imagePath))}`);
-    expect(result.launch?.output?.stdout).toContain(`args=--headless ${imagePath} eval /x/prepare.st`);
+    // Windows may spell a directory by its short name, as its temporary directory often is.
+    const cwd = /^cwd=(.*)$/m.exec(result.launch?.output?.stdout ?? "")?.[1];
+    expect(fs.realpathSync.native(cwd!)).toBe(fs.realpathSync.native(path.dirname(imagePath)));
+    expect(result.launch?.output?.stdout).toContain(`args=${imagePath} eval /x/prepare.st\n`);
   });
 
-  it.runIf(posix)("shows the VM its window when asked", async () => {
-    const { profile, staging } = setup();
+  // Node, the fake VM, refuses the option.
+  it.runIf(process.platform !== "win32")("starts the VM headless unless its window is asked for", async () => {
+    const { profile, staging, imagePath } = setup({ vm: "shell" });
 
     const result = await startImage(
       profile,
-      { image: "dev", detached: false, displayMode: "interactive" },
-      { staging, timeoutMs: 10_000 },
+      { image: "dev", script: "/x/prepare.st", detached: false, displayMode: "headless" },
+      { staging, timeoutMs: 10_000, ...grace },
     );
 
-    expect(result.launch?.output?.stdout).toContain(`args=${path.join(profile.imagesDir, "dev", "dev.image")}\n`);
+    expect(result.launch?.output?.stdout).toContain(`args=--headless ${imagePath} eval /x/prepare.st\n`);
   });
 
-  it.runIf(posix)("says how the VM ended when it failed, with what it wrote", async () => {
+  it("says how the VM ended when it failed, with what it wrote", async () => {
     const { profile, staging } = setup();
 
     const result = await startImage(
       profile,
-      { image: "dev", script: "fail", detached: false, displayMode: "headless" },
-      { staging, timeoutMs: 10_000 },
+      { image: "dev", script: "fail", detached: false, displayMode: "interactive" },
+      { staging, timeoutMs: 10_000, ...grace },
     );
 
     expect(result).toMatchObject({ ok: false, diagnostic: "The VM exited with code 3." });
     expect(result.launch?.output?.stderr).toBe("VM Error: it failed\n");
   });
 
-  // The shell's sleep keeps the output open after the VM stopped, as a
-  // process a VM started can.
-  it.runIf(posix)("stops a VM that runs past its time, though a process it started holds its output", async () => {
-    const { profile, staging } = setup();
+  it("stops a VM that runs past its time, with the process it started, which holds its output", async () => {
+    const { profile, staging, imagePath } = setup();
 
     const result = await startImage(
       profile,
-      { image: "dev", script: "hang", detached: false, displayMode: "headless" },
-      { staging, timeoutMs: 1_000 },
+      { image: "dev", script: "hang", detached: false, displayMode: "interactive" },
+      { staging, timeoutMs: 1_000, ...grace },
     );
 
     expect(result).toMatchObject({ ok: false, diagnostic: "The VM was stopped after 1 s." });
     expect(result.launch?.output?.stdout).toContain("args=");
-  }, 10_000);
+    await expectNoOrphan(imagePath);
+  });
 
-  it.runIf(posix)("kills a VM that runs past its time and ignores the request to stop", async () => {
-    const { profile, staging } = setup();
+  it("kills a VM that runs past its time and ignores the request to stop, with the process it started", async () => {
+    const { profile, staging, imagePath } = setup();
 
     const result = await startImage(
       profile,
-      { image: "dev", script: "stubborn", detached: false, displayMode: "headless" },
-      { staging, timeoutMs: 1_000 },
+      { image: "dev", script: "stubborn", detached: false, displayMode: "interactive" },
+      { staging, timeoutMs: 1_000, ...grace },
     );
 
     expect(result).toMatchObject({ ok: false, diagnostic: "The VM was stopped after 1 s." });
     expect(result.launch?.output?.stdout).toContain("args=");
-  }, 15_000);
+    await expectNoOrphan(imagePath);
+  });
 });
 
 describe("a detached start", () => {
-  it.runIf(posix)("answers the VM's pid at once, and writes its output to its logs", async () => {
-    const { profile, staging } = setup();
+  it("answers the VM's pid at once, and writes its output to its logs", async () => {
+    const { profile, staging, imagePath } = setup();
 
     const result = await startImage(
       profile,
-      { image: "dev", detached: true, displayMode: "headless" },
+      { image: "dev", detached: true, displayMode: "interactive" },
       { staging, timeoutMs: 10_000 },
     );
 
@@ -128,11 +139,14 @@ describe("a detached start", () => {
     const logs = result.launch!.logs!;
     expect(path.dirname(logs.stdout)).toBe(profile.logsDir);
     expect(path.basename(logs.stdout)).toMatch(/-dev-launch\.out\.log$/);
-    const deadline = Date.now() + 5_000;
-    while (!fs.readFileSync(logs.stdout, "utf8").includes("args=") && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    expect(fs.readFileSync(logs.stdout, "utf8")).toContain("args=--headless");
+    await vi.waitFor(() => expect(fs.readFileSync(logs.stdout, "utf8")).toContain(`args=${imagePath}`), {
+      timeout: 5_000,
+      interval: 20,
+    });
+    // The VM runs from the image's folder, which Windows will not remove
+    // while it runs: it ends before the test does.
+    const pid = result.launch!.pid!;
+    await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 5_000, interval: 20 });
   });
 });
 

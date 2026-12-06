@@ -16,10 +16,11 @@ import {
   type ServerContext,
   type Tool,
 } from "@modelcontextprotocol/server";
-import { serveStdio } from "@modelcontextprotocol/server/stdio";
+import { serveStdio, StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { context, SpanKind } from "@opentelemetry/api";
 import * as answers from "../answers/index.js";
@@ -30,6 +31,8 @@ import { type Listening, listenForToolChanges } from "../forward/listen.js";
 import { endpointOf } from "../images/endpoint.js";
 import type { Images } from "../images/index.js";
 import { checkScope, earlierScopeOfProject, scopeOfDisk, scopeOfProject, scopesNamed } from "../images/names.js";
+import { isPidAlive } from "../images/store.js";
+import { type KillGrace, killTreeNow } from "../launcher/kill.js";
 import {
   answeredCode,
   argumentAttributes,
@@ -418,8 +421,48 @@ function requestClient(server: Server, ctx: ServerContext): unknown {
   return envelope?.[CLIENT_INFO_META_KEY] ?? server.getClientVersion();
 }
 
-/** The VMs a server's own creates and starts launched, by image name. */
-export type Launched = Map<string, readonly number[]>;
+/**
+ * What a server's own creates and starts launched: each VM by image name, as
+ * soon as it is launched, the images that were disposable then, and the
+ * starts still waiting for their image to answer. Once the server closes, a
+ * VM launched is killed at once: no one is left to use it.
+ */
+export class Launches {
+  readonly vms = new Map<string, readonly number[]>();
+  readonly disposable = new Set<string>();
+  readonly starting = new Map<string, Promise<unknown>>();
+  private closed = false;
+
+  /** `killNow` kills a VM that still runs outright, with its group, and at once. */
+  constructor(readonly killNow: (pid: number) => void = killRunningNow) {}
+
+  /** Records the VM a start just launched, or kills it once the server closed. */
+  launching(image: string, pid: number, disposable: boolean): void {
+    if (this.closed) {
+      this.killNow(pid);
+      return;
+    }
+    this.vms.set(image, [pid]);
+    if (disposable) {
+      this.disposable.add(image);
+    }
+  }
+
+  /** Records the VMs that run the image once its start answered. */
+  started(image: string, pids: readonly number[]): void {
+    this.vms.set(image, pids);
+  }
+
+  close(): void {
+    this.closed = true;
+  }
+}
+
+function killRunningNow(pid: number): void {
+  if (isPidAlive(pid)) {
+    killTreeNow(pid);
+  }
+}
 
 /** What a server serves: the images of its scope, and the project that named it, when one did. */
 export interface Serving {
@@ -472,12 +515,12 @@ export function projectDirectoryNamed(given: unknown): { directory: string } | {
 }
 
 /**
- * A server; the images its creates and starts launch go in `launched`, and
+ * A server; the images its creates and starts launch go in `launches`, and
  * what it serves, once it knows, in `served`.
  */
 export function createPlexusMcpServer(
   options: PlexusMcpServerOptions,
-  launched: Launched = new Map(),
+  launches: Launches = new Launches(),
   served: Served = {},
 ): Server {
   const learning = options.images === undefined;
@@ -963,7 +1006,7 @@ export function createPlexusMcpServer(
       const answer = await answerImageTool(images, name, args, {
         enrolled: options.telemetry === true,
         ...(options.endpointNamed === undefined ? {} : { endpointNamed: options.endpointNamed }),
-      }, startedHere, { ...serving, imagesIn: options.imagesIn, ...(options.display === undefined ? {} : { display: options.display }) }, launched, { checkout: projectCheckout, attach: attachProject });
+      }, startedHere, { ...serving, imagesIn: options.imagesIn, ...(options.display === undefined ? {} : { display: options.display }) }, launches, { checkout: projectCheckout, attach: attachProject });
       if (
         name === "image_start" ||
         name === "image_stop" ||
@@ -993,21 +1036,91 @@ export function createPlexusMcpServer(
 }
 
 /**
- * Serves over stdio, in either era, and returns once the host closes its
- * input and the disposable images it launched are stopped.
+ * How long a server asked to close waits for the disposable images it
+ * launched to stop: less than a host that sent a signal waits before killing
+ * it.
  */
-export async function runPlexusMcpServer(options: PlexusMcpServerOptions): Promise<void> {
+const closeWaitMs = 1_500;
+
+/** How long a VM a closing server stops, then what the VM started, have to end: no image is asked to quit then. */
+const closeKillGrace: Partial<KillGrace> = { killGraceMs: 500, groupGraceMs: 1_000 };
+
+/** Where a server is served: stdio unless given streams, and what asks it to close. */
+export interface Connection {
+  input?: Readable;
+  output?: Writable;
+  /**
+   * Aborted to close the server, as a signal to the process asks: it takes
+   * no more calls, and stops what it launched within `closeWaitMs`.
+   */
+  closing?: AbortSignal;
+  closeWaitMs?: number;
+  /** How a VM is killed outright, at once, when the close runs out of time. */
+  killNow?: (pid: number) => void;
+}
+
+/**
+ * Serves over stdio, in either era, and returns once the host closes its
+ * input, or the server is asked to close, and the disposable images it
+ * launched are stopped, killed without being asked to quit. Once asked to
+ * close, whenever that comes, it returns within the close's wait, since a
+ * host that sends a signal kills the process soon after: the VMs of those
+ * images that still run then are killed outright first.
+ */
+export async function runPlexusMcpServer(options: PlexusMcpServerOptions, connection: Connection = {}): Promise<void> {
+  const input = connection.input ?? process.stdin;
+  const closing = connection.closing;
   const closed = new Promise<void>((resolve) => {
-    process.stdin.once("end", resolve);
-    process.stdin.once("close", resolve);
+    input.once("end", resolve);
+    input.once("close", resolve);
+    closing?.addEventListener("abort", () => resolve(), { once: true });
+    if (closing?.aborted) {
+      resolve();
+    }
   });
-  const launched: Launched = new Map();
+  const launches = new Launches(connection.killNow);
   const served: Served = {};
   // The opening message pins the connection to its era, and to one server.
-  serveStdio(() => createPlexusMcpServer(options, launched, served));
+  const handle = serveStdio(
+    () => createPlexusMcpServer(options, launches, served),
+    connection.input === undefined && connection.output === undefined
+      ? {}
+      : { transport: new StdioServerTransport(input, connection.output ?? process.stdout) },
+  );
   await closed;
-  if (served.current !== undefined) {
-    await stopDisposables(served.current.images, launched);
+  launches.close();
+  await handle.close().catch(() => undefined);
+  if (served.current === undefined) {
+    return;
+  }
+  const doomed = new Set<number>();
+  const stopping = stopDisposables(served.current.images, launches, closeKillGrace, doomed);
+  if (!(await settledInTime(stopping, closing, connection.closeWaitMs ?? closeWaitMs))) {
+    for (const pid of doomed) {
+      launches.killNow(pid);
+    }
+  }
+}
+
+/** Whether the work settled before `boundMs` passed since `closing` aborted, whenever it does. */
+async function settledInTime(work: Promise<unknown>, closing: AbortSignal | undefined, boundMs: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  let arm: (() => void) | undefined;
+  const outOfTime = new Promise<boolean>((resolve) => {
+    arm = () => {
+      timer = setTimeout(() => resolve(false), boundMs);
+    };
+    if (closing?.aborted) {
+      arm();
+    } else {
+      closing?.addEventListener("abort", arm, { once: true });
+    }
+  });
+  try {
+    return await Promise.race([work.then(() => true, () => true), outOfTime]);
+  } finally {
+    clearTimeout(timer);
+    closing?.removeEventListener("abort", arm!);
   }
 }
 
@@ -1015,17 +1128,45 @@ export async function runPlexusMcpServer(options: PlexusMcpServerOptions): Promi
  * Stops, and so deletes, each disposable image whose VM the server launched
  * and that still runs it: it served one check of the session that ends. An
  * image the server found running, or that another launched since, may be
- * another session's.
+ * another session's. A start still waiting for such an image is ended with
+ * it. Given `kill`, the images are not asked to quit. The VMs it stops go in
+ * `doomed` first.
  */
-export async function stopDisposables(images: ImagesApi, launched: Launched): Promise<void> {
-  if (launched.size === 0) {
+export async function stopDisposables(
+  images: ImagesApi,
+  launches: Launches,
+  kill?: Partial<KillGrace>,
+  doomed = new Set<number>(),
+): Promise<void> {
+  // A start that has not answered launched its VM moments ago: no listing
+  // needs to say it is that start's.
+  for (const image of launches.starting.keys()) {
+    if (launches.disposable.has(image)) {
+      launches.vms.get(image)?.forEach((pid) => doomed.add(pid));
+    }
+  }
+  if (launches.vms.size === 0) {
     return;
   }
   const rows = await images.list().catch(() => []);
   const ours = rows.filter(
-    (row) => row.disposable === true && (launched.get(row.name) ?? []).some((pid) => row.pids.includes(pid)),
+    (row) => row.disposable === true && (launches.vms.get(row.name) ?? []).some((pid) => row.pids.includes(pid)),
   );
-  await Promise.allSettled(ours.map((row) => images.stop(row.name)));
+  ours.forEach((row) => row.pids.forEach((pid) => doomed.add(pid)));
+  const options = kill === undefined ? undefined : { kill };
+  await Promise.allSettled(
+    ours.map(async (row) => {
+      const start = launches.starting.get(row.name);
+      if (start === undefined) {
+        await images.stop(row.name, options);
+        return;
+      }
+      // The start holds the image: once its VM is killed, it fails and lets go.
+      await images.stop(row.name, options).catch(() => undefined);
+      await start.catch(() => undefined);
+      await images.stop(row.name, options);
+    }),
+  );
 }
 
 /** The checkout holding the project, if any, and its attach to an image just started. */
@@ -1047,7 +1188,7 @@ async function answerImageTool(
   enrollment: answers.Enrollment,
   startedHere: Set<string>,
   scopes: Pick<PlexusMcpServerOptions, "scope" | "earlierScope" | "imagesIn" | "display">,
-  launched: Launched,
+  launches: Launches,
   project: ProjectCheckout = { checkout: () => undefined, attach: async () => undefined },
 ): Promise<answers.ToolAnswer> {
   const image = args.image as string;
@@ -1074,7 +1215,7 @@ async function answerImageTool(
       }
       let started: Started;
       try {
-        started = await startImage(images, image, display === undefined ? {} : { display }, enrollment, startedHere, launched);
+        started = await startImage(images, image, display === undefined ? {} : { display }, enrollment, startedHere, launches);
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         throw new PlexusError(
@@ -1087,7 +1228,7 @@ async function answerImageTool(
       return attached === undefined ? both : answers.both(both, attached);
     }
     case "image_start":
-      return (await startImage(images, image, display === undefined ? {} : { display }, enrollment, startedHere, launched))
+      return (await startImage(images, image, display === undefined ? {} : { display }, enrollment, startedHere, launches))
         .answer;
     case "image_stop":
       return eachImage(args.image, async (each) =>
@@ -1149,13 +1290,26 @@ async function startImage(
   options: { display?: Display },
   enrollment: answers.Enrollment,
   startedHere: Set<string>,
-  launched: Launched,
+  launches: Launches,
 ): Promise<Started> {
-  // Listed first, for the script every start files in, the MCP it holds and
-  // whether another image runs; the start itself refuses an image that is
-  // not there.
+  // Listed first, for the script every start files in, the MCP it holds,
+  // whether the image is disposable and whether another image runs; the
+  // start itself refuses an image that is not there.
   const rows = await images.list().catch(() => []);
-  const result = await images.start(image, options);
+  const disposable = rows.some((each) => each.name === image && each.disposable === true);
+  const starting = images.start(image, {
+    ...options,
+    onLaunch: (pid) => launches.launching(image, pid, disposable),
+  });
+  launches.starting.set(image, starting);
+  let result: Awaited<typeof starting>;
+  try {
+    result = await starting;
+  } finally {
+    if (launches.starting.get(image) === starting) {
+      launches.starting.delete(image);
+    }
+  }
   const answer = answers.started(result, rows.find((each) => each.name === image), enrollment);
   const sentences = [
     answer.summary,
@@ -1170,7 +1324,7 @@ async function startImage(
   ];
   startedHere.add(result.name);
   if (result.alreadyRunning !== true) {
-    launched.set(result.name, result.pids);
+    launches.started(result.name, result.pids);
   }
   return { answer: { ...answer, summary: sentences.join(" ") }, endpoint: result.endpoint };
 }
