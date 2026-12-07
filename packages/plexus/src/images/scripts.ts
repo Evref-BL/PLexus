@@ -130,8 +130,8 @@ ${failureWriter("status", "      ")}
  *
  * - the servers the image was saved running are stopped, so that the copy,
  *   saved with none, never serves on the ports of the image copied;
- * - its local directory and package cache, which may name the directory
- *   copied, are reset;
+ * - a local directory or package cache in the directory copied is the
+ *   copy's, and one elsewhere is kept;
  * - every repository stays registered. One whose clone was copied, with its
  *   `.git` directory, is pointed at the copy's, and the others in the
  *   directory copied, such as a worktree's, are kept with no location, as
@@ -145,8 +145,9 @@ ${failureWriter("status", "      ")}
  *   PLexus to delete when the copy holds it;
  * - the repositories not in the copy are set aside while the pinned MCP
  *   loads, and put back after, in their order;
- * - "share repositories between images" is off while MCP loads, and put
- *   back as the image had it unless a script turned it on;
+ * - "share repositories between images" is off while MCP loads, and
+ *   Iceberg clones over HTTPS; both are put back as the image had them,
+ *   unless a script set them;
  * - an MCP the image has is kept, its version said (`mcp.version`) where it
  *   says one, but refused before 2.0.0, which never says the port it serves
  *   on; an image without MCP gets the pinned release, its new clones
@@ -161,6 +162,7 @@ function copyScript(source: Extract<PrepareSource, { kind: "copy" }>): string {
           `      order := class registry copy.`,
           `      aside := order reject: [ :each | (placeOf value: each) ifNil: [ false ] ifNotNil: [ :location | inside value: location ] ].`,
           `      aside do: [ :each | class registry remove: each ifAbsent: [ ] ] ].`,
+          `    local ifNotNil: [ (Smalltalk globals at: #SystemResolver) classVarNamed: #UserLocalDirectory put: nil ].`,
           pinLoad({ kind: "pin", ...source.pin }),
           `    loaded := true ].`,
         ].join("\n")
@@ -185,7 +187,7 @@ function copyScript(source: Extract<PrepareSource, { kind: "copy" }>): string {
           `          ifFalse: [ each location: nil ] ] ] ].`,
         ].join("\n");
   return `"Written by PLexus to prepare this copy of another image. Do not edit."
-| dir status repositoriesBefore clones here sources loaded shared order aside placeOf inside elsewhere missing |
+| dir status repositoriesBefore clones here sources local loaded shared remoteType order aside placeOf copiedAt inside elsewhere missing |
 dir := FileLocator imageDirectory asFileReference / 'plexus'.
 dir ensureCreateDirectory.
 status := dir / 'prepare-status.properties'.
@@ -194,6 +196,9 @@ loaded := false.
 aside := #().
 placeOf := [ :repository |
   [ repository location ifNotNil: [ :place | place asFileReference ] ] on: Error do: [ :error | nil ] ].
+copiedAt := [ :location |
+  (sources detect: [ :one | one = location or: [ one contains: location ] ] ifNone: [ nil ])
+    ifNotNil: [ :copied | here resolve: (location relativeTo: copied) ] ].
 inside := [ :location | location = here or: [ here contains: location ] ].
 elsewhere := 0.
 missing := 0.
@@ -201,26 +206,22 @@ missing := 0.
   (Smalltalk globals at: #ZnServer ifAbsent: [ nil ]) ifNotNil: [ :class |
     (class respondsTo: #managedServers) ifTrue: [
       class managedServers copy do: [ :each | [ each stop ] on: Error do: [ :error | nil ] ] ] ].
-  (Smalltalk globals at: #SystemResolver ifAbsent: [ nil ]) ifNotNil: [ :class |
-    (class hasClassVarNamed: #UserLocalDirectory) ifTrue: [ class classVarNamed: #UserLocalDirectory put: nil ] ].
-  (Smalltalk globals at: #MCCacheRepository ifAbsent: [ nil ]) ifNotNil: [ :class |
-    (class respondsTo: #reset) ifTrue: [ class reset ] ].
+  here := FileLocator imageDirectory asFileReference.
+  sources := { ${source.sources.map((each) => `${smalltalkPath(each)} asFileReference`).join(". ")} }.
+${ownDirectories}
+  remoteType := (Smalltalk globals at: #Iceberg ifAbsent: [ nil ]) ifNotNil: [ :class |
+    (class respondsTo: #remoteTypeSelector) ifTrue: [ class remoteTypeSelector ] ].
 ${httpsClones}
   shared := (Smalltalk globals at: #IceLibgitRepository ifAbsent: [ nil ]) ifNotNil: [ :class |
     (class respondsTo: #shareRepositoriesBetweenImages) ifTrue: [ class shareRepositoriesBetweenImages ] ].
 ${ownClones}
-  here := FileLocator imageDirectory asFileReference.
-  sources := { ${source.sources.map((each) => `${smalltalkPath(each)} asFileReference`).join(". ")} }.
   (Smalltalk globals at: #IceRepository ifAbsent: [ nil ]) ifNotNil: [ :class |
     class registry copy do: [ :each |
-      | location copied target |
-      location := placeOf value: each.
-      copied := location ifNotNil: [ sources detect: [ :one | one = location or: [ one contains: location ] ] ifNone: [ nil ] ].
-      copied ifNotNil: [
-        target := here resolve: (location relativeTo: copied).
-        (target / '.git') isDirectory
-          ifTrue: [ each location: target ]
-          ifFalse: [ each location: nil ] ] ] ].
+      (placeOf value: each) ifNotNil: [ :location |
+        (copiedAt value: location) ifNotNil: [ :target |
+          (target / '.git') isDirectory
+            ifTrue: [ each location: target ]
+            ifFalse: [ each location: nil ] ] ] ] ].
 ${attaches}
   repositoriesBefore := (Smalltalk globals at: #IceRepository ifAbsent: [ nil ])
     ifNil: [ #() ] ifNotNil: [ :class | class registry copy ].
@@ -240,10 +241,15 @@ ${load}
   loaded ifTrue: [
 ${forgetNewClones}
     ].
+  (loaded and: [ local notNil ])
+    ifTrue: [ (Smalltalk globals at: #SystemResolver) classVarNamed: #UserLocalDirectory put: local ].
 ${restoreAside}
   shared ifNotNil: [
     (Smalltalk globals at: #IceLibgitRepository) shareRepositoriesBetweenImages
       ifFalse: [ (Smalltalk globals at: #IceLibgitRepository) shareRepositoriesBetweenImages: shared ] ].
+  remoteType ifNotNil: [
+    (Smalltalk globals at: #Iceberg) remoteTypeSelector = #httpsUrl
+      ifTrue: [ (Smalltalk globals at: #Iceberg) remoteTypeSelector: remoteType ] ].
 ${countOutside}
   status ensureDelete.
   status writeStreamDo: [ :stream |
@@ -261,6 +267,28 @@ ${failureWriter("status", "      ")}
       Smalltalk exitFailure ]
 `;
 }
+
+/**
+ * The local directory and package cache the image names, where they are in
+ * the directory copied, are the copy's: a local directory there is the
+ * copy's own, its default when it is that, and the package cache is made
+ * again, in the copy's local directory. One elsewhere, a setting of the
+ * user's, is kept, as a copy made by hand keeps it (`local`), but for the
+ * pinned load, which clones into the copy's own.
+ */
+const ownDirectories = [
+  `  (Smalltalk globals at: #SystemResolver ifAbsent: [ nil ]) ifNotNil: [ :class |`,
+  `    (class hasClassVarNamed: #UserLocalDirectory) ifTrue: [`,
+  `      (class classVarNamed: #UserLocalDirectory) ifNotNil: [ :given |`,
+  `        (copiedAt value: given asFileReference)`,
+  `          ifNil: [ local := given ]`,
+  `          ifNotNil: [ :target |`,
+  `            class classVarNamed: #UserLocalDirectory`,
+  `              put: (target = (here / 'pharo-local') ifTrue: [ nil ] ifFalse: [ target ]) ] ] ] ].`,
+  `  (Smalltalk globals at: #MCCacheRepository ifAbsent: [ nil ]) ifNotNil: [ :class |`,
+  `    ([ class cacheDirectory asFileReference ] on: Error do: [ :error | nil ]) ifNotNil: [ :cache |`,
+  `      (copiedAt value: cache) ifNotNil: [ :target | class reset ] ] ].`,
+].join("\n");
 
 const httpsClones = [
   `  (Smalltalk globals at: #Iceberg ifAbsent: [ nil ]) ifNotNil: [ :class |`,

@@ -88,13 +88,14 @@ describe("the preparation of a copy", () => {
     const source = copy();
     expect(source).toContain("sources := { '/images/It''s' asFileReference. '/private/images/It''s' asFileReference }.");
     inOrder(source, [
+      "(sources detect: [ :one | one = location or: [ one contains: location ] ] ifNone: [ nil ])",
+      "ifNotNil: [ :copied | here resolve: (location relativeTo: copied) ] ].",
       "class registry copy do: [ :each |",
-      "copied := location ifNotNil: [ sources detect: [ :one | one = location or: [ one contains: location ] ] ifNone: [ nil ] ].",
-      "target := here resolve: (location relativeTo: copied).",
+      "(copiedAt value: location) ifNotNil: [ :target |",
       // A clone left out of the copy, or a worktree whose .git is another's, would have the copy write the image copied.
       "(target / '.git') isDirectory",
       "ifTrue: [ each location: target ]",
-      "ifFalse: [ each location: nil ] ] ] ].",
+      "ifFalse: [ each location: nil ] ] ] ] ].",
       "repositoriesBefore := ",
     ]);
   });
@@ -141,7 +142,6 @@ describe("the preparation of a copy", () => {
       "each name = 'it''s-project'",
       "Metacello new",
       "class registry removeAll: now.",
-      "(placeOf value: each) ifNotNil: [ :location |",
       "(inside value: location) ifFalse: [",
       "location isDirectory",
       "ifTrue: [ elsewhere := elsewhere + 1 ]",
@@ -151,28 +151,52 @@ describe("the preparation of a copy", () => {
     ]);
   });
 
-  it("turns sharing off only while MCP loads, and puts the image's own setting back before it saves unless a script turned it on", () => {
+  it("turns sharing off and clones over HTTPS only while MCP loads, and puts the image's own settings back before it saves unless a script set them", () => {
     for (const source of [copy(), copy("/load.st")]) {
       inOrder(source, [
+        "remoteType := (Smalltalk globals at: #Iceberg ifAbsent: [ nil ]) ifNotNil: [ :class |",
+        "(class respondsTo: #remoteTypeSelector) ifTrue: [ class remoteTypeSelector ] ].",
+        "class remoteTypeSelector: #httpsUrl",
         "shared := (Smalltalk globals at: #IceLibgitRepository ifAbsent: [ nil ]) ifNotNil: [ :class |",
         "(class respondsTo: #shareRepositoriesBetweenImages) ifTrue: [ class shareRepositoriesBetweenImages ] ].",
         "shareRepositoriesBetweenImages: false",
         source.includes("fileIn.") ? "fileIn." : "Metacello new",
         "(Smalltalk globals at: #IceLibgitRepository) shareRepositoriesBetweenImages\n      ifFalse: [ (Smalltalk globals at: #IceLibgitRepository) shareRepositoriesBetweenImages: shared ] ].",
+        "(Smalltalk globals at: #Iceberg) remoteTypeSelector = #httpsUrl\n      ifTrue: [ (Smalltalk globals at: #Iceberg) remoteTypeSelector: remoteType ] ].",
         "Smalltalk snapshot: true andQuit: true",
       ]);
     }
   });
 
-  it("stops the servers saved running, and makes the local directory and package cache the copy's, before anything else", () => {
-    inOrder(copy(), [
+  it("stops the servers saved running, and makes a local directory and package cache in the directory copied the copy's, before anything else", () => {
+    const source = copy();
+    inOrder(source, [
       "class managedServers copy do: [ :each | [ each stop ] on: Error do: [ :error | nil ] ]",
-      "class classVarNamed: #UserLocalDirectory put: nil",
-      "(class respondsTo: #reset) ifTrue: [ class reset ]",
+      "here := FileLocator imageDirectory asFileReference.",
+      "(class classVarNamed: #UserLocalDirectory) ifNotNil: [ :given |",
+      "(copiedAt value: given asFileReference)",
+      "ifNil: [ local := given ]",
+      "put: (target = (here / 'pharo-local') ifTrue: [ nil ] ifFalse: [ target ]) ] ] ] ].",
+      "([ class cacheDirectory asFileReference ] on: Error do: [ :error | nil ]) ifNotNil: [ :cache |",
+      "(copiedAt value: cache) ifNotNil: [ :target | class reset ] ] ].",
       "shareRepositoriesBetweenImages: false",
       "class registry copy do: [ :each |",
       "Smalltalk snapshot: true andQuit: true",
     ]);
+  });
+
+  it("keeps a local directory elsewhere, the user's setting, but loads the pinned MCP into the copy's own and puts it back once that load's clones are forgotten", () => {
+    inOrder(copy(), [
+      "ifNil: [ local := given ]",
+      "aside do: [ :each | class registry remove: each ifAbsent: [ ] ] ].",
+      "local ifNotNil: [ (Smalltalk globals at: #SystemResolver) classVarNamed: #UserLocalDirectory put: nil ].",
+      "Metacello new",
+      "(class registry reject: [ :each | repositoriesBefore includes: each ]) do: [ :each |",
+      "(loaded and: [ local notNil ])\n    ifTrue: [ (Smalltalk globals at: #SystemResolver) classVarNamed: #UserLocalDirectory put: local ].",
+      "class registry removeAll: now.",
+      "(inside value: location) ifFalse: [",
+    ]);
+    expect(copy("/load.st")).not.toContain("local ifNotNil:");
   });
 
   it("refuses an MCP older than 2.0.0, which never says the port it serves on", () => {

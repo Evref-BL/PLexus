@@ -135,8 +135,9 @@ spec, a fork or a branch, clones it anew.
 
 Before anything loads, PLexus has Iceberg clone `github://` repositories over
 HTTPS (`Iceberg remoteTypeSelector: #httpsUrl`), which a public repository
-needs no credentials for; the image keeps that setting. An image whose
-projects clone private repositories over SSH sets `#scpUrl` back.
+needs no credentials for; a base keeps that setting, and a copy puts the
+image's own back once loaded. An image made from a template whose projects
+clone private repositories over SSH sets `#scpUrl` back.
 
 An image runs the user's stored Pharo settings and startup scripts at every
 start, as any Pharo does: a proxy, credentials or Iceberg's "Share
@@ -178,8 +179,9 @@ saved.
 - **An image a VM runs** is copied as it was last saved, and the answer says
   so. One saved while it was copied is refused, and nothing is kept.
 - **In the copy**, before it is saved: the servers the image was saved
-  running are stopped, so the copy never serves on its ports; its local
-  directory and package cache are its own. Every repository stays
+  running are stopped, so the copy never serves on its ports; a local
+  directory or package cache in the directory copied is the copy's, and
+  one elsewhere, a setting of the user's, is kept. Every repository stays
   registered: one whose clone was copied points at the copy's clone, and
   the others in the directory copied, such as a worktree's, lose their
   location, as Iceberg shows a local repository missing, so the copy never
@@ -191,9 +193,9 @@ saved.
   forgotten, as the attach takes its place, and one holding one of its
   packages under another name loses its location. While the pinned MCP
   loads, the repositories not in the copy are set aside, so that the load
-  never checks code out in their clones nor forgets one with no clone, and
-  sharing is off; both are put back after, unless a script turned sharing
-  on.
+  never checks code out in their clones nor forgets one with no clone,
+  sharing is off and Iceberg clones over HTTPS; all are put back after,
+  unless a script changed the setting.
 - **MCP**: an MCP the image has is kept, and recorded with its version when
   it says one; the answer warns when it is not the pinned release. One older
   than 2.0.0, which never says the port it serves on, is refused. An image
