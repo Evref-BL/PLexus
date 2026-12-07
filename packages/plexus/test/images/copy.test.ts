@@ -112,16 +112,46 @@ describe("create from another image", () => {
     expect(listing(tmpRoot(home))).toEqual([]);
   });
 
-  it("gives its preparation the directory copied, as given and as its real path, and the repository attached once started", async () => {
+  it("gives its preparation the directory copied, as given and as its real path, and the checkout attached once started", async () => {
     const { launcher, context } = setup();
     const prepared = preparing(launcher, "mcp.loaded=false\r");
     const source = launcherImage();
+    const checkout = path.join(tempHome(), "my-project");
+    for (const each of ["My-Core", "My-Tests"]) {
+      fs.mkdirSync(path.join(checkout, "src", each), { recursive: true });
+      fs.writeFileSync(path.join(checkout, "src", each, "package.st"), `Package { #name : '${each}' }`);
+    }
+    fs.mkdirSync(path.join(checkout, "src", "resources"));
+    fs.writeFileSync(path.join(checkout, ".project"), "{\n\t'srcDirectory' : 'src'\n}");
 
-    await create(context, "work", { from: source, attaches: "my-project" });
+    await create(context, "work", { from: source, attaches: checkout });
 
     expect(prepared.script()).toContain(`sources := { '${source.replace(/\\/g, "/")}' asFileReference`);
     expect(prepared.script()).toContain(`'${fs.realpathSync.native(source).replace(/\\/g, "/")}' asFileReference }`);
     expect(prepared.script()).toContain("each name = 'my-project'");
+    expect(prepared.script()).toContain("packages := #( 'My-Core' 'My-Tests' ).");
+  });
+
+  it("names a checkout without .project by its directory, with the packages at its root", async () => {
+    const { launcher, context } = setup();
+    const prepared = preparing(launcher, "mcp.loaded=false\r");
+    const checkout = path.join(tempHome(), "bare");
+    fs.mkdirSync(path.join(checkout, "Bare-Core"), { recursive: true });
+    fs.writeFileSync(path.join(checkout, "Bare-Core", "package.st"), "Package { #name : 'Bare-Core' }");
+
+    await create(context, "work", { from: launcherImage(), attaches: checkout });
+
+    expect(prepared.script()).toContain("each name = 'bare'");
+    expect(prepared.script()).toContain("packages := #( 'Bare-Core' ).");
+  });
+
+  it("answers how many repositories the copy kept whose clone is outside it, as its preparation counted them", async () => {
+    const { launcher, context } = setup();
+    preparing(launcher, "mcp.loaded=false\rrepositories.elsewhere=3\rrepositories.missing=58\r");
+    expect((await create(context, "moose", { from: launcherImage("Moose") })).repositories).toEqual({ elsewhere: 3, missing: 58 });
+
+    preparing(launcher, "mcp.loaded=false\r");
+    expect(await create(context, "older", { from: launcherImage("Older") })).not.toHaveProperty("repositories");
   });
 
   it("records the pinned MCP it loaded into an image that had none", async () => {

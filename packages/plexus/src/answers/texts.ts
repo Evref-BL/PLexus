@@ -308,6 +308,23 @@ export function created(
   return `Created ${from.disposable ? "disposable " : ""}image ${name}${template}${script}${from.started ? "." : "; image_start starts it."}`;
 }
 
+/**
+ * The repositories a copy kept whose clone is outside it, as a sentence that
+ * follows the create's, or nothing when there are none.
+ */
+export function keptRepositories(kept: { elsewhere: number; missing: number }): string {
+  const elsewhere = "elsewhere on this machine, which other images may write too";
+  if (kept.elsewhere > 0 && kept.missing > 0) {
+    return ` It keeps ${plural(kept.elsewhere + kept.missing, "Iceberg repository", "Iceberg repositories")} whose clone is outside it: ${kept.elsewhere} ${elsewhere}, and ${kept.missing} with none on this machine.`;
+  }
+  if (kept.elsewhere > 0) {
+    return ` It keeps ${plural(kept.elsewhere, "Iceberg repository", "Iceberg repositories")} whose clone is ${elsewhere}.`;
+  }
+  return kept.missing > 0
+    ? ` It keeps ${plural(kept.missing, "Iceberg repository", "Iceberg repositories")} with no clone on this machine.`
+    : "";
+}
+
 /** A copy kept an MCP other than the one images are created with now, or one that does not say its version. */
 export function keptOlderMcp(names: readonly string[], version: string, current: string): string {
   const held = version === "unknown" ? "a Pharo MCP that does not say its version" : `Pharo MCP ${version}`;

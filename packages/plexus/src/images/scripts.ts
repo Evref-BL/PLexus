@@ -24,8 +24,14 @@ export type PrepareSource =
       /** Loaded when the image has no MCP, unless a script is filed in instead. */
       pin: { version: string; telemetry?: boolean };
       script?: string;
-      /** A repository attached once started: one of that name the image has is forgotten, and its clone deleted. */
-      attaches?: string;
+      /**
+       * A checkout attached once started, by the repository name it takes and
+       * the packages it holds: a repository the image has of that name is
+       * forgotten, as the attach takes its place, and one holding one of those
+       * packages under another name is kept with no location; the clone of
+       * either is deleted if the copy holds it.
+       */
+      attaches?: { name: string; packages: readonly string[] };
     };
 
 function smalltalkString(value: string): string {
@@ -45,11 +51,13 @@ const detailLength = 300;
 
 /**
  * Every image PLexus starts runs the user's stored Pharo settings and startup
- * scripts, as it passes no `--no-default-preferences`: their proxy and
- * credentials are wanted there, but "share repositories between images" would
- * have the image clone into, and check out in, the clones the user's own
- * images use. Both scripts turn it off after the settings ran and before
- * anything clones, so an image keeps its clones in its own directory.
+ * scripts, as it passes no `--no-default-preferences`, and a started image
+ * keeps them all, "share repositories between images" included. A load of
+ * MCP turns that one off after the settings ran and before anything clones:
+ * a base is copied for every image of its template, and the MCP it clones
+ * must not be registered in the clones the user's own images share. A copy
+ * puts the image's own setting back once loaded, unless a script turned it
+ * on.
  */
 const ownClones = [
   `  (Smalltalk globals at: #IceLibgitRepository ifAbsent: [ nil ]) ifNotNil: [ :class |`,
@@ -122,12 +130,24 @@ ${failureWriter("status", "      ")}
  *
  * - the servers the image was saved running are stopped, so that the copy,
  *   saved with none, never serves on the ports of the image copied;
- * - its local directory and package cache, which may name the directory
- *   copied, are reset;
- * - repositories whose clone was copied, with its `.git` directory, are
- *   pointed at the copy's; the others are forgotten, so the copy writes only
- *   its own clones; so is one named `attaches`, which is attached once
- *   started, its clone named for PLexus to delete;
+ * - a local directory or package cache in the directory copied is the
+ *   copy's, and one elsewhere is kept;
+ * - every repository stays registered. One whose clone was copied, with its
+ *   `.git` directory, is pointed at the copy's, and the others in the
+ *   directory copied, such as a worktree's, are kept with no location, as
+ *   Iceberg shows a local repository missing, so that the copy never writes
+ *   the image copied; those outside it are kept as the image had them, a
+ *   clone the user's images share or one with no clone on this machine, and
+ *   the status counts them (`repositories.elsewhere`, `repositories.missing`);
+ * - of the checkout `attaches` names, attached once started, a repository
+ *   of its name is forgotten, as the attach takes its place, and one holding
+ *   one of its packages is kept with no location; their clone is named for
+ *   PLexus to delete when the copy holds it;
+ * - the repositories not in the copy are set aside while the pinned MCP
+ *   loads, and put back after, in their order;
+ * - "share repositories between images" is off while MCP loads, and
+ *   Iceberg clones over HTTPS; both are put back as the image had them,
+ *   unless a script set them;
  * - an MCP the image has is kept, its version said (`mcp.version`) where it
  *   says one, but refused before 2.0.0, which never says the port it serves
  *   on; an image without MCP gets the pinned release, its new clones
@@ -138,6 +158,11 @@ function copyScript(source: Extract<PrepareSource, { kind: "copy" }>): string {
     source.script === undefined
       ? [
           `  (Smalltalk globals includesKey: #MCP) ifFalse: [`,
+          `    (Smalltalk globals at: #IceRepository ifAbsent: [ nil ]) ifNotNil: [ :class |`,
+          `      order := class registry copy.`,
+          `      aside := order reject: [ :each | (placeOf value: each) ifNil: [ false ] ifNotNil: [ :location | inside value: location ] ].`,
+          `      aside do: [ :each | class registry remove: each ifAbsent: [ ] ] ].`,
+          `    local ifNotNil: [ (Smalltalk globals at: #SystemResolver) classVarNamed: #UserLocalDirectory put: nil ].`,
           pinLoad({ kind: "pin", ...source.pin }),
           `    loaded := true ].`,
         ].join("\n")
@@ -147,41 +172,56 @@ function copyScript(source: Extract<PrepareSource, { kind: "copy" }>): string {
       ? ""
       : [
           `  (Smalltalk globals at: #IceRepository ifAbsent: [ nil ]) ifNotNil: [ :class |`,
-          `    (class registry select: [ :each | each name = ${smalltalkString(source.attaches)} ]) do: [ :each |`,
-          `      class registry remove: each ifAbsent: [ ].`,
-          `      ([ each location ] on: Error do: [ :error | nil ]) ifNotNil: [ :place |`,
-          `        (here contains: place asFileReference) ifTrue: [ clones add: place asFileReference fullName ] ] ] ].`,
+          `    | packages |`,
+          `    packages := #( ${source.attaches.packages.map(smalltalkString).join(" ")} ).`,
+          `    class registry copy do: [ :each |`,
+          `      | named |`,
+          `      named := each name = ${smalltalkString(source.attaches.name)}.`,
+          `      (named or: [`,
+          `        ([ each workingCopy packageNames ] on: Error do: [ :error | #() ])`,
+          `          anySatisfy: [ :package | packages includes: package asString ] ]) ifTrue: [`,
+          `        (placeOf value: each) ifNotNil: [ :place |`,
+          `          (here contains: place) ifTrue: [ clones add: place fullName ] ].`,
+          `        named`,
+          `          ifTrue: [ class registry remove: each ifAbsent: [ ] ]`,
+          `          ifFalse: [ each location: nil ] ] ] ].`,
         ].join("\n");
   return `"Written by PLexus to prepare this copy of another image. Do not edit."
-| dir status repositoriesBefore clones here sources loaded |
+| dir status repositoriesBefore clones here sources local loaded shared remoteType order aside placeOf copiedAt inside elsewhere missing |
 dir := FileLocator imageDirectory asFileReference / 'plexus'.
 dir ensureCreateDirectory.
 status := dir / 'prepare-status.properties'.
 clones := OrderedCollection new.
 loaded := false.
+aside := #().
+placeOf := [ :repository |
+  [ repository location ifNotNil: [ :place | place asFileReference ] ] on: Error do: [ :error | nil ] ].
+copiedAt := [ :location |
+  (sources detect: [ :one | one = location or: [ one contains: location ] ] ifNone: [ nil ])
+    ifNotNil: [ :copied | here resolve: (location relativeTo: copied) ] ].
+inside := [ :location | location = here or: [ here contains: location ] ].
+elsewhere := 0.
+missing := 0.
 [
   (Smalltalk globals at: #ZnServer ifAbsent: [ nil ]) ifNotNil: [ :class |
     (class respondsTo: #managedServers) ifTrue: [
       class managedServers copy do: [ :each | [ each stop ] on: Error do: [ :error | nil ] ] ] ].
-  (Smalltalk globals at: #SystemResolver ifAbsent: [ nil ]) ifNotNil: [ :class |
-    (class hasClassVarNamed: #UserLocalDirectory) ifTrue: [ class classVarNamed: #UserLocalDirectory put: nil ] ].
-  (Smalltalk globals at: #MCCacheRepository ifAbsent: [ nil ]) ifNotNil: [ :class |
-    (class respondsTo: #reset) ifTrue: [ class reset ] ].
-${httpsClones}
-${ownClones}
   here := FileLocator imageDirectory asFileReference.
   sources := { ${source.sources.map((each) => `${smalltalkPath(each)} asFileReference`).join(". ")} }.
+${ownDirectories}
+  remoteType := (Smalltalk globals at: #Iceberg ifAbsent: [ nil ]) ifNotNil: [ :class |
+    (class respondsTo: #remoteTypeSelector) ifTrue: [ class remoteTypeSelector ] ].
+${httpsClones}
+  shared := (Smalltalk globals at: #IceLibgitRepository ifAbsent: [ nil ]) ifNotNil: [ :class |
+    (class respondsTo: #shareRepositoriesBetweenImages) ifTrue: [ class shareRepositoriesBetweenImages ] ].
+${ownClones}
   (Smalltalk globals at: #IceRepository ifAbsent: [ nil ]) ifNotNil: [ :class |
     class registry copy do: [ :each |
-      | location copied target |
-      location := [ each location ifNotNil: [ :place | place asFileReference ] ]
-        on: Error do: [ :error | nil ].
-      location ifNotNil: [
-        copied := sources detect: [ :one | one = location or: [ one contains: location ] ] ifNone: [ nil ].
-        target := copied ifNotNil: [ here resolve: (location relativeTo: copied) ].
-        (target notNil and: [ (target / '.git') isDirectory ])
-          ifTrue: [ each location: target ]
-          ifFalse: [ (here contains: location) ifFalse: [ class registry remove: each ifAbsent: [ ] ] ] ] ] ].
+      (placeOf value: each) ifNotNil: [ :location |
+        (copiedAt value: location) ifNotNil: [ :target |
+          (target / '.git') isDirectory
+            ifTrue: [ each location: target ]
+            ifFalse: [ each location: nil ] ] ] ] ].
 ${attaches}
   repositoriesBefore := (Smalltalk globals at: #IceRepository ifAbsent: [ nil ])
     ifNil: [ #() ] ifNotNil: [ :class | class registry copy ].
@@ -201,10 +241,22 @@ ${load}
   loaded ifTrue: [
 ${forgetNewClones}
     ].
+  (loaded and: [ local notNil ])
+    ifTrue: [ (Smalltalk globals at: #SystemResolver) classVarNamed: #UserLocalDirectory put: local ].
+${restoreAside}
+  shared ifNotNil: [
+    (Smalltalk globals at: #IceLibgitRepository) shareRepositoriesBetweenImages
+      ifFalse: [ (Smalltalk globals at: #IceLibgitRepository) shareRepositoriesBetweenImages: shared ] ].
+  remoteType ifNotNil: [
+    (Smalltalk globals at: #Iceberg) remoteTypeSelector = #httpsUrl
+      ifTrue: [ (Smalltalk globals at: #Iceberg) remoteTypeSelector: remoteType ] ].
+${countOutside}
   status ensureDelete.
   status writeStreamDo: [ :stream |
 ${statusLines}
     stream nextPutAll: 'mcp.loaded='; nextPutAll: loaded printString; cr.
+    stream nextPutAll: 'repositories.elsewhere='; nextPutAll: elsewhere printString; cr.
+    stream nextPutAll: 'repositories.missing='; nextPutAll: missing printString; cr.
     ((Smalltalk globals at: #MCP) class includesSelector: #version) ifTrue: [
       stream nextPutAll: 'mcp.version='; nextPutAll: (Smalltalk globals at: #MCP) version asString; cr ].
     clones do: [ :each | stream nextPutAll: 'clone='; nextPutAll: each; cr ] ].
@@ -216,9 +268,65 @@ ${failureWriter("status", "      ")}
 `;
 }
 
+/**
+ * The local directory and package cache the image names, where they are in
+ * the directory copied, are the copy's: a local directory there is the
+ * copy's own, its default when it is that, and the package cache is made
+ * again, in the copy's local directory. One elsewhere, a setting of the
+ * user's, is kept, as a copy made by hand keeps it (`local`), but for the
+ * pinned load, which clones into the copy's own.
+ */
+const ownDirectories = [
+  `  (Smalltalk globals at: #SystemResolver ifAbsent: [ nil ]) ifNotNil: [ :class |`,
+  `    (class hasClassVarNamed: #UserLocalDirectory) ifTrue: [`,
+  `      (class classVarNamed: #UserLocalDirectory) ifNotNil: [ :given |`,
+  `        (copiedAt value: given asFileReference)`,
+  `          ifNil: [ local := given ]`,
+  `          ifNotNil: [ :target |`,
+  `            class classVarNamed: #UserLocalDirectory`,
+  `              put: (target = (here / 'pharo-local') ifTrue: [ nil ] ifFalse: [ target ]) ] ] ] ].`,
+  `  (Smalltalk globals at: #MCCacheRepository ifAbsent: [ nil ]) ifNotNil: [ :class |`,
+  `    ([ class cacheDirectory asFileReference ] on: Error do: [ :error | nil ]) ifNotNil: [ :cache |`,
+  `      (copiedAt value: cache) ifNotNil: [ :target | class reset ] ] ].`,
+].join("\n");
+
 const httpsClones = [
   `  (Smalltalk globals at: #Iceberg ifAbsent: [ nil ]) ifNotNil: [ :class |`,
   `    (class respondsTo: #remoteTypeSelector:) ifTrue: [ class remoteTypeSelector: #httpsUrl ] ].`,
+].join("\n");
+
+/**
+ * Puts back the repositories set aside while the pinned MCP loaded, in the
+ * order the image had them, once its new clones are forgotten. Metacello
+ * takes a registered repository of a project's name for that project: it
+ * checks the version it loads out in its clone, which must not be one
+ * outside the copy, and forgets one with no clone.
+ */
+const restoreAside = [
+  `  (Smalltalk globals at: #IceRepository ifAbsent: [ nil ]) ifNotNil: [ :class |`,
+  `    aside isEmpty ifFalse: [`,
+  `      | now |`,
+  `      now := class registry copy.`,
+  `      class registry removeAll: now.`,
+  `      (order select: [ :each | (aside includes: each) or: [ now includes: each ] ]) do: [ :each | class registry add: each ].`,
+  `      (now reject: [ :each | order includes: each ]) do: [ :each | class registry add: each ] ] ].`,
+].join("\n");
+
+/**
+ * Counts the repositories the copy keeps whose location is outside it: those
+ * whose clone is there on this machine, which other images may write too,
+ * and those with none there, such as a CI's, which Iceberg can repair and the
+ * user's scripts bind. One that names no location, as Pharo registers its
+ * own projects, never had a clone, and is not counted.
+ */
+const countOutside = [
+  `  (Smalltalk globals at: #IceRepository ifAbsent: [ nil ]) ifNotNil: [ :class |`,
+  `    class registry do: [ :each |`,
+  `      (placeOf value: each) ifNotNil: [ :location |`,
+  `        (inside value: location) ifFalse: [`,
+  `          location isDirectory`,
+  `            ifTrue: [ elsewhere := elsewhere + 1 ]`,
+  `            ifFalse: [ missing := missing + 1 ] ] ] ] ].`,
 ].join("\n");
 
 const forgetNewClones = [
@@ -289,7 +397,6 @@ export function startScript(options: { telemetry?: boolean } = {}): string {
 dir := FileLocator imageDirectory asFileReference / 'plexus'.
 status := dir / 'start-status.properties'.
 [
-${ownClones}
   (dir / 'on-start') exists ifTrue: [
     (dir / 'on-start') contents lines
       detect: [ :line | line trimBoth notEmpty ]
