@@ -70,7 +70,7 @@ describe("the preparation script", () => {
 });
 
 describe("the preparation of a copy", () => {
-  const copy = (script?: string, more: { attaches?: string } = {}) =>
+  const copy = (script?: string, more: { attaches?: { name: string; packages: string[] } } = {}) =>
     prepareScript({
       kind: "copy",
       sources: ["/images/It's", "/private/images/It's"],
@@ -78,75 +78,97 @@ describe("the preparation of a copy", () => {
       ...(script === undefined ? {} : { script }),
       ...(more.attaches === undefined ? {} : { attaches: more.attaches }),
     });
+  const inOrder = (source: string, parts: string[]) => {
+    const order = parts.map((part) => source.indexOf(part));
+    expect(order.every((index) => index >= 0), parts.find((part) => !source.includes(part))).toBe(true);
+    expect([...order].sort((left, right) => left - right)).toEqual(order);
+  };
 
-  it("points the clones of the directory copied at the copy's, as given or as its real path, and keeps the others as they were", () => {
+  it("points the clones of the directory copied at the copy's, as given or as its real path, and forgets the others there", () => {
     const source = copy();
     expect(source).toContain("sources := { '/images/It''s' asFileReference. '/private/images/It''s' asFileReference }.");
-    expect(source).toContain("copied := sources detect: [ :one | one = location or: [ one contains: location ] ] ifNone: [ nil ].");
-    expect(source).toContain("target := copied ifNotNil: [ here resolve: (location relativeTo: copied) ].");
-    // A clone left out of the copy, or one whose .git is another's, keeps its location rather than being pointed at.
-    expect(source).toContain("(target notNil and: [ (target / '.git') isDirectory ]) ifTrue: [ each location: target ] ] ] ].");
-    expect(source).not.toContain("registry remove: each ifAbsent: [ ] ] ]");
-    expect(source.indexOf("class registry copy do: [ :each |")).toBeLessThan(source.indexOf("repositoriesBefore := "));
+    inOrder(source, [
+      "class registry copy do: [ :each |",
+      "copied := location ifNotNil: [ sources detect: [ :one | one = location or: [ one contains: location ] ] ifNone: [ nil ] ].",
+      "target := here resolve: (location relativeTo: copied).",
+      // A clone left out of the copy, or a worktree whose .git is another's, would have the copy write the image copied.
+      "(target / '.git') isDirectory",
+      "ifTrue: [ each location: target ]",
+      "ifFalse: [ class registry remove: each ifAbsent: [ ] ] ] ] ].",
+      "repositoriesBefore := ",
+    ]);
   });
 
-  it("counts the repositories it kept whose clone is outside the copy, elsewhere or nowhere here, once the attached one is gone", () => {
-    const source = copy(undefined, { attaches: "it's-project" });
-    const order = [
+  it("forgets the repositories of the checkout attached once started, by its name or one of its packages, and names their clone in the copy to delete", () => {
+    expect(copy()).not.toContain("each name =");
+    const source = copy(undefined, { attaches: { name: "it's-project", packages: ["It's-Core", "It's-Tests"] } });
+    inOrder(source, [
       "class registry copy do: [ :each |",
+      "packages := #( 'It''s-Core' 'It''s-Tests' ).",
+      "each name = 'it''s-project' or: [",
+      "([ each workingCopy packageNames ] on: Error do: [ :error | #() ])",
+      "anySatisfy: [ :package | packages includes: package asString ] ] ]) do: [ :each |",
+      "class registry remove: each ifAbsent: [ ].",
+      "(here contains: place) ifTrue: [ clones add: place fullName ]",
+      "repositoriesBefore := ",
+    ]);
+    expect(copy(undefined, { attaches: { name: "bare", packages: [] } })).toContain("packages := #(  ).");
+  });
+
+  it("sets the repositories outside the copy aside while the pinned MCP loads, and puts them back once its clones are forgotten", () => {
+    inOrder(copy(), [
+      "aside := #().",
+      "inside := [ :location | location = here or: [ here contains: location ] ].",
+      "(Smalltalk globals includesKey: #MCP) ifFalse: [",
+      "aside := class registry reject: [ :each | (placeOf value: each) isNil or: [ inside value: (placeOf value: each) ] ].",
+      "aside do: [ :each | class registry remove: each ifAbsent: [ ] ] ].",
+      "Metacello new",
+      "loaded := true ].",
+      "(class registry reject: [ :each | repositoriesBefore includes: each ]) do: [ :each |",
+      "(class registry anySatisfy: [ :one | one name = each name ]) ifFalse: [ class registry add: each ] ] ].",
+      "Smalltalk snapshot: true andQuit: true",
+    ]);
+    // A script loads what it says, with the repositories the image has.
+    expect(copy("/load.st")).not.toContain("aside := class registry");
+  });
+
+  it("counts the repositories it kept whose clone is outside the copy, elsewhere or nowhere here, once they are back", () => {
+    inOrder(copy(undefined, { attaches: { name: "it's-project", packages: [] } }), [
       "each name = 'it''s-project'",
-      "(location notNil and: [ (here contains: location) not ]) ifTrue: [",
+      "Metacello new",
+      "class registry add: each",
+      "(placeOf value: each) ifNotNil: [ :location |",
+      "(inside value: location) ifFalse: [",
       "location isDirectory",
       "ifTrue: [ elsewhere := elsewhere + 1 ]",
       "ifFalse: [ missing := missing + 1 ]",
-      "repositoriesBefore := ",
       "stream nextPutAll: 'repositories.elsewhere='; nextPutAll: elsewhere printString; cr.",
       "stream nextPutAll: 'repositories.missing='; nextPutAll: missing printString; cr.",
-    ].map((part) => source.indexOf(part));
-    expect(order.every((index) => index >= 0)).toBe(true);
-    expect([...order].sort((left, right) => left - right)).toEqual(order);
+    ]);
   });
 
-  it("turns sharing off only while MCP loads, and puts the image's own setting back before it saves", () => {
-    const source = copy();
-    const order = [
-      "shared := (Smalltalk globals at: #IceLibgitRepository ifAbsent: [ nil ]) ifNotNil: [ :class |",
-      "(class respondsTo: #shareRepositoriesBetweenImages) ifTrue: [ class shareRepositoriesBetweenImages ] ].",
-      "shareRepositoriesBetweenImages: false",
-      "Metacello new",
-      "shared ifNotNil: [ (Smalltalk globals at: #IceLibgitRepository) shareRepositoriesBetweenImages: shared ].",
-      "Smalltalk snapshot: true andQuit: true",
-    ].map((part) => source.indexOf(part));
-    expect(order.every((index) => index >= 0)).toBe(true);
-    expect([...order].sort((left, right) => left - right)).toEqual(order);
+  it("turns sharing off only while MCP loads, and puts the image's own setting back before it saves unless a script turned it on", () => {
+    for (const source of [copy(), copy("/load.st")]) {
+      inOrder(source, [
+        "shared := (Smalltalk globals at: #IceLibgitRepository ifAbsent: [ nil ]) ifNotNil: [ :class |",
+        "(class respondsTo: #shareRepositoriesBetweenImages) ifTrue: [ class shareRepositoriesBetweenImages ] ].",
+        "shareRepositoriesBetweenImages: false",
+        source.includes("fileIn.") ? "fileIn." : "Metacello new",
+        "(Smalltalk globals at: #IceLibgitRepository) shareRepositoriesBetweenImages\n      ifFalse: [ (Smalltalk globals at: #IceLibgitRepository) shareRepositoriesBetweenImages: shared ] ].",
+        "Smalltalk snapshot: true andQuit: true",
+      ]);
+    }
   });
 
   it("stops the servers saved running, and makes the local directory and package cache the copy's, before anything else", () => {
-    const source = copy();
-    const order = [
+    inOrder(copy(), [
       "class managedServers copy do: [ :each | [ each stop ] on: Error do: [ :error | nil ] ]",
       "class classVarNamed: #UserLocalDirectory put: nil",
       "(class respondsTo: #reset) ifTrue: [ class reset ]",
       "shareRepositoriesBetweenImages: false",
       "class registry copy do: [ :each |",
       "Smalltalk snapshot: true andQuit: true",
-    ].map((part) => source.indexOf(part));
-    expect(order.every((index) => index >= 0)).toBe(true);
-    expect([...order].sort((left, right) => left - right)).toEqual(order);
-  });
-
-  it("forgets a repository named like the one attached once started, and names its clone in the copy to delete", () => {
-    expect(copy()).not.toContain("each name =");
-    const source = copy(undefined, { attaches: "it's-project" });
-    const order = [
-      "class registry copy do: [ :each |",
-      "(class registry select: [ :each | each name = 'it''s-project' ]) do: [ :each |",
-      "class registry remove: each ifAbsent: [ ].",
-      "(here contains: place asFileReference) ifTrue: [ clones add: place asFileReference fullName ]",
-      "repositoriesBefore := ",
-    ].map((part) => source.indexOf(part));
-    expect(order.every((index) => index >= 0)).toBe(true);
-    expect([...order].sort((left, right) => left - right)).toEqual(order);
+    ]);
   });
 
   it("refuses an MCP older than 2.0.0, which never says the port it serves on", () => {

@@ -932,7 +932,7 @@ describe("plexus mcp", () => {
     await call("image_create", { image: "probe", disposable: true });
     await call("image_create", { image: "idle", start: false });
     expect(forwarded).toHaveLength(2);
-    // A copy forgets the repository of the checkout's name its image has, so that the attach takes its place.
+    // A copy is given the checkout, whose repositories its image has it forgets, so that the attach takes their place.
     await call("image_create", { image: "copy", from: "/images/Work" });
     await call("image_create", { image: "copy-idle", from: "/images/Work", start: false });
     const creates = images.calls.filter(([method]) => method === "create").map(([, name, options]) => [name, (options as CreateOptions).attaches]);
@@ -940,7 +940,7 @@ describe("plexus mcp", () => {
       ["dev", undefined],
       ["probe", undefined],
       ["idle", undefined],
-      ["copy", "hello-world"],
+      ["copy", checkout],
       ["copy-idle", undefined],
     ]);
 

@@ -24,8 +24,13 @@ export type PrepareSource =
       /** Loaded when the image has no MCP, unless a script is filed in instead. */
       pin: { version: string; telemetry?: boolean };
       script?: string;
-      /** A repository attached once started: one of that name the image has is forgotten, and its clone deleted if the copy holds it. */
-      attaches?: string;
+      /**
+       * A checkout attached once started, by the repository name it takes and
+       * the packages it holds: a repository the image has of that name, or
+       * holding one of those packages, is forgotten, and its clone deleted if
+       * the copy holds it.
+       */
+      attaches?: { name: string; packages: readonly string[] };
     };
 
 function smalltalkString(value: string): string {
@@ -50,7 +55,8 @@ const detailLength = 300;
  * MCP turns that one off after the settings ran and before anything clones:
  * a base is copied for every image of its template, and the MCP it clones
  * must not be registered in the clones the user's own images share. A copy
- * puts the image's own setting back once loaded.
+ * puts the image's own setting back once loaded, unless a script turned it
+ * on.
  */
 const ownClones = [
   `  (Smalltalk globals at: #IceLibgitRepository ifAbsent: [ nil ]) ifNotNil: [ :class |`,
@@ -126,13 +132,18 @@ ${failureWriter("status", "      ")}
  * - its local directory and package cache, which may name the directory
  *   copied, are reset;
  * - repositories whose clone was copied, with its `.git` directory, are
- *   pointed at the copy's; the others are kept as the image had them, a
- *   clone the user's images share or one with no clone on this machine, and
- *   the status counts them (`repositories.elsewhere`, `repositories.missing`);
- *   one named `attaches`, which is attached once started, is forgotten, its
- *   clone named for PLexus to delete when the copy holds it;
+ *   pointed at the copy's, and the others in the directory copied, such as
+ *   a worktree's, are forgotten, so that the copy never writes the image
+ *   copied; those outside it are kept as the image had them, a clone the
+ *   user's images share or one with no clone on this machine, and the status
+ *   counts them (`repositories.elsewhere`, `repositories.missing`);
+ * - those of the checkout `attaches` names, which is attached once started,
+ *   by its name or one of its packages, are forgotten, their clone named for
+ *   PLexus to delete when the copy holds it;
+ * - those outside the copy are set aside while the pinned MCP loads, and
+ *   put back after;
  * - "share repositories between images" is off while MCP loads, and put
- *   back as the image had it;
+ *   back as the image had it unless a script turned it on;
  * - an MCP the image has is kept, its version said (`mcp.version`) where it
  *   says one, but refused before 2.0.0, which never says the port it serves
  *   on; an image without MCP gets the pinned release, its new clones
@@ -143,6 +154,9 @@ function copyScript(source: Extract<PrepareSource, { kind: "copy" }>): string {
     source.script === undefined
       ? [
           `  (Smalltalk globals includesKey: #MCP) ifFalse: [`,
+          `    (Smalltalk globals at: #IceRepository ifAbsent: [ nil ]) ifNotNil: [ :class |`,
+          `      aside := class registry reject: [ :each | (placeOf value: each) isNil or: [ inside value: (placeOf value: each) ] ].`,
+          `      aside do: [ :each | class registry remove: each ifAbsent: [ ] ] ].`,
           pinLoad({ kind: "pin", ...source.pin }),
           `    loaded := true ].`,
         ].join("\n")
@@ -152,18 +166,27 @@ function copyScript(source: Extract<PrepareSource, { kind: "copy" }>): string {
       ? ""
       : [
           `  (Smalltalk globals at: #IceRepository ifAbsent: [ nil ]) ifNotNil: [ :class |`,
-          `    (class registry select: [ :each | each name = ${smalltalkString(source.attaches)} ]) do: [ :each |`,
+          `    | packages |`,
+          `    packages := #( ${source.attaches.packages.map(smalltalkString).join(" ")} ).`,
+          `    (class registry select: [ :each |`,
+          `      each name = ${smalltalkString(source.attaches.name)} or: [`,
+          `        ([ each workingCopy packageNames ] on: Error do: [ :error | #() ])`,
+          `          anySatisfy: [ :package | packages includes: package asString ] ] ]) do: [ :each |`,
           `      class registry remove: each ifAbsent: [ ].`,
-          `      ([ each location ] on: Error do: [ :error | nil ]) ifNotNil: [ :place |`,
-          `        (here contains: place asFileReference) ifTrue: [ clones add: place asFileReference fullName ] ] ] ].`,
+          `      (placeOf value: each) ifNotNil: [ :place |`,
+          `        (here contains: place) ifTrue: [ clones add: place fullName ] ] ] ].`,
         ].join("\n");
   return `"Written by PLexus to prepare this copy of another image. Do not edit."
-| dir status repositoriesBefore clones here sources loaded shared elsewhere missing |
+| dir status repositoriesBefore clones here sources loaded shared aside placeOf inside elsewhere missing |
 dir := FileLocator imageDirectory asFileReference / 'plexus'.
 dir ensureCreateDirectory.
 status := dir / 'prepare-status.properties'.
 clones := OrderedCollection new.
 loaded := false.
+aside := #().
+placeOf := [ :repository |
+  [ repository location ifNotNil: [ :place | place asFileReference ] ] on: Error do: [ :error | nil ] ].
+inside := [ :location | location = here or: [ here contains: location ] ].
 elsewhere := 0.
 missing := 0.
 [
@@ -183,14 +206,14 @@ ${ownClones}
   (Smalltalk globals at: #IceRepository ifAbsent: [ nil ]) ifNotNil: [ :class |
     class registry copy do: [ :each |
       | location copied target |
-      location := [ each location ifNotNil: [ :place | place asFileReference ] ]
-        on: Error do: [ :error | nil ].
-      location ifNotNil: [
-        copied := sources detect: [ :one | one = location or: [ one contains: location ] ] ifNone: [ nil ].
-        target := copied ifNotNil: [ here resolve: (location relativeTo: copied) ].
-        (target notNil and: [ (target / '.git') isDirectory ]) ifTrue: [ each location: target ] ] ] ].
+      location := placeOf value: each.
+      copied := location ifNotNil: [ sources detect: [ :one | one = location or: [ one contains: location ] ] ifNone: [ nil ] ].
+      copied ifNotNil: [
+        target := here resolve: (location relativeTo: copied).
+        (target / '.git') isDirectory
+          ifTrue: [ each location: target ]
+          ifFalse: [ class registry remove: each ifAbsent: [ ] ] ] ] ].
 ${attaches}
-${countOutside}
   repositoriesBefore := (Smalltalk globals at: #IceRepository ifAbsent: [ nil ])
     ifNil: [ #() ] ifNotNil: [ :class | class registry copy ].
   (Smalltalk globals includesKey: #MCP) ifTrue: [
@@ -209,7 +232,11 @@ ${load}
   loaded ifTrue: [
 ${forgetNewClones}
     ].
-  shared ifNotNil: [ (Smalltalk globals at: #IceLibgitRepository) shareRepositoriesBetweenImages: shared ].
+${restoreAside}
+  shared ifNotNil: [
+    (Smalltalk globals at: #IceLibgitRepository) shareRepositoriesBetweenImages
+      ifFalse: [ (Smalltalk globals at: #IceLibgitRepository) shareRepositoriesBetweenImages: shared ] ].
+${countOutside}
   status ensureDelete.
   status writeStreamDo: [ :stream |
 ${statusLines}
@@ -233,6 +260,19 @@ const httpsClones = [
 ].join("\n");
 
 /**
+ * Puts back the repositories set aside while the pinned MCP loaded, after its
+ * new clones are forgotten: Metacello takes a registered repository of a
+ * project's name for that project, and checks the version it loads out in
+ * its clone, which must not be one outside the copy. One whose name a
+ * repository registered meanwhile has stays out.
+ */
+const restoreAside = [
+  `  (Smalltalk globals at: #IceRepository ifAbsent: [ nil ]) ifNotNil: [ :class |`,
+  `    aside do: [ :each |`,
+  `      (class registry anySatisfy: [ :one | one name = each name ]) ifFalse: [ class registry add: each ] ] ].`,
+].join("\n");
+
+/**
  * Counts the repositories the copy keeps whose location is outside it: those
  * whose clone is there on this machine, which other images may write too,
  * and those with none there, such as a CI's, which Iceberg can repair and the
@@ -242,13 +282,11 @@ const httpsClones = [
 const countOutside = [
   `  (Smalltalk globals at: #IceRepository ifAbsent: [ nil ]) ifNotNil: [ :class |`,
   `    class registry do: [ :each |`,
-  `      | location |`,
-  `      location := [ each location ifNotNil: [ :place | place asFileReference ] ]`,
-  `        on: Error do: [ :error | nil ].`,
-  `      (location notNil and: [ (here contains: location) not ]) ifTrue: [`,
-  `        location isDirectory`,
-  `          ifTrue: [ elsewhere := elsewhere + 1 ]`,
-  `          ifFalse: [ missing := missing + 1 ] ] ] ].`,
+  `      (placeOf value: each) ifNotNil: [ :location |`,
+  `        (inside value: location) ifFalse: [`,
+  `          location isDirectory`,
+  `            ifTrue: [ elsewhere := elsewhere + 1 ]`,
+  `            ifFalse: [ missing := missing + 1 ] ] ] ] ].`,
 ].join("\n");
 
 const forgetNewClones = [

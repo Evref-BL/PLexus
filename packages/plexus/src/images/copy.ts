@@ -158,8 +158,36 @@ function prepareCopy(
     sources: [...new Set([source.givenDir, source.dir])],
     pin: { version: defaultPharoMcpVersion, ...(telemetry ? { telemetry: true } : {}) },
     ...(options.script === undefined ? {} : { script: options.script }),
-    ...(options.attaches === undefined ? {} : { attaches: options.attaches }),
+    ...(options.attaches === undefined ? {} : { attaches: attachedCheckout(options.attaches) }),
   });
+}
+
+/**
+ * The checkout a copy attaches once started: the repository name it takes,
+ * its directory's as Iceberg names a clone, and the Tonel packages of its
+ * source directory, the one its `.project` names, else its root.
+ */
+function attachedCheckout(checkout: string): { name: string; packages: string[] } {
+  const root = path.resolve(checkout);
+  let source = "";
+  try {
+    const project = fs.readFileSync(path.join(root, ".project"), "utf8");
+    source = /'srcDirectory'\s*:\s*'((?:[^']|'')*)'/.exec(project)?.[1]?.replaceAll("''", "'") ?? "";
+  } catch {
+    // No .project: the packages are at the root.
+  }
+  const directory = path.join(root, source);
+  let packages: string[] = [];
+  try {
+    packages = fs
+      .readdirSync(directory, { withFileTypes: true })
+      .filter((each) => each.isDirectory() && isFile(path.join(directory, each.name, "package.st")))
+      .map((each) => each.name)
+      .sort();
+  } catch {
+    // No source directory: the name alone says which repository it replaces.
+  }
+  return { name: path.basename(root), packages };
 }
 
 /**

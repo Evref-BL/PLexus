@@ -140,10 +140,11 @@ projects clone private repositories over SSH sets `#scpUrl` back.
 
 An image runs the user's stored Pharo settings and startup scripts at every
 start, as any Pharo does: a proxy, credentials or Iceberg's "Share
-repositories between images" set there apply to it. Only the build of a
-base turns sharing off before anything clones, since every image of its
-template copies it: the MCP it clones is never registered in the clones the
-user's own images share.
+repositories between images" set there apply to it. Only the loads PLexus
+runs turn sharing off before anything clones, a base's, a `--script`
+build's and a copy's, so that what they clone is never registered in the
+clones the user's own images share; every image of a template copies its
+base.
 
 With `--script`, the image is built from the template and the script is filed
 in once instead, which is how an image gets MCP from a checkout or an older
@@ -179,12 +180,17 @@ saved.
 - **In the copy**, before it is saved: the servers the image was saved
   running are stopped, so the copy never serves on its ports; its local
   directory and package cache are its own; repositories whose clone was
-  copied point at the copy's clone, and the others stay as the image had
-  them: a clone other images may use too, or a location with no clone on
-  this machine, such as a CI's, which Iceberg can repair and scripts bind.
-  The answer says how many point outside the copy. A repository named like
-  the checkout `image_create` attaches is forgotten, so the checkout takes
-  its place. Sharing is off while MCP loads, and as the image had it after.
+  copied point at the copy's clone, and the others in the directory copied,
+  such as a worktree's, are forgotten. Those outside it stay as the image
+  had them: a clone other images may use too, or a location with no clone
+  on this machine, such as a CI's, which Iceberg can repair and scripts
+  bind. The answer says how many point outside the copy. A repository of
+  the checkout `image_create` attaches, by its directory's name or holding
+  one of its packages, is forgotten, so the checkout takes its place.
+  While the pinned MCP loads, the repositories outside the copy are set
+  aside, so that the load never checks code out in their clones, and
+  sharing is off; both are put back after, unless a script turned sharing
+  on.
 - **MCP**: an MCP the image has is kept, and recorded with its version when
   it says one; the answer warns when it is not the pinned release. One older
   than 2.0.0, which never says the port it serves on, is refused. An image

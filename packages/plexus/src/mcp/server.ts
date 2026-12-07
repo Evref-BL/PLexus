@@ -1320,7 +1320,7 @@ async function answerImageTool(
         ...(args.template === undefined ? {} : { template: args.template as string }),
         ...(args.category === undefined ? {} : { category: args.category as string }),
         ...(args.from === undefined ? {} : { from: args.from as string }),
-        ...(checkout === undefined ? {} : { attaches: checkoutRepository(checkout) }),
+        ...(checkout === undefined ? {} : { attaches: checkout }),
         ...(args.disposable === true ? { disposable: true } : {}),
         ...(args.fresh === true ? { fresh: true } : {}),
       });
