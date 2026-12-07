@@ -69,6 +69,7 @@ export async function create(
     return {
       ...describe(context, files, []),
       ...(copied.sourceRunning ? { sourceRunning: true as const } : {}),
+      ...(copied.repositories === undefined ? {} : { repositories: copied.repositories }),
       fromBase: false,
       seconds: Math.round((context.now() - startedAt) / 100) / 10,
     };

@@ -341,6 +341,20 @@ describe("image_create, image_start, image_stop and image_delete", () => {
     expect(created(row("new", { from: "/i/N/N.image", mcp: { source: "image", version: defaultPharoMcpVersion } })).warnings).toEqual([]);
   });
 
+  it("says how many repositories a copy kept whose clone is outside it, and nothing when there are none", () => {
+    const copy = (repositories: { elsewhere: number; missing: number }) =>
+      created({ ...row("moose", { from: "/i/M/M.image", mcp: pinned }), repositories }, {}, { started: true }).summary;
+    const head = `Created image moose as a copy of /i/M/M.image, with MCP ${defaultPharoMcpVersion} loaded.`;
+    expect(copy({ elsewhere: 3, missing: 58 })).toBe(
+      `${head} It keeps 61 Iceberg repositories whose clone is outside it: 3 elsewhere on this machine, which other images may write too, and 58 with none on this machine.`,
+    );
+    expect(copy({ elsewhere: 1, missing: 0 })).toBe(
+      `${head} It keeps 1 Iceberg repository whose clone is elsewhere on this machine, which other images may write too.`,
+    );
+    expect(copy({ elsewhere: 0, missing: 61 })).toBe(`${head} It keeps 61 Iceberg repositories with no clone on this machine.`);
+    expect(copy({ elsewhere: 0, missing: 0 })).toBe(head);
+  });
+
   it("says why a copy records nothing, and what makes it, by where its MCP came from", () => {
     const enrolled = { enrolled: true };
     expect(render(created(row("work", { from: "/i/W/W.image", mcp: { source: "image", version: "4.3.0" }, telemetry: { on: false, reason: "no-backend" } }), enrolled))).toContain(

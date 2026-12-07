@@ -32,7 +32,8 @@ export async function createFromTemplate(
  * failed, when it did: the image's own report first, since it names the
  * Smalltalk error, then the VM's. Why the image refused to be prepared, when
  * it did. Otherwise whether MCP has its OpenTelemetry backend, as the image
- * said, once the clones it forgot are deleted.
+ * said, once the clones it forgot are deleted, and for a copy the
+ * repositories it kept whose clone is outside it.
  */
 export async function prepare(
   context: ImagesContext,
@@ -40,7 +41,13 @@ export async function prepare(
   source: PrepareSource,
 ): Promise<
   | { failure: string }
-  | { failure?: undefined; refused?: string; telemetry?: boolean; mcp?: { loaded: boolean; version?: string } }
+  | {
+      failure?: undefined;
+      refused?: string;
+      telemetry?: boolean;
+      mcp?: { loaded: boolean; version?: string };
+      repositories?: KeptRepositories;
+    }
 > {
   fs.mkdirSync(files.plexusDir, { recursive: true });
   fs.rmSync(files.prepareStatus, { force: true });
@@ -70,6 +77,7 @@ export async function prepare(
               ...(status["mcp.version"] ? { version: status["mcp.version"] } : {}),
             },
           }),
+      ...repositoriesOf(status),
     };
   }
 
@@ -87,6 +95,19 @@ export async function prepare(
       : ["The preparation ended without saying whether MCP loaded.", ...launchOutputTail(result)]),
   ].join("\n");
   return { failure };
+}
+
+/** The repositories a copy kept whose clone is outside it: elsewhere on this machine, or nowhere here. */
+export interface KeptRepositories {
+  elsewhere: number;
+  missing: number;
+}
+
+function repositoriesOf(status: Record<string, string>): { repositories?: KeptRepositories } {
+  const count = (value: string | undefined) => (value !== undefined && /^\d+$/.test(value) ? Number(value) : undefined);
+  const elsewhere = count(status["repositories.elsewhere"]);
+  const missing = count(status["repositories.missing"]);
+  return elsewhere === undefined || missing === undefined ? {} : { repositories: { elsewhere, missing } };
 }
 
 /**

@@ -139,12 +139,11 @@ needs no credentials for; the image keeps that setting. An image whose
 projects clone private repositories over SSH sets `#scpUrl` back.
 
 An image runs the user's stored Pharo settings and startup scripts at every
-start, as any Pharo does: a proxy or credentials set there apply to it. One
-does not: whatever the settings say, a build and every start turn off
-Iceberg's "Share repositories between images" before anything clones, so an
-image never clones into, or checks out in, the clones the user's own images
-share. A script that wants them shared turns it on again with
-`--every-start`.
+start, as any Pharo does: a proxy, credentials or Iceberg's "Share
+repositories between images" set there apply to it. Only the build of a
+base turns sharing off before anything clones, since every image of its
+template copies it: the MCP it clones is never registered in the clones the
+user's own images share.
 
 With `--script`, the image is built from the template and the script is filed
 in once instead, which is how an image gets MCP from a checkout or an older
@@ -180,9 +179,12 @@ saved.
 - **In the copy**, before it is saved: the servers the image was saved
   running are stopped, so the copy never serves on its ports; its local
   directory and package cache are its own; repositories whose clone was
-  copied point at the copy's clone, and the others, which other images may
-  use, are forgotten. A repository named like the checkout `image_create`
-  attaches is forgotten too, so the checkout takes its place.
+  copied point at the copy's clone, and the others stay as the image had
+  them: a clone other images may use too, or a location with no clone on
+  this machine, such as a CI's, which Iceberg can repair and scripts bind.
+  The answer says how many point outside the copy. A repository named like
+  the checkout `image_create` attaches is forgotten, so the checkout takes
+  its place. Sharing is off while MCP loads, and as the image had it after.
 - **MCP**: an MCP the image has is kept, and recorded with its version when
   it says one; the answer warns when it is not the pinned release. One older
   than 2.0.0, which never says the port it serves on, is refused. An image

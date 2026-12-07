@@ -111,6 +111,12 @@ export type CreateResult = ImageInfo & {
   olderBuild?: string;
   /** For a copy: a VM ran the image copied, so the copy holds what it last saved. */
   sourceRunning?: true;
+  /**
+   * For a copy: the Iceberg repositories it kept whose clone is outside it,
+   * elsewhere on this machine, which other images may write too, or with
+   * none here.
+   */
+  repositories?: { elsewhere: number; missing: number };
 };
 
 /** The time range `Images.logs` reads: either end left out is open. */
@@ -207,8 +213,8 @@ export interface CreateOptions {
    * An image to copy instead of a template: the path of its image file or of
    * the directory holding it, such as a Pharo Launcher image, or the name of
    * an image of this scope. The copy keeps an MCP the image has, and gets the
-   * pinned one otherwise; the image copied is only read. Takes no template,
-   * category or `fresh`.
+   * pinned one otherwise, and keeps its Iceberg repositories; the image copied
+   * is only read. Takes no template, category or `fresh`.
    */
   from?: string;
   /**

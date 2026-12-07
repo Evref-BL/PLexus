@@ -332,6 +332,7 @@ export function created(
   result: Pick<ImageInfo, "name" | "mcp" | "telemetry" | "disposable" | "template" | "from"> & {
     olderBuild?: string;
     sourceRunning?: true;
+    repositories?: { elsewhere: number; missing: number };
   },
   enrollment: Enrollment = {},
   how: { template?: string; started?: boolean } = {},
@@ -348,7 +349,7 @@ export function created(
       ...(result.from !== undefined && result.mcp?.source === "pin" ? { loadedMcp: result.mcp.version } : {}),
       ...(how.started === true ? { started: true } : {}),
       ...(result.disposable === true ? { disposable: true } : {}),
-    }),
+    }) + (result.repositories === undefined ? "" : texts.keptRepositories(result.repositories)),
     fields: said.fields,
     warnings: [
       ...(result.sourceRunning === true && result.from !== undefined ? [texts.copiedWhileRunning(result.from)] : []),

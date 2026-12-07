@@ -124,6 +124,15 @@ describe("create from another image", () => {
     expect(prepared.script()).toContain("each name = 'my-project'");
   });
 
+  it("answers how many repositories the copy kept whose clone is outside it, as its preparation counted them", async () => {
+    const { launcher, context } = setup();
+    preparing(launcher, "mcp.loaded=false\rrepositories.elsewhere=3\rrepositories.missing=58\r");
+    expect((await create(context, "moose", { from: launcherImage("Moose") })).repositories).toEqual({ elsewhere: 3, missing: 58 });
+
+    preparing(launcher, "mcp.loaded=false\r");
+    expect(await create(context, "older", { from: launcherImage("Older") })).not.toHaveProperty("repositories");
+  });
+
   it("records the pinned MCP it loaded into an image that had none", async () => {
     const { home, launcher, context } = setup();
     preparing(launcher, "telemetry=off\rmcp.loaded=true\r");

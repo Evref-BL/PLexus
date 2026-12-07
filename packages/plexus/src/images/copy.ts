@@ -18,7 +18,7 @@ import { moveIntoStore, renameImage } from "./bases.js";
 import { claimContent } from "./claims.js";
 import type { ImagesContext } from "./context.js";
 import { canonicalPath, diskName } from "./names.js";
-import { prepare } from "./prepare.js";
+import { prepare, type KeptRepositories } from "./prepare.js";
 import {
   exists,
   imageFiles,
@@ -58,14 +58,15 @@ const oldestPharo = 10;
 /**
  * Copy the image `from` names into the store as `files`, then prepare it
  * there: its clones made its own, MCP kept or loaded, saved. Whether a VM ran
- * the image copied, whose last save the copy then holds.
+ * the image copied, whose last save the copy then holds, and the repositories
+ * it kept whose clone is outside the copy.
  */
 export async function createFromImage(
   context: ImagesContext,
   files: ImageFiles,
   from: string,
   options: { script?: string; everyStart: boolean; disposable: boolean; attaches?: string },
-): Promise<{ sourceRunning: boolean }> {
+): Promise<{ sourceRunning: boolean; repositories?: KeptRepositories }> {
   const source = sourceOf(context, from);
   checkCopiable(source);
   const sourceRunning = await context.launcher().runsImageFile(source.imagePath);
@@ -112,11 +113,11 @@ export async function createFromImage(
       fs.writeFileSync(files.onStart, `${options.script}\n`, "utf8");
     }
     fs.rmSync(files.building, { force: true });
+    return { sourceRunning, ...(prepared.repositories === undefined ? {} : { repositories: prepared.repositories }) };
   } catch (error) {
     removeDirectory(context.home, files.dir);
     throw error;
   }
-  return { sourceRunning };
 }
 
 /**

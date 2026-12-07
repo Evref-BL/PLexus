@@ -254,7 +254,7 @@ export const imageTools: Tool[] = [
         from: {
           type: "string",
           description:
-            "An image to copy instead of a template, such as one the user made with Pharo Launcher: its .image file or the directory holding it, or the name of an image of this project. The copy keeps an MCP the image has; the image copied is only read.",
+            "An image to copy instead of a template, such as one the user made with Pharo Launcher: its .image file or the directory holding it, or the name of an image of this project. The copy keeps an MCP the image has, and its Iceberg repositories; the image copied is only read.",
         },
         category: {
           type: "string",

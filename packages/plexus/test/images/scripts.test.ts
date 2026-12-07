@@ -79,16 +79,46 @@ describe("the preparation of a copy", () => {
       ...(more.attaches === undefined ? {} : { attaches: more.attaches }),
     });
 
-  it("points the clones of the directory copied at the copy's, as given or as its real path, and forgets the others", () => {
+  it("points the clones of the directory copied at the copy's, as given or as its real path, and keeps the others as they were", () => {
     const source = copy();
     expect(source).toContain("sources := { '/images/It''s' asFileReference. '/private/images/It''s' asFileReference }.");
     expect(source).toContain("copied := sources detect: [ :one | one = location or: [ one contains: location ] ] ifNone: [ nil ].");
     expect(source).toContain("target := copied ifNotNil: [ here resolve: (location relativeTo: copied) ].");
-    // A clone left out of the copy, or one whose .git is another's, is forgotten rather than pointed at.
-    expect(source).toContain("(target notNil and: [ (target / '.git') isDirectory ])");
-    expect(source).toContain("ifTrue: [ each location: target ]");
-    expect(source).toContain("ifFalse: [ (here contains: location) ifFalse: [ class registry remove: each ifAbsent: [ ] ] ]");
+    // A clone left out of the copy, or one whose .git is another's, keeps its location rather than being pointed at.
+    expect(source).toContain("(target notNil and: [ (target / '.git') isDirectory ]) ifTrue: [ each location: target ] ] ] ].");
+    expect(source).not.toContain("registry remove: each ifAbsent: [ ] ] ]");
     expect(source.indexOf("class registry copy do: [ :each |")).toBeLessThan(source.indexOf("repositoriesBefore := "));
+  });
+
+  it("counts the repositories it kept whose clone is outside the copy, elsewhere or nowhere here, once the attached one is gone", () => {
+    const source = copy(undefined, { attaches: "it's-project" });
+    const order = [
+      "class registry copy do: [ :each |",
+      "each name = 'it''s-project'",
+      "(location notNil and: [ (here contains: location) not ]) ifTrue: [",
+      "location isDirectory",
+      "ifTrue: [ elsewhere := elsewhere + 1 ]",
+      "ifFalse: [ missing := missing + 1 ]",
+      "repositoriesBefore := ",
+      "stream nextPutAll: 'repositories.elsewhere='; nextPutAll: elsewhere printString; cr.",
+      "stream nextPutAll: 'repositories.missing='; nextPutAll: missing printString; cr.",
+    ].map((part) => source.indexOf(part));
+    expect(order.every((index) => index >= 0)).toBe(true);
+    expect([...order].sort((left, right) => left - right)).toEqual(order);
+  });
+
+  it("turns sharing off only while MCP loads, and puts the image's own setting back before it saves", () => {
+    const source = copy();
+    const order = [
+      "shared := (Smalltalk globals at: #IceLibgitRepository ifAbsent: [ nil ]) ifNotNil: [ :class |",
+      "(class respondsTo: #shareRepositoriesBetweenImages) ifTrue: [ class shareRepositoriesBetweenImages ] ].",
+      "shareRepositoriesBetweenImages: false",
+      "Metacello new",
+      "shared ifNotNil: [ (Smalltalk globals at: #IceLibgitRepository) shareRepositoriesBetweenImages: shared ].",
+      "Smalltalk snapshot: true andQuit: true",
+    ].map((part) => source.indexOf(part));
+    expect(order.every((index) => index >= 0)).toBe(true);
+    expect([...order].sort((left, right) => left - right)).toEqual(order);
   });
 
   it("stops the servers saved running, and makes the local directory and package cache the copy's, before anything else", () => {
@@ -163,13 +193,9 @@ describe("the user's stored settings", () => {
     }
   });
 
-  it("cannot make a started image clone there either, and an every-start script may share again", () => {
-    const startScript = startScriptFor();
-    const setting = startScript.indexOf(off);
-
-    expect(setting).toBeGreaterThan(startScript.indexOf("[\n"));
-    expect(setting).toBeLessThan(startScript.indexOf("(dir / 'on-start') exists"));
-    expect(startScriptFor({ telemetry: true })).toContain(off);
+  it("leave a started image sharing repositories when they say so", () => {
+    expect(startScriptFor()).not.toContain("shareRepositoriesBetweenImages");
+    expect(startScriptFor({ telemetry: true })).not.toContain("shareRepositoriesBetweenImages");
   });
 });
 
