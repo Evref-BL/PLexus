@@ -220,9 +220,10 @@ export interface CreateOptions {
   /**
    * For a copy: the directory of a checkout attached to it once started,
    * such as the project's. A repository the image copied has registered
-   * under the checkout's directory name, or holding one of its packages, is
-   * forgotten in the copy, and its clone there deleted, so that the attach
-   * takes its place.
+   * under the checkout's directory name is forgotten in the copy, so that
+   * the attach takes its place, and one holding one of its packages under
+   * another name is kept with no location; the clone of either in the copy
+   * is deleted.
    */
   attaches?: string;
   /** Filed in instead of loading the pinned MCP; relative to the working directory. */

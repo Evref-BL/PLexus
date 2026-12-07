@@ -179,16 +179,19 @@ saved.
   so. One saved while it was copied is refused, and nothing is kept.
 - **In the copy**, before it is saved: the servers the image was saved
   running are stopped, so the copy never serves on its ports; its local
-  directory and package cache are its own; repositories whose clone was
-  copied point at the copy's clone, and the others in the directory copied,
-  such as a worktree's, are forgotten. Those outside it stay as the image
-  had them: a clone other images may use too, or a location with no clone
-  on this machine, such as a CI's, which Iceberg can repair and scripts
-  bind. The answer says how many point outside the copy. A repository of
-  the checkout `image_create` attaches, by its directory's name or holding
-  one of its packages, is forgotten, so the checkout takes its place.
-  While the pinned MCP loads, the repositories outside the copy are set
-  aside, so that the load never checks code out in their clones, and
+  directory and package cache are its own. Every repository stays
+  registered: one whose clone was copied points at the copy's clone, and
+  the others in the directory copied, such as a worktree's, lose their
+  location, as Iceberg shows a local repository missing, so the copy never
+  writes the image copied. Those outside it stay as the image had them: a
+  clone other images may use too, or a location with no clone on this
+  machine, such as a CI's, which Iceberg can repair and scripts bind. The
+  answer says how many point outside the copy. Of the checkout
+  `image_create` attaches, a repository of its directory's name is
+  forgotten, as the attach takes its place, and one holding one of its
+  packages under another name loses its location. While the pinned MCP
+  loads, the repositories not in the copy are set aside, so that the load
+  never checks code out in their clones nor forgets one with no clone, and
   sharing is off; both are put back after, unless a script turned sharing
   on.
 - **MCP**: an MCP the image has is kept, and recorded with its version when

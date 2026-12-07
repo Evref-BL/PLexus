@@ -84,7 +84,7 @@ describe("the preparation of a copy", () => {
     expect([...order].sort((left, right) => left - right)).toEqual(order);
   };
 
-  it("points the clones of the directory copied at the copy's, as given or as its real path, and forgets the others there", () => {
+  it("points the clones of the directory copied at the copy's, as given or as its real path, and keeps the others there with no location", () => {
     const source = copy();
     expect(source).toContain("sources := { '/images/It''s' asFileReference. '/private/images/It''s' asFileReference }.");
     inOrder(source, [
@@ -94,38 +94,42 @@ describe("the preparation of a copy", () => {
       // A clone left out of the copy, or a worktree whose .git is another's, would have the copy write the image copied.
       "(target / '.git') isDirectory",
       "ifTrue: [ each location: target ]",
-      "ifFalse: [ class registry remove: each ifAbsent: [ ] ] ] ] ].",
+      "ifFalse: [ each location: nil ] ] ] ].",
       "repositoriesBefore := ",
     ]);
   });
 
-  it("forgets the repositories of the checkout attached once started, by its name or one of its packages, and names their clone in the copy to delete", () => {
+  it("forgets the repository named like the checkout attached once started, keeps one holding its packages with no location, and names their clone in the copy to delete", () => {
     expect(copy()).not.toContain("each name =");
     const source = copy(undefined, { attaches: { name: "it's-project", packages: ["It's-Core", "It's-Tests"] } });
     inOrder(source, [
       "class registry copy do: [ :each |",
       "packages := #( 'It''s-Core' 'It''s-Tests' ).",
-      "each name = 'it''s-project' or: [",
+      "named := each name = 'it''s-project'.",
       "([ each workingCopy packageNames ] on: Error do: [ :error | #() ])",
-      "anySatisfy: [ :package | packages includes: package asString ] ] ]) do: [ :each |",
-      "class registry remove: each ifAbsent: [ ].",
-      "(here contains: place) ifTrue: [ clones add: place fullName ]",
+      "anySatisfy: [ :package | packages includes: package asString ] ]) ifTrue: [",
+      "(here contains: place) ifTrue: [ clones add: place fullName ] ].",
+      "ifTrue: [ class registry remove: each ifAbsent: [ ] ]\n          ifFalse: [ each location: nil ] ] ] ].",
       "repositoriesBefore := ",
     ]);
     expect(copy(undefined, { attaches: { name: "bare", packages: [] } })).toContain("packages := #(  ).");
   });
 
-  it("sets the repositories outside the copy aside while the pinned MCP loads, and puts them back once its clones are forgotten", () => {
+  it("sets the repositories not in the copy aside while the pinned MCP loads, and puts them back in their order once its clones are forgotten", () => {
     inOrder(copy(), [
       "aside := #().",
       "inside := [ :location | location = here or: [ here contains: location ] ].",
       "(Smalltalk globals includesKey: #MCP) ifFalse: [",
-      "aside := class registry reject: [ :each | (placeOf value: each) isNil or: [ inside value: (placeOf value: each) ] ].",
+      "order := class registry copy.",
+      // One with no location too: Metacello forgets one of a project's name that has no clone.
+      "aside := order reject: [ :each | (placeOf value: each) ifNil: [ false ] ifNotNil: [ :location | inside value: location ] ].",
       "aside do: [ :each | class registry remove: each ifAbsent: [ ] ] ].",
       "Metacello new",
       "loaded := true ].",
       "(class registry reject: [ :each | repositoriesBefore includes: each ]) do: [ :each |",
-      "(class registry anySatisfy: [ :one | one name = each name ]) ifFalse: [ class registry add: each ] ] ].",
+      "class registry removeAll: now.",
+      "(order select: [ :each | (aside includes: each) or: [ now includes: each ] ]) do: [ :each | class registry add: each ].",
+      "(now reject: [ :each | order includes: each ]) do: [ :each | class registry add: each ] ] ].",
       "Smalltalk snapshot: true andQuit: true",
     ]);
     // A script loads what it says, with the repositories the image has.
@@ -136,7 +140,7 @@ describe("the preparation of a copy", () => {
     inOrder(copy(undefined, { attaches: { name: "it's-project", packages: [] } }), [
       "each name = 'it''s-project'",
       "Metacello new",
-      "class registry add: each",
+      "class registry removeAll: now.",
       "(placeOf value: each) ifNotNil: [ :location |",
       "(inside value: location) ifFalse: [",
       "location isDirectory",
