@@ -19,6 +19,8 @@ function harness(env: NodeJS.ProcessEnv = {}, stdin = "") {
       return [];
     },
     answering: () => undefined,
+    used: () => undefined,
+    useEnded: () => undefined,
     endpoint: async (name) => {
       if (name === "stopped") {
         throw new PlexusError("not-running", "Image stopped is not running.");

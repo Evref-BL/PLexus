@@ -20,6 +20,7 @@ import * as texts from "../../src/answers/texts.js";
 import { defaultPharoMcpVersion } from "../../src/config/pharoMcpVersion.js";
 import { PlexusError } from "../../src/errors.js";
 import { scopeOfProject } from "../../src/images/names.js";
+import type { SessionUse } from "../../src/images/sessions.js";
 import { callWaitMs } from "../../src/forward/index.js";
 import {
   createPlexusMcpServer,
@@ -33,7 +34,7 @@ import {
   type PlexusMcpServerOptions,
 } from "../../src/mcp/server.js";
 import { sessionOf, withTraceContext } from "../../src/telemetry/trace.js";
-import type { CreateOptions, Endpoint, ImageInfo, StartOptions, StopOptions } from "../../src/types.js";
+import type { CreateOptions, Endpoint, ImageInfo, ImageSession, StartOptions, StopOptions } from "../../src/types.js";
 
 /** Records what each test's spans are, through an SDK registered as an application registers one. */
 function recordSpans(): { exporter: InMemorySpanExporter; end(): void } {
@@ -72,6 +73,11 @@ function row(
     ...(running && state.port === undefined && state.problem !== undefined ? { endpointProblem: state.problem } : {}),
     ...state.fields,
   };
+}
+
+/** The store takes names that differ only in case for one. */
+function sameName(left: string, right: string): boolean {
+  return left.toLowerCase() === right.toLowerCase();
 }
 
 class FakeImages implements ImagesApi {
@@ -118,7 +124,7 @@ class FakeImages implements ImagesApi {
     if (name === "broken") {
       throw new PlexusError("start-failed", "Image broken exited during start.");
     }
-    if (this.rows.some((each) => each.name === name && each.state === "running")) {
+    if (this.rows.some((each) => sameName(each.name, name) && each.state === "running")) {
       return { name, pids: [100], endpoint: { url: "http://127.0.0.1:7001/", pid: 100 }, display: "headless" as const, seconds: 0, alreadyRunning: true as const };
     }
     await this.beforeLaunch;
@@ -167,6 +173,30 @@ class FakeImages implements ImagesApi {
     this.calls.push(["answering", name]);
     return this.known !== undefined && (name === undefined || name === this.known.name) ? this.known : undefined;
   }
+
+  /** The uses recorded, and those ended, by image and session. */
+  readonly uses: Array<[string, SessionUse]> = [];
+  readonly usesEnded: Array<[string, string]> = [];
+
+  used(name: string, use: SessionUse) {
+    this.uses.push([name, use]);
+    const now = new Date().toISOString();
+    this.rows = this.rows.map((each) =>
+      sameName(each.name, name)
+        ? {
+            ...each,
+            sessions: [
+              { ...each.sessions?.find(({ id }) => id === use.id), ...use, firstUsed: now, lastUsed: now, pid: 1 },
+              ...(each.sessions ?? []).filter(({ id }) => id !== use.id),
+            ],
+          }
+        : each,
+    );
+  }
+
+  useEnded(name: string, id: string) {
+    this.usesEnded.push([name, id]);
+  }
 }
 
 function tool(name: string, properties: Record<string, object> = {}, required: string[] = []): Tool {
@@ -187,6 +217,7 @@ async function connect(
   }),
   extra: Partial<PlexusMcpServerOptions> = {},
   launches = new Launches(() => undefined),
+  host = "test",
 ) {
   const forwarded: Forwarded[] = [];
   const listened: Listened[] = [];
@@ -211,7 +242,7 @@ async function connect(
       return answer(endpoint, name, args, options);
     },
   }, launches);
-  const client = new Client({ name: "test", version: "1.0.0" });
+  const client = new Client({ name: host, version: "1.0.0" });
   let listChanged = 0;
   const changes: unknown[] = [];
   client.setNotificationHandler("notifications/tools/list_changed", (notification) => {
@@ -305,9 +336,10 @@ describe("plexus mcp", () => {
     expect(tools.map((each) => each.name)).toEqual(imageToolNames);
     expect(client.getServerCapabilities()?.tools).toEqual({ listChanged: true });
     expect(client.getInstructions()).toContain("Search these tools for any Pharo, Smalltalk, Tonel or .st work.");
-    expect(client.getInstructions()).toContain("name the image in every call to its\ntools");
-    expect(client.getInstructions()).toContain("do not call, stop or delete it unless the user says so");
-    expect(client.getInstructions()).toContain("A checkout takes one writer too");
+    expect(client.getInstructions()).toContain("name the image in every call to its tools");
+    expect(client.getInstructions()).toContain("do\nnot call, stop or delete it unless the user says so");
+    expect(client.getInstructions()).toContain("session=another one that another live session uses");
+    expect(client.getInstructions()).toContain("A checkout takes one\nwriter too");
     expect(tools.find((each) => each.name === "image_start")?.description).toContain("An image already running is left as it is.");
     const imageStop = tools.find((each) => each.name === "image_stop")!;
     expect(imageStop.description).toContain("without saving");
@@ -672,8 +704,6 @@ describe("plexus mcp", () => {
     expect(textOf(await call("image_start", { image: "old" }))).toBe(
       ["Image old was already running. This session did not start it, so it may be another session's.", olderWarning].join("\n"),
     );
-    // Once started here, or met here already running, it is not said again.
-    expect(textOf(await call("image_start", { image: "old" }))).toBe(["Image old was already running.", olderWarning].join("\n"));
     expect(textOf(await call("image_stop", { image: "dev" }))).toBe("Stopped image dev; what it had not saved is lost.");
     expect(textOf(await call("image_stop", { image: "old", save: true }))).toBe("Saved and stopped image old.");
     expect(textOf(await call("image_delete", { image: "dev" }))).toBe("Deleted image dev and its files.");
@@ -1080,7 +1110,7 @@ describe("plexus mcp", () => {
       "Image old was already running. This session did not start it, so it may be another session's.",
     );
     expect(textOf(await call("image_start", { image: "old", display: "interactive" }))).toBe(
-      "Image old was already running. It runs without its window, which only a restart opens: image_stop with save: true, then image_start with display: interactive.",
+      "Image old was already running. This session did not start it, so it may be another session's. It runs without its window, which only a restart opens: image_stop with save: true, then image_start with display: interactive.",
     );
   });
 
@@ -1701,6 +1731,127 @@ describe("plexus mcp", () => {
     expect(await listChanged()).toBe(6);
     // Without an SDK there is no trace context to pass.
     expect(changes).toEqual(Array(6).fill(undefined));
+  });
+});
+
+describe("plexus mcp telling whose session uses an image", () => {
+  const codex = (session: string) => ({
+    threadId: `${session}-subagent`,
+    "x-codex-turn-metadata": { session_id: session, turn_id: "t" },
+  });
+  const other = (more: Partial<ImageSession> = {}): ImageSession => ({
+    id: "other-session",
+    host: { name: "claude-code", version: "2.1.341" },
+    firstUsed: "2026-12-16T08:00:00.000Z",
+    lastUsed: new Date(Date.now() - 5 * 60_000).toISOString(),
+    pid: 7,
+    ...more,
+  });
+
+  it("records a create, a start and a call of an image's tool, and nothing else", async () => {
+    const images = new FakeImages([row("dev", { port: 7001 })]);
+    const { call } = await connect(images, { "http://127.0.0.1:7001/": [tool("class_search")] }, undefined, {
+      project: "/work/shop",
+    });
+    await call("image_list");
+    await call("image_templates");
+    await call("class_search", { image: "dev" });
+    await call("image_create", { image: "new" });
+    await call("image_start", { image: "dev" });
+    await call("image_start", { image: "broken" });
+    await call("image_stop", { image: "dev" });
+
+    const [[, first]] = images.uses;
+    expect(first).toEqual({ id: first.id, host: { name: "test", version: "1.0.0" }, project: "/work/shop" });
+    expect(images.uses.map(([name, { id, created, started }]) => [name, id === first.id, { created, started }])).toEqual([
+      ["dev", true, {}],
+      ["new", true, { created: true }],
+      ["new", true, { started: true }],
+      ["dev", true, {}],
+    ]);
+  });
+
+  it("takes the session the host names: Codex's in each call, Claude Code's from its environment", async () => {
+    const env = { CLAUDE_CODE_SESSION_ID: "claude-session" };
+    const images = new FakeImages([row("dev", { port: 7001 })]);
+    const tools = { "http://127.0.0.1:7001/": [tool("class_search")] };
+    const { client, call } = await connect(images, tools, undefined, { env });
+    await client.callTool({ name: "class_search", arguments: {}, _meta: codex("codex-session") });
+    await client.callTool({ name: "class_search", arguments: {}, _meta: { threadId: "codex-thread" } });
+    // Another host started from Claude Code's shell inherits its variable.
+    await call("class_search");
+    const claude = await connect(images, tools, undefined, { env }, undefined, "claude-code");
+    await claude.call("class_search");
+
+    const ids = images.uses.map(([, use]) => use.id);
+    expect(ids).toEqual(["codex-session", "codex-thread", expect.stringMatching(/^[0-9a-f-]{36}$/), "claude-session"]);
+  });
+
+  it("marks the images the session that asks used, and those another live one uses", async () => {
+    const images = new FakeImages([
+      row("mine", { port: 7001 }),
+      row("theirs", { port: 7002, fields: { sessions: [other()] } }),
+      row("both", { port: 7003, fields: { sessions: [other()] } }),
+      row("ended", { port: 7004, fields: { sessions: [other({ pid: undefined })] } }),
+    ]);
+    const { call } = await connect(images);
+    await call("image_start", { image: "mine" });
+    expect(textOf(await call("image_start", { image: "both" }))).toContain(
+      "Another session (claude-code) last used it 5 min ago.",
+    );
+
+    const listed = textOf(await call("image_list"));
+    expect(listed).toMatch(/^ {2}mine .*session=this$/m);
+    expect(listed).toMatch(/^ {2}theirs .*session=another$/m);
+    expect(listed).toMatch(/^ {2}both .*session="this and another"$/m);
+    expect(listed).toMatch(/^ {2}ended$/m);
+    expect(textOf(await call("image_list", { image: "both" }))).toContain(
+      "sessions:\n  this one: last used it just now\n  claude-code other-session: last used it 5 min ago",
+    );
+  });
+
+  it("says of an image already running that this session did not start it, though it called it, whatever its case", async () => {
+    const images = new FakeImages([row("dev", { port: 7001 }), row("mine")]);
+    const { call } = await connect(images, { "http://127.0.0.1:7001/": [tool("class_search")] });
+    await call("class_search");
+    expect(textOf(await call("image_start", { image: "DEV" }))).toContain("This session did not start it");
+
+    await call("image_start", { image: "mine" });
+    images.rows = images.rows.map((each) => ({ ...each, ...row(each.name, { port: 7002 }), sessions: each.sessions }));
+    const again = textOf(await call("image_start", { image: "Mine" }));
+    expect(again).toContain("was already running");
+    expect(again).not.toContain("did not start it");
+  });
+
+  it("always says the sessions still running and the one that created the image, then the latest", async () => {
+    const ended = (id: string) => other({ id, lastUsed: new Date().toISOString(), pid: undefined });
+    const images = new FakeImages([
+      row("dev", {
+        port: 7001,
+        fields: { sessions: [..."abcdef"].map(ended).concat(other({ id: "live" }), other({ id: "maker", created: true, pid: undefined })) },
+      }),
+    ]);
+    const { call } = await connect(images);
+    const said = textOf(await call("image_list", { image: "dev" }));
+    expect([...said.matchAll(/^ {2}claude-code (\w+): (.*)$/gm)].map(([, id, what]) => [id, what])).toEqual([
+      ["a", "last used it just now, ended"],
+      ["b", "last used it just now, ended"],
+      ["c", "last used it just now, ended"],
+      ["live", "last used it 5 min ago"],
+      ["maker", "created it, last used it 5 min ago, ended"],
+    ]);
+    expect(said).toContain("\n  3 more, ended");
+  });
+
+  it("ends the uses of its sessions as it closes", async () => {
+    const images = new FakeImages([row("dev", { port: 7001 })]);
+    const { client } = await connect(images, { "http://127.0.0.1:7001/": [tool("class_search")] });
+    await client.callTool({ name: "class_search", arguments: {}, _meta: codex("one") });
+    await client.callTool({ name: "class_search", arguments: {}, _meta: codex("one") });
+    await client.callTool({ name: "class_search", arguments: {}, _meta: codex("two") });
+    expect(images.usesEnded).toEqual([]);
+    await client.close();
+    expect(images.usesEnded).toEqual([["dev", "one"], ["dev", "two"]]);
   });
 });
 

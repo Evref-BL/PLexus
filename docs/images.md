@@ -37,8 +37,9 @@
 
 An image keeps what PLexus knows about it in `<image>/plexus/`, which goes
 with it: how it was made, the script every start files in when it has one,
-where its running VM answers, and the claim a create or a start holds on it
-while at work.
+where its running VM answers, the claim a create or a start holds on it
+while at work, and the sessions that used it, as [MCP
+server](mcp-server.md#whose-session-uses-an-image) says.
 
 A create with a script builds the image under a name of its own and renames it
 in with its claim. While that create runs, start, stop and delete refuse the

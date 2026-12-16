@@ -99,6 +99,31 @@ export interface ImageInfo {
   imageBytes?: number;
   /** Its create made it disposable: every stop deletes it. */
   disposable?: true;
+  /**
+   * The sessions of agent hosts that used it through `plexus mcp`, the latest
+   * first. Absent when none did.
+   */
+  sessions?: ImageSession[];
+}
+
+/** A session of an agent host that created an image, started it or called its tools. */
+export interface ImageSession {
+  /** The id its host gives it, or one `plexus mcp` made for its process when the host gives none. */
+  id: string;
+  /** The host, as it names itself. */
+  host?: { name: string; version: string };
+  /** The directory of its project, when the server knows it. */
+  project?: string;
+  /** It created the image. */
+  created?: true;
+  /** It started the image, at least once. */
+  started?: true;
+  /** When it first used the image, as an ISO date and time. */
+  firstUsed: string;
+  /** When it last did. */
+  lastUsed: string;
+  /** The `plexus mcp` process serving it, while that runs. */
+  pid?: number;
 }
 
 /**

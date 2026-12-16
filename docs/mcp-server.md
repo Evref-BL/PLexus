@@ -110,3 +110,32 @@ forwarded call waits as long as the call's own time limit allows, and at least
 a minute; whatever the image answers, as a JSON body or an event stream,
 passes through as it is, and a call that gets no answer says what became of
 the image.
+
+## Whose session uses an image
+
+The server records, with each image, the sessions that create it, start it or
+call one of its tools:
+
+- `image_list` marks an image `session=this` when the session that asks used
+  it, `session=another` when another one that still runs did, and
+  `session="this and another"` when both did. A session's subagents are the
+  same session.
+- Named, an image says its latest sessions, and always those still running and
+  the one that created it: the host, the session's id, whether it created or
+  started the image, and when it last used it.
+- `image_start` on an image already running says when another session that still
+  runs last used it, and in which host.
+- `plexus image list` and the library's `list` give them all as `sessions`. A
+  session has a `pid` while its server runs.
+
+A session is the one its host names:
+
+- Codex names it in each call.
+- Claude Code names it as it starts the server. A session resumed is the same
+  one. After `/clear`, the server still has the session it started in.
+- For any other host, a session lasts as long as its server.
+
+The records are in `<image>/plexus/sessions/`: the session's id, the host's name
+and version, the project's directory, the server's pid and the times. They stay
+on the machine and go with the image. An image keeps its twenty latest
+sessions, and those still running.

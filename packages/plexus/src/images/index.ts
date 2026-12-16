@@ -21,6 +21,7 @@ import { deleteImage } from "./delete.js";
 import { endpointOf } from "./endpoint.js";
 import { answeringFromEndpoints, list, type Answering } from "./list.js";
 import { logs } from "./logs.js";
+import { endUse, recordUse, type SessionUse } from "./sessions.js";
 import { start } from "./start.js";
 import { stop } from "./stop.js";
 import { templates } from "./templates.js";
@@ -81,6 +82,24 @@ export class Images {
    */
   answering(name?: string): Answering | undefined {
     return answeringFromEndpoints(this.context, this.seen, name);
+  }
+
+  /**
+   * Records that a session this process serves uses the image.
+   *
+   * @internal `plexus mcp`'s, which serves one.
+   */
+  used(name: string, use: SessionUse): void {
+    recordUse(this.context, name, use);
+  }
+
+  /**
+   * Records that this process serves the session no more.
+   *
+   * @internal `plexus mcp`'s, as it closes.
+   */
+  useEnded(name: string, id: string): void {
+    endUse(this.context, name, id);
   }
 
   create(name: string, options: CreateOptions = {}): Promise<CreateResult> {

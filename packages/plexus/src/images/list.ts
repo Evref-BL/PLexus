@@ -11,6 +11,7 @@ import { readEndpointHandoff, type EndpointHandoff } from "../forward/endpointHa
 import { endpointUrl, observeEndpoint, type EndpointObservation } from "./endpoint.js";
 import { nameOfDisk } from "./names.js";
 import { displayOf, hostProcesses, vmsOn } from "./processes.js";
+import { sessionsOf } from "./sessions.js";
 import {
   existingImage,
   filesOfDirectory,
@@ -146,6 +147,7 @@ export function describe(context: ImagesContext, files: ImageFiles, processes: r
   const observed = vms.length > 0 ? observeEndpoint(files, vms) : undefined;
   const telemetry = imageTelemetry(observed, telemetryOf(created));
   const { lastUsed, imageBytes } = usageOf(files);
+  const sessions = sessionsOf(files, context.now());
 
   return {
     name: files.name,
@@ -164,6 +166,7 @@ export function describe(context: ImagesContext, files: ImageFiles, processes: r
     ...(lastUsed === undefined ? {} : { lastUsed }),
     ...(imageBytes === undefined ? {} : { imageBytes }),
     ...(created?.disposable === "true" ? { disposable: true as const } : {}),
+    ...(sessions.length === 0 ? {} : { sessions }),
   };
 }
 
