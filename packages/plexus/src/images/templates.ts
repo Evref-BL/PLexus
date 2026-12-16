@@ -133,7 +133,7 @@ function wanted(given: string): Wanted | undefined {
     // A whole name whose label has moved: its version decides.
     return whole.bits === 32 ? undefined : { family: whole.family, major: whole.major, minor: whole.minor };
   }
-  const request = /^(pharo|moose suite|moose)?\s*(.*)$/.exec(normalized(given));
+  const request = /^(pharo|moose suite|moose)? ?(.*)$/.exec(normalized(given));
   if (request === null) {
     return undefined;
   }

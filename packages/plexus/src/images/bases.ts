@@ -41,9 +41,9 @@ export function baseKey(template: string, category: string, pin: string, telemet
   const slug = template
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
+    .replace(/^-|-$/g, "")
     .slice(0, 40)
-    .replace(/-+$/, "");
+    .replace(/-$/, "");
   const hash = crypto
     .createHash("sha1")
     .update(`${category}\n${template}`)
