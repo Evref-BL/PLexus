@@ -48,12 +48,14 @@ import {
   withTraceContext,
 } from "../telemetry/trace.js";
 import type { Display, Endpoint, ImageInfo, ImageMcp, ImageTelemetry } from "../types.js";
+import type { SessionUse } from "../images/sessions.js";
 import { plexusVersion } from "../version.js";
 import { checkoutHolding } from "./checkout.js";
+import { SessionUses } from "./hostSession.js";
 
 export type ImagesApi = Pick<
   Images,
-  "templates" | "list" | "create" | "start" | "stop" | "delete" | "answering"
+  "templates" | "list" | "create" | "start" | "stop" | "delete" | "answering" | "used" | "useEnded"
 >;
 
 /** What a forwarded call carries beside its arguments. */
@@ -73,6 +75,8 @@ export interface PlexusMcpServerOptions {
    * argument. Its images are then those of the project's scope.
    */
   images?: ImagesApi;
+  /** The environment a host may name its session in: the process's, by default. */
+  env?: NodeJS.ProcessEnv;
   /** The scope `images` is in; none when they are every image of the store. */
   scope?: string;
   /** The scope `scope` replaced, whose images `images` reaches too: its project's folder name alone. */
@@ -135,12 +139,14 @@ image_list first: it says which images this project has and which run.
 image_start starts one; image_create makes one and starts it. A running image
 lists its tools here; when tool_search is among them, it finds the rest.
 
-An image takes one writer. A running image you did not start or create may be
-another session's: do not call, stop or delete it unless the user says so.
-image_create one for each new subject or parallel agent, named like a branch
-(pretty-print-formatter, not p15), and name the image in every call to its
-tools. A checkout takes one writer too: when another agent, or an image the
-user works in, writes the same one, work in a worktree of it.
+An image takes one writer. image_list marks session=this an image this session
+or its subagents used, and session=another one that another live session uses.
+A running image you did not create or start may be another's, or the user's: do
+not call, stop or delete it unless the user says so. image_create one for each
+new subject or parallel agent, named like a branch (pretty-print-formatter, not
+p15), and name the image in every call to its tools. A checkout takes one
+writer too: when another agent, or an image the user works in, writes the same
+one, work in a worktree of it.
 
 Stop an image you started once its work pauses: a running image holds its
 memory. image_stop stops it without saving; save: true keeps what it holds.
@@ -848,8 +854,7 @@ interface ServerParts {
   streams: ToolChangeStreams;
   sessions: WorkingSessions;
   project: ProjectLearning;
-  /** The images this server created or started, which a start finding one already running does not warn of. */
-  startedHere: Set<string>;
+  uses: SessionUses;
   /** Tells the host its tools changed. */
   toolListChanged: () => Promise<void>;
 }
@@ -907,7 +912,7 @@ export function createPlexusMcpServer(
     ),
     sessions: new WorkingSessions(options.now ?? Date.now),
     project: new ProjectLearning(learning, served, options.imagesIn, server, toolListChanged),
-    startedHere: new Set(),
+    uses: new SessionUses(options.env ?? process.env),
     toolListChanged,
   };
 
@@ -928,13 +933,16 @@ export function createPlexusMcpServer(
       return asked;
     }
     return context.with(contextFromMeta(request.params._meta), () =>
-      servedCall(parts, request.params, ctx, () => answerCall(parts, request.params, ctx.mcpReq.signal)),
+      servedCall(parts, request.params, ctx, () =>
+        answerCall(parts, request.params, ctx.mcpReq.signal, parts.uses.idOf(host.current, request.params._meta)),
+      ),
     );
   });
 
   const closing = server.onclose;
   server.onclose = () => {
     parts.streams.close();
+    parts.uses.end();
     closing?.();
   };
 
@@ -1106,6 +1114,7 @@ async function answerCall(
   parts: ServerParts,
   params: { name: string; arguments?: Record<string, unknown> },
   signal: AbortSignal,
+  session: string,
 ): Promise<Answered> {
   const name = params.name;
   let args = (params.arguments ?? {}) as Record<string, unknown>;
@@ -1124,6 +1133,13 @@ async function answerCall(
     return { result: text(refusal, true), refusal: "invalid-arguments" };
   }
   const images = serving.images;
+  const use: RecordUse = (image, did = {}) =>
+    parts.uses.record(images, image, {
+      id: session,
+      ...(parts.host.current === undefined ? {} : { host: parts.host.current }),
+      ...(serving.project === undefined ? {} : { project: serving.project }),
+      ...did,
+    });
   if (imageTool === undefined) {
     const callOn = async (endpoint: Endpoint, image: string, forwarded: Record<string, unknown>) => {
       const listing = parts.listings.learn(image, endpoint);
@@ -1133,6 +1149,7 @@ async function answerCall(
         if ("refusal" in taken) {
           return text(taken.refusal, true);
         }
+        use(image);
         return await parts.callToolOn(endpoint, name, taken.args, {
           ...(inputSchema === undefined ? {} : { inputSchema }),
           signal,
@@ -1162,7 +1179,8 @@ async function answerCall(
     const answer = await answerImageTool(images, name, args, {
       enrolled: parts.options.telemetry === true,
       ...(parts.options.endpointNamed === undefined ? {} : { endpointNamed: parts.options.endpointNamed }),
-    }, parts.startedHere, {
+      session,
+    }, use, {
       ...serving,
       imagesIn: parts.options.imagesIn,
       ...(parts.options.display === undefined ? {} : { display: parts.options.display }),
@@ -1351,8 +1369,8 @@ async function answerImageTool(
   images: ImagesApi,
   name: string,
   args: Record<string, unknown>,
-  enrollment: answers.Enrollment,
-  startedHere: Set<string>,
+  asker: answers.Asker,
+  use: RecordUse,
   scopes: Pick<PlexusMcpServerOptions, "scope" | "earlierScope" | "imagesIn" | "display">,
   launches: Launches,
   project: ProjectCheckout = { checkout: () => undefined, attach: async () => undefined },
@@ -1372,7 +1390,8 @@ async function answerImageTool(
         ...(args.disposable === true ? { disposable: true } : {}),
         ...(args.fresh === true ? { fresh: true } : {}),
       });
-      const created = answers.created(result, enrollment, {
+      use(image, { created: true });
+      const created = answers.created(result, asker, {
         ...(result.template === undefined || result.template === args.template ? {} : { template: result.template }),
         started: args.start !== false,
       });
@@ -1381,7 +1400,7 @@ async function answerImageTool(
       }
       let started: Started;
       try {
-        started = await startImage(images, image, display === undefined ? {} : { display }, enrollment, startedHere, launches);
+        started = await startImage(images, image, display === undefined ? {} : { display }, asker, use, launches);
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         throw new PlexusError(
@@ -1394,7 +1413,7 @@ async function answerImageTool(
       return attached === undefined ? both : answers.both(both, attached);
     }
     case "image_start":
-      return (await startImage(images, image, display === undefined ? {} : { display }, enrollment, startedHere, launches))
+      return (await startImage(images, image, display === undefined ? {} : { display }, asker, use, launches))
         .answer;
     case "image_stop":
       return eachImage(args.image, async (each) =>
@@ -1429,16 +1448,19 @@ async function answerImageTool(
     }
     default: {
       if (args.all === true) {
-        return everyScope(scopes, args.image as string | undefined, enrollment);
+        return everyScope(scopes, args.image as string | undefined, asker);
       }
       if (args.image === undefined) {
-        return answers.list(await images.list(), enrollment);
+        return answers.list(await images.list(), asker);
       }
       const [row] = await images.list(image);
-      return answers.image(row, enrollment);
+      return answers.image(row, asker);
     }
   }
 }
+
+/** Records that the session of the call uses the image, and whether it created or started it. */
+type RecordUse = (image: string, did?: Pick<SessionUse, "created" | "started">) => void;
 
 /** A start's answer, and the endpoint the image then answers at. */
 interface Started {
@@ -1448,21 +1470,23 @@ interface Started {
 
 /**
  * Starts the image and says so, naming it when another image runs, and
- * saying when it ran already though this server never started it.
+ * saying when it ran already though this session never started it, or another
+ * one uses it.
  */
 async function startImage(
   images: ImagesApi,
   image: string,
   options: { display?: Display },
-  enrollment: answers.Enrollment,
-  startedHere: Set<string>,
+  asker: answers.Asker,
+  use: RecordUse,
   launches: Launches,
 ): Promise<Started> {
   // Listed first, for the script every start files in, the MCP it holds,
   // whether the image is disposable and whether another image runs; the
   // start itself refuses an image that is not there.
   const rows = await images.list().catch(() => []);
-  const disposable = rows.some((each) => each.name === image && each.disposable === true);
+  const before = rows.find((each) => each.name.toLowerCase() === image.toLowerCase());
+  const disposable = before?.disposable === true;
   const starting = images.start(image, {
     ...options,
     onLaunch: (pid) => launches.launching(image, pid, disposable),
@@ -1476,10 +1500,10 @@ async function startImage(
       launches.starting.delete(image);
     }
   }
-  const answer = answers.started(result, rows.find((each) => each.name === image), enrollment);
+  const answer = answers.started(result, before, asker);
   const sentences = [
     answer.summary,
-    ...(result.alreadyRunning && !startedHere.has(result.name) ? [answers.texts.notStartedHere()] : []),
+    ...(result.alreadyRunning ? answers.othersUse(before, asker) : []),
     // True by construction: a call that names no image goes to the only one
     // that answers, so the image is named only beside another.
     ...(rows.some((each) => each.name !== result.name && each.running) ? [answers.texts.passImage(result.name)] : []),
@@ -1488,7 +1512,7 @@ async function startImage(
       ? [answers.texts.runsHeadless()]
       : []),
   ];
-  startedHere.add(result.name);
+  use(result.name, result.alreadyRunning === true ? {} : { started: true });
   if (result.alreadyRunning !== true) {
     launches.started(result.name, result.pids);
   }
@@ -1552,7 +1576,7 @@ function isOwnScope(scope: string, own: Pick<Serving, "scope" | "earlierScope">)
 async function everyScope(
   scopes: Pick<PlexusMcpServerOptions, "scope" | "earlierScope" | "imagesIn">,
   name: string | undefined,
-  enrollment: answers.Enrollment,
+  asker: answers.Asker,
 ): Promise<answers.ToolAnswer> {
   const own = scopes.scope?.toLowerCase();
   const earlier = scopes.earlierScope?.toLowerCase();
@@ -1581,7 +1605,7 @@ async function everyScope(
   const count = new Set(scoped.map(({ row, scope }) => (shown(scope, row) ?? own ?? "").toLowerCase())).size;
   return answers.list(
     scoped.map(({ row }) => row),
-    enrollment,
+    asker,
     { scopeOf, scopes: count },
   );
 }

@@ -141,13 +141,13 @@ export function readProperties(file: string): Record<string, string> | undefined
 
 function writeProperties(file: string, properties: Record<string, string>): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(
-    file,
-    Object.entries(properties)
-      .map(([key, value]) => `${key}=${value.replace(/[\r\n]+/g, " ")}\n`)
-      .join(""),
-    "utf8",
-  );
+  fs.writeFileSync(file, propertiesText(properties), "utf8");
+}
+
+export function propertiesText(properties: Record<string, string>): string {
+  return Object.entries(properties)
+    .map(([key, value]) => `${key}=${value.replace(/[\r\n]+/g, " ")}\n`)
+    .join("");
 }
 
 export function readFirstLine(file: string): string | undefined {

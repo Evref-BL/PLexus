@@ -20,6 +20,7 @@ export type {
   ImageInfo,
   ImageLogs,
   ImageMcp,
+  ImageSession,
   ImageState,
   ImagesOptions,
   ImageTelemetry,

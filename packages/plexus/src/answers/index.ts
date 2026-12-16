@@ -12,7 +12,7 @@ import { listTools } from "../forward/index.js";
 import { forwardError, isForwardError } from "../forward/jsonRpc.js";
 import { endpointOf } from "../images/endpoint.js";
 import type { StartResult } from "../images/start.js";
-import type { Endpoint, ImageInfo, ImageState, ImageTelemetry, ImageTool, Template } from "../types.js";
+import type { Endpoint, ImageInfo, ImageSession, ImageState, ImageTelemetry, ImageTool, Template } from "../types.js";
 import * as texts from "./texts.js";
 
 export * as texts from "./texts.js";
@@ -177,6 +177,11 @@ export interface Enrollment {
   endpointNamed?: boolean;
 }
 
+/** Who an answer about images is for: `session` is the id of the session that asks, which tells its images from another's. */
+export interface Asker extends Enrollment {
+  session?: string;
+}
+
 function telemetrySaid(
   row: Pick<ImageInfo, "name" | "mcp"> & { telemetry?: ImageTelemetry },
   { enrolled, endpointNamed }: Enrollment,
@@ -229,17 +234,18 @@ interface EveryScope {
 /**
  * Every image, one short record each under its state, running ones first;
  * enrolled, `telemetry=off` on each known not to record its calls, which
- * naming it says the reason of. Of every scope, an image of another scope
+ * naming it says the reason of. `session` says whether the session that asks
+ * used it, or another that still runs. Of every scope, an image of another scope
  * says its scope, and only this scope's are warned of: the others are not
  * this session's to act on.
  */
-export function list(rows: readonly ImageInfo[], enrollment: Enrollment = {}, everyScope?: EveryScope): ToolAnswer {
+export function list(rows: readonly ImageInfo[], asker: Asker = {}, everyScope?: EveryScope): ToolAnswer {
   if (rows.length === 0) {
     return { summary: texts.noImages(), warnings: [], fields: [] };
   }
   const own = rows.filter((row) => !everyScope?.scopeOf.has(row));
   const unsent =
-    enrollment.enrolled && enrollment.endpointNamed === false && own.some((row) => row.telemetry?.on === true);
+    asker.enrolled && asker.endpointNamed === false && own.some((row) => row.telemetry?.on === true);
   const running = rows.filter((row) => row.state === "running" || row.state === "unreachable").length;
   return {
     summary:
@@ -257,16 +263,17 @@ export function list(rows: readonly ImageInfo[], enrollment: Enrollment = {}, ev
       label: state,
       records: rows
         .filter((row) => row.state === state)
-        .map((row) => ({ name: row.name, pairs: [...known("scope", everyScope?.scopeOf.get(row)), ...recordPairs(row, enrollment)] })),
+        .map((row) => ({ name: row.name, pairs: [...known("scope", everyScope?.scopeOf.get(row)), ...recordPairs(row, asker)] })),
     })),
   };
 }
 
-function recordPairs(row: ImageInfo, { enrolled }: Enrollment): Pair[] {
+function recordPairs(row: ImageInfo, { enrolled, session }: Asker): Pair[] {
   return [
     ...known("pharo", row.pharoVersion),
     ...known("template", usualTemplate(row) ? undefined : row.template),
     ...known("mcp", mcpOfRecord(row)),
+    ...known("session", whoseImage(row, session)),
     ...(row.display === "interactive" ? [["display", "interactive"] as Pair] : []),
     ...(row.disposable === true ? [["disposable", "true"] as Pair] : []),
     ...known("telemetry", enrolled && row.telemetry?.on === false ? "off" : undefined),
@@ -286,7 +293,7 @@ function imageSize(row: ImageInfo): string | undefined {
 }
 
 /** One image, named: only here with its path, and its script when it has one. */
-export function image(row: ImageInfo, enrollment: Enrollment = {}): ToolAnswer {
+export function image(row: ImageInfo, asker: Asker = {}): ToolAnswer {
   const summaries: Record<ImageState, string> = {
     creating: texts.imageCreating(row.name),
     unfinished: texts.neverFinished(row.name),
@@ -296,7 +303,7 @@ export function image(row: ImageInfo, enrollment: Enrollment = {}): ToolAnswer {
     // The warning says why it takes no calls.
     unreachable: texts.imageRunning(row.name, row.display === "interactive"),
   };
-  const telemetry = telemetrySaid(row, enrollment);
+  const telemetry = telemetrySaid(row, asker);
   return {
     summary: summaries[row.state],
     warnings: [...warningsOf(row), ...telemetry.warnings],
@@ -321,7 +328,61 @@ export function image(row: ImageInfo, enrollment: Enrollment = {}): ToolAnswer {
       ...known("size", imageSize(row)),
       ["path", row.path],
     ],
+    ...(row.sessions === undefined
+      ? {}
+      : { groups: [{ label: "sessions", lines: sessionLines(row.sessions, asker) }] }),
   };
+}
+
+/** How many of an image's sessions its own answer says, the latest, beside those it always says. */
+const sessionsSaid = 5;
+
+/** The sessions of an image, always with the one that asks, those that still run and the one that created it. */
+function sessionLines(sessions: readonly ImageSession[], asker: Asker): string[] {
+  const always = sessions.filter((each) => each.id === asker.session || each.pid !== undefined || each.created);
+  const others = sessions.filter((each) => !always.includes(each));
+  const said = new Set([...always, ...others.slice(0, Math.max(0, sessionsSaid - always.length))]);
+  return [
+    ...sessions.filter((each) => said.has(each)).map((each) => sessionLine(each, asker)),
+    ...(said.size === sessions.length ? [] : [texts.moreSessions(sessions.length - said.size)]),
+  ];
+}
+
+/** `this` when the session that asks used the image, `another` when another that still runs did. */
+function whoseImage(row: ImageInfo, session: string | undefined): string | undefined {
+  const own = row.sessions?.some((each) => each.id === session) === true;
+  const other = otherSession(row, session) !== undefined;
+  return own ? (other ? "this and another" : "this") : other ? "another" : undefined;
+}
+
+/** The latest other session to use the image that still runs. */
+function otherSession(row: ImageInfo | undefined, session: string | undefined): ImageSession | undefined {
+  return row?.sessions?.find((each) => each.id !== session && each.pid !== undefined);
+}
+
+function sessionLine(session: ImageSession, asker: Asker): string {
+  return texts.sessionUse({
+    who: session.id === asker.session ? undefined : `${session.host?.name ?? "unknown host"} ${session.id}`,
+    did: session.created ? "created" : session.started ? "started" : undefined,
+    ended: session.id !== asker.session && session.pid === undefined,
+    last: timeAgo(session.lastUsed),
+  });
+}
+
+/** What a start that found the image running says of the sessions that use it, `row` being the image before it. */
+export function othersUse(row: ImageInfo | undefined, { session }: Asker): string[] {
+  const other = otherSession(row, session);
+  if (other !== undefined) {
+    return [texts.anotherUses(other.host?.name, timeAgo(other.lastUsed))];
+  }
+  const own = row?.sessions?.find((each) => each.id === session);
+  return own?.created || own?.started ? [] : [texts.notStartedHere()];
+}
+
+/** How long ago, for what happened today; its day, for what is older. */
+function timeAgo(time: string, now = Date.now()): string {
+  const minutes = Math.floor((now - Date.parse(time)) / 60_000);
+  return minutes < 1 ? "just now" : minutes < 60 ? `${minutes} min ago` : minutes < 24 * 60 ? `${Math.floor(minutes / 60)} h ago` : time.slice(0, 10);
 }
 
 /**

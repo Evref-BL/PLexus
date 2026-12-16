@@ -69,6 +69,21 @@ export function notStartedHere(): string {
   return "This session did not start it, so it may be another session's.";
 }
 
+/** A start that found the image running, and another live session using it. */
+export function anotherUses(host: string | undefined, last: string): string {
+  return `Another session${host === undefined ? "" : ` (${host})`} last used it ${last}.`;
+}
+
+/** One session that used an image: `who` names another than the one that asks. */
+export function sessionUse(use: { who?: string; did?: "created" | "started"; ended: boolean; last: string }): string {
+  return `${use.who ?? "this one"}: ${use.did === undefined ? "" : `${use.did} it, `}last used it ${use.last}${use.ended ? ", ended" : ""}`;
+}
+
+/** The sessions left out of an image's answer, which all ended. */
+export function moreSessions(count: number): string {
+  return `${count} more, ended`;
+}
+
 export function beingStarted(name: string, holder?: number): string {
   return `Image ${name} is being started${holder === undefined ? "" : ` by process ${holder}`}: image_list shows when it runs.`;
 }
