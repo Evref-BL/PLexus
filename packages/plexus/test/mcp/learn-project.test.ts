@@ -20,8 +20,8 @@ function temporary(prefix: string): string {
   return directory;
 }
 
-/** `plexus mcp` given no project nor scope, answering each request it is sent. */
-function serving(): (id: number, params: object) => Promise<Record<string, unknown>> {
+/** `plexus mcp` given no project nor scope: what calls a tool of it, and what sends it any message. */
+function serving() {
   const home = temporary("plexus-mcp-home-");
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.startsWith("OTEL_") && !key.startsWith("PLEXUS_")),
@@ -42,11 +42,13 @@ function serving(): (id: number, params: object) => Promise<Record<string, unkno
       if (message.id !== undefined) answered.get(message.id)?.(message);
     }
   });
-  return (id, params) =>
-    new Promise((resolve) => {
+  const tell = (message: object) => child.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+  const ask = (id: number, method: string, params: object) =>
+    new Promise<Record<string, unknown>>((resolve) => {
       answered.set(id, resolve);
-      child.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params })}\n`);
+      tell({ id, method, params });
     });
+  return { ask, tell, call: (id: number, params: object) => ask(id, "tools/call", params) };
 }
 
 /** The `_meta` of a 2026-07-28 request from a host declaring `capabilities`. */
@@ -62,13 +64,13 @@ describe("plexus mcp learning its project from a 2026-07-28 host", () => {
   it("asks for the host's roots in the call's answer, and takes the project from the call that comes again", async () => {
     const project = path.join(temporary("plexus-learn-"), "HelloWorld");
     fs.mkdirSync(project);
-    const send = serving();
+    const { call } = serving();
     const _meta = modernMeta({ roots: {} });
 
-    const asked = await send(1, { name: "image_list", arguments: {}, _meta });
+    const asked = await call(1, { name: "image_list", arguments: {}, _meta });
     expect(asked.result).toMatchObject({ resultType: "input_required", inputRequests: { roots: { method: "roots/list" } } });
 
-    const again = await send(2, {
+    const again = await call(2, {
       name: "image_list",
       arguments: {},
       _meta,
@@ -78,15 +80,27 @@ describe("plexus mcp learning its project from a 2026-07-28 host", () => {
     expect((again.result as { isError?: boolean }).isError).toBeUndefined();
   }, 30_000);
 
+  it("asks for the host's roots although the host said they changed right after server/discover", async () => {
+    const { ask, tell, call } = serving();
+    const _meta = modernMeta({ roots: { listChanged: true } });
+
+    const discovered = ask(1, "server/discover", { _meta });
+    tell({ method: "notifications/roots/list_changed", params: {} });
+    expect((await discovered).result).toMatchObject({ supportedVersions: ["2026-07-28"] });
+
+    const asked = await call(2, { name: "image_list", arguments: {}, _meta });
+    expect(asked.result).toMatchObject({ resultType: "input_required", inputRequests: { roots: { method: "roots/list" } } });
+  }, 30_000);
+
   it("asks for the project in the call when the host declares no roots", async () => {
     const project = path.join(temporary("plexus-learn-"), "HelloWorld");
     fs.mkdirSync(project);
-    const send = serving();
+    const { call } = serving();
     const _meta = modernMeta({});
 
-    const refused = await send(1, { name: "image_list", arguments: {}, _meta });
+    const refused = await call(1, { name: "image_list", arguments: {}, _meta });
     expect(refused.result).toMatchObject({ content: [{ type: "text", text: texts.noProject() }], isError: true });
-    const listed = await send(2, { name: "image_list", arguments: { project }, _meta });
+    const listed = await call(2, { name: "image_list", arguments: { project }, _meta });
     expect(listed.result).toMatchObject({ content: [{ type: "text", text: texts.noImages() }] });
   }, 30_000);
 });
