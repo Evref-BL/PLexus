@@ -1198,13 +1198,10 @@ export async function runPlexusMcpServer(options: PlexusMcpServerOptions, connec
   });
   const launches = new Launches(connection.killNow);
   const served: Served = {};
+  const transport = new StdioServerTransport(input, connection.output ?? process.stdout);
   // The opening message pins the connection to its era, and to one server.
-  const handle = serveStdio(
-    () => createPlexusMcpServer(options, launches, served),
-    connection.input === undefined && connection.output === undefined
-      ? {}
-      : { transport: new StdioServerTransport(input, connection.output ?? process.stdout) },
-  );
+  const handle = serveStdio(() => createPlexusMcpServer(options, launches, served), { transport });
+  ignoreRootsChanges(transport);
   await closed;
   launches.close();
   await handle.close().catch(() => undefined);
@@ -1218,6 +1215,22 @@ export async function runPlexusMcpServer(options: PlexusMcpServerOptions, connec
       launches.killNow(pid);
     }
   }
+}
+
+/**
+ * Has a served transport drop the notice that the host's roots changed: the
+ * host is asked for them once, so nothing follows it. Antigravity sends it
+ * right after `server/discover`, without a 2026-07-28 envelope, and the SDK
+ * would then take the host for one of the 2025 era: it would refuse to ask
+ * for its roots, and to tell it of the tools that change.
+ */
+function ignoreRootsChanges(transport: StdioServerTransport): void {
+  const receive = transport.onmessage;
+  transport.onmessage = (message) => {
+    if (!("method" in message && message.method === "notifications/roots/list_changed")) {
+      receive?.(message);
+    }
+  };
 }
 
 /** Whether the work settled before `boundMs` passed since `closing` aborted, whenever it does. */
