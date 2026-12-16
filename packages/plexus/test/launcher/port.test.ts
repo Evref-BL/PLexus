@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { plexusHome, storeRoot } from "../../src/home.js";
-import { failureMessage, launchLogPaths, openLauncherPort } from "../../src/launcher/port.js";
+import { failureMessage, launchLogPaths, launchOutputExcerpt, openLauncherPort } from "../../src/launcher/port.js";
 import { homeProfile, homeTemplateSources } from "../../src/launcher/profile.js";
 import { tempHome } from "../support/fakeLauncher.js";
 import { childPid, installFakeVm, isAlive, writeFakeImage } from "../support/fakeVm.js";
@@ -57,6 +57,56 @@ describe("a failure's message", () => {
       "The VM exited with code 1.\nThe Pharo VM 140-x64 stopped before its image ran, which a VM older than this system can do."
         + " Remove /home/me/.plexus/profiles/vms/140-x64 and start again: the current VM is installed in its place.",
     );
+  });
+});
+
+describe("what a waited start's VM printed", () => {
+  const red = "\u001b[31m";
+  const clear = "\u001b[0m";
+  const excerpt = (stderr: string, stdout = "") =>
+    launchOutputExcerpt({
+      ok: false,
+      launch: { vmId: "140-x64", vmDirectory: "/vms/140-x64", vmUpdated: false, output: { stdout, stderr } },
+    }).join("\n");
+
+  it("is the error Pharo stopped on, not the bottom of its stack", () => {
+    const stack = Array.from({ length: 60 }, (_, index) => `SomeClass${index}(SomeSuperclass)>>someSelector:`);
+    const text = excerpt(
+      `${"A warning of the load.\n".repeat(80)}\n${red}PrimitiveFailed: primitive #createDirectory: in UnixStore failed\n${clear}${stack.join("\n")}\n${clear}`,
+      "Loaded half of it",
+    );
+    expect(text.startsWith("It printed:\nPrimitiveFailed: primitive #createDirectory: in UnixStore failed\nSomeClass0(")).toBe(true);
+    expect(text.endsWith(")>>someSelector:\n…")).toBe(true);
+    expect(text.length).toBeLessThan(1_050);
+  });
+
+  it("is the last error of several", () => {
+    expect(excerpt(`${red}Error: first\n${clear}${"x\n".repeat(600)}${red}Error: last\n${clear}Some>>stack\n`)).toBe(
+      "It printed:\nError: last\nSome>>stack",
+    );
+  });
+
+  it("is all of a short error output, as Pharo prints a syntax error in two parts", () => {
+    expect(excerpt(`\n${red}Syntax Error on line 1: 'Expression expected'\r=====\r${clear}${red}1: 1 + ] 2\n      _^_\n${clear}`)).toBe(
+      "It printed:\nSyntax Error on line 1: 'Expression expected'\n=====\n1: 1 + ] 2\n      _^_",
+    );
+  });
+
+  // As Pharo prints a warning it resumed, a deprecation among them.
+  const warning = `${red}\u001b[33m\n*** Warning: Deprecation: Use another message\n${clear}`;
+
+  it("is no warning the image resumed", () => {
+    expect(excerpt(`${warning}Stopped here`, "Loading")).toBe(
+      "Its error output ends with:\n*** Warning: Deprecation: Use another message\nStopped here\nIts output ends with:\nLoading",
+    );
+    expect(excerpt(`${warning.repeat(3)}${red}Error: last\n${clear}Some>>stack\n`)).toBe("It printed:\nError: last\nSome>>stack");
+    expect(excerpt(`${red}Error: last\n${clear}${"Some>>stack\n".repeat(200)}${warning}`)).toMatch(/^It printed:\nError: last\nSome>>stack\n/);
+  });
+
+  it("is the end of each output without such an error, and nothing without output", () => {
+    expect(excerpt(`${"x".repeat(600)}Killed\n`, "Loading")).toMatch(/^Its error output ends with:\n…x+Killed\nIts output ends with:\nLoading$/);
+    expect(excerpt("", "")).toBe("");
+    expect(launchOutputExcerpt({ ok: false, diagnostic: "There is no image dev." })).toEqual([]);
   });
 });
 

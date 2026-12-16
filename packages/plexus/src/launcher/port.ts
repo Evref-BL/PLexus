@@ -8,6 +8,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { tmpRoot } from "../home.js";
 import { ownedName } from "../images/store.js";
 import { findTemplate, hasCatalog, readCatalog, updateCatalog } from "./catalog.js";
@@ -223,26 +224,55 @@ export function launchedPid(result: StartImageResult): number | undefined {
 }
 
 /**
- * The end of what a waited start's VM wrote, where it says why it stopped:
- * its errors first, then its output, each trimmed like a diagnostic.
+ * What a waited start's VM printed of why it stopped. The error Pharo stopped
+ * on, with the top of its stack, when it printed one: the stack is longer than
+ * what is kept, so the output's end would show only the bottom of it. Else the
+ * end of its errors, then of its output, each trimmed like a diagnostic.
  */
-export function launchOutputTail(result: StartImageResult): string[] {
+export function launchOutputExcerpt(result: StartImageResult): string[] {
   const output = result.launch?.output;
   if (!output) {
     return [];
+  }
+  const error = printedError(output.stderr);
+  if (error !== undefined) {
+    return [`It printed:\n${error}`];
   }
   const streams: Array<[string, string]> = [
     ["Its error output ends with:", output.stderr],
     ["Its output ends with:", output.stdout],
   ];
   return streams.flatMap(([label, text]) => {
-    const value = text.trim();
+    const value = plain(text);
     if (!value) {
       return [];
     }
     const tail = value.length > failureDetailLength ? `…${value.slice(-failureDetailLength)}` : value;
     return [`${label}\n${tail}`];
   });
+}
+
+// Pharo, from 10 to 15, prints an unhandled error in red, then its stack. A
+// warning it resumed starts in red too, and turns yellow at once.
+const errorStart = /\u001b\[31m(?!\u001b)/g;
+const printedErrorLength = 1_000;
+
+/** The errors in what Pharo wrote to its error output, from the first when they are short, else the last. */
+function printedError(stderr: string): string | undefined {
+  const starts = [...stderr.matchAll(errorStart)].map((match) => match.index);
+  if (starts.length === 0) {
+    return undefined;
+  }
+  const all = plain(stderr.slice(starts[0]));
+  const text = all.length <= printedErrorLength ? all : plain(stderr.slice(starts.at(-1)));
+  return text.length > printedErrorLength
+    ? `${text.slice(0, printedErrorLength).replace(/\n[^\n]*$/, "")}\n…`
+    : text || undefined;
+}
+
+/** A terminal's text without its colours, its lines ended as here. */
+function plain(text: string): string {
+  return stripVTControlCharacters(text).replace(/\r\n?/g, "\n").trim();
 }
 
 /** The log files a detached start writes the VM's output to. */
