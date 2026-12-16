@@ -1709,7 +1709,7 @@ describe("plexus mcp", () => {
  * of the 2025 era, declaring `roots` when it is given some, which it answers
  * with. Each scope's images are recorded as the server opens them.
  */
-async function connectLearning(roots?: string[]) {
+async function connectLearning(roots?: string[], tools = [tool("class_search")]) {
   const opened: string[] = [];
   const images = new FakeImages([row("dev", { port: 7001 })]);
   const forwarded: Forwarded[] = [];
@@ -1718,7 +1718,7 @@ async function connectLearning(roots?: string[]) {
       opened.push(earlier === undefined ? (scope ?? "(every scope)") : `${scope} after ${earlier}`);
       return images;
     },
-    listTools: async () => [tool("class_search")],
+    listTools: async () => tools,
     callTool: async (endpoint, name, args, options) => {
       forwarded.push({ endpoint, name, args, options });
       return { content: [{ type: "text", text: `${name} answered` }] };
@@ -1812,6 +1812,46 @@ describe("plexus mcp learning its project from the host", () => {
     expect(textOf(await call("image_list", { project: other }))).toBe(texts.servesAnotherProject(project));
     expect(textOf(await call("class_search", { image: "dev" }))).toBe("class_search answered");
     expect(opened).toEqual([`${scopeOfProject(project)} after HelloWorld`]);
+  });
+
+  it("drops the project it learned from a call to an image's tool, before and after listing it", async () => {
+    const project = projectDirectory("HelloWorld");
+    fs.mkdirSync(project);
+    const link = path.join(path.dirname(project), "link");
+    fs.symlinkSync(project, link, "junction");
+    const { client, call, forwarded } = await connectLearning();
+    await call("image_list", { project });
+
+    await call("class_search", { image: "dev", name: "Object", project });
+    await client.listTools();
+    await call("class_search", { image: "dev", name: "Object", project: link });
+    expect(forwarded.map((each) => each.args)).toEqual([{ name: "Object" }, { name: "Object" }]);
+    expect((await call("image_list", { project: link })).isError).toBeUndefined();
+  });
+
+  it("refuses another project in a call to an image's tool, and leaves it what names no directory", async () => {
+    const project = projectDirectory("HelloWorld");
+    fs.mkdirSync(project);
+    const other = projectDirectory("Other");
+    fs.mkdirSync(other);
+    const { call, forwarded } = await connectLearning();
+    await call("image_list", { project });
+
+    expect(textOf(await call("class_search", { image: "dev", project: other }))).toBe(texts.servesAnotherProject(project));
+    expect(forwarded).toEqual([]);
+    await call("class_search", { image: "dev", project: "Other" });
+    expect(forwarded.map((each) => each.args)).toEqual([{ project: "Other" }]);
+  });
+
+  it("leaves project to an image's tool that declares one", async () => {
+    const project = projectDirectory("HelloWorld");
+    fs.mkdirSync(project);
+    const { client, call, forwarded } = await connectLearning(undefined, [tool("package_search", { project: { type: "string" } })]);
+    await call("image_list", { project });
+    await client.listTools();
+
+    await call("package_search", { image: "dev", project });
+    expect(forwarded.map((each) => each.args)).toEqual([{ project }]);
   });
 
   it("asks for the project in the call when no root the host names is a directory, or its answer fails", async () => {

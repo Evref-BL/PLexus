@@ -32,6 +32,7 @@ import { endpointOf } from "../images/endpoint.js";
 import type { Images } from "../images/index.js";
 import { checkScope, earlierScopeOfProject, scopeOfDisk, scopeOfProject, scopesNamed } from "../images/names.js";
 import { isPidAlive } from "../images/store.js";
+import { realPath } from "../launcher/files.js";
 import { type KillGrace, killTreeNow } from "../launcher/kill.js";
 import {
   answeredCode,
@@ -782,8 +783,38 @@ class ProjectLearning {
       this.serveProject(named.directory);
       return undefined;
     }
-    const project = this.served.current.project as string;
-    return path.relative(project, named.directory) === "" ? undefined : answers.texts.servesAnotherProject(project);
+    return this.serves(named.directory) ? undefined : this.anotherProject();
+  }
+
+  /**
+   * The arguments an image's tool takes from a call, or why the call is
+   * refused: an agent asked for its project once may go on giving it to every
+   * tool. It is dropped when it names the project served, and refused when it
+   * names another directory. A tool that declares a `project` of its own gets
+   * it as it is.
+   */
+  forImageTool(
+    args: Record<string, unknown>,
+    inputSchema: Tool["inputSchema"] | undefined,
+  ): { args: Record<string, unknown> } | { refusal: string } {
+    if (!this.learning || !Object.hasOwn(args, "project") || inputSchema?.properties?.project !== undefined) {
+      return { args };
+    }
+    const { project: given, ...rest } = args;
+    const named = projectDirectoryNamed(given);
+    if (!("directory" in named)) {
+      return { args };
+    }
+    return this.serves(named.directory) ? { args: rest } : { refusal: this.anotherProject() };
+  }
+
+  /** Whether `directory`, which exists, is the project served, a link to it included. */
+  private serves(directory: string): boolean {
+    return realPath(this.served.current?.project as string) === realPath(directory);
+  }
+
+  private anotherProject(): string {
+    return answers.texts.servesAnotherProject(this.served.current?.project as string);
   }
 
   /** Records that the host's roots named no directory, and tells it its tools now ask for the project. */
@@ -1098,7 +1129,11 @@ async function answerCall(
       const listing = parts.listings.learn(image, endpoint);
       const inputSchema = parts.listings.schemas.get(image)?.get(name);
       try {
-        return await parts.callToolOn(endpoint, name, forwarded, {
+        const taken = parts.project.forImageTool(forwarded, inputSchema);
+        if ("refusal" in taken) {
+          return text(taken.refusal, true);
+        }
+        return await parts.callToolOn(endpoint, name, taken.args, {
           ...(inputSchema === undefined ? {} : { inputSchema }),
           signal,
           ...forHost(parts.host),
