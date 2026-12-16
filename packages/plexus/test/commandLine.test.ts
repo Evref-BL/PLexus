@@ -5,9 +5,9 @@ import { PlexusError } from "../src/errors.js";
 import { Images } from "../src/images/index.js";
 import { scopeOfProject } from "../src/images/names.js";
 import type { PlexusMcpServerOptions } from "../src/mcp/server.js";
-import type { ImagesOptions } from "../src/types.js";
+import type { ImagesOptions, ImageToolResult } from "../src/types.js";
 
-function harness(env: NodeJS.ProcessEnv = {}) {
+function harness(env: NodeJS.ProcessEnv = {}, stdin = "") {
   const out: string[] = [];
   const err: string[] = [];
   const opened: ImagesOptions[] = [];
@@ -19,12 +19,18 @@ function harness(env: NodeJS.ProcessEnv = {}) {
       return [];
     },
     answering: () => undefined,
+    endpoint: async (name) => {
+      if (name === "stopped") {
+        throw new PlexusError("not-running", "Image stopped is not running.");
+      }
+      return { url: `http://${name}/` };
+    },
     list: async (name?: string) => {
       calls.push(["list", name]);
       if (name === "gone") {
         throw new PlexusError("no-such-image", "There is no image gone.");
       }
-      return [];
+      return name === "busy" ? [{ name, path: "/x", state: "running", running: true, pids: [1] }] : [];
     },
     logs: async (name, options) => {
       calls.push(["logs", name, options]);
@@ -55,9 +61,18 @@ function harness(env: NodeJS.ProcessEnv = {}) {
     serveMcp: async (options) => {
       served.push(options);
     },
+    callTool: async (endpoint, tool, args): Promise<ImageToolResult> => {
+      calls.push(["call", endpoint.url, tool, args]);
+      if (tool === "hangs") {
+        throw Object.assign(new Error("MCP request timed out after 60000ms"), { kind: "timeout", waitedMs: 60_000 });
+      }
+      return tool === "screen_capture"
+        ? { content: [{ type: "text", text: "The screen" }, { type: "image", data: "AA==", mimeType: "image/png" }] }
+        : { content: [{ type: "text", text: "one\ntwo" }], ...(tool === "fails" ? { isError: true } : {}) };
+    },
   };
   const run = (...argv: string[]) =>
-    runCli(argv, { stdout: (text) => out.push(text), stderr: (text) => err.push(text), env }, dependencies);
+    runCli(argv, { stdout: (text) => out.push(text), stderr: (text) => err.push(text), stdin: async () => stdin, env }, dependencies);
   return {
     run,
     calls,
@@ -104,6 +119,55 @@ describe("plexus", () => {
       ["logs", "dev", { from: "2026-11-03T14:00:00Z", to: "2026-11-03T15:00:00Z" }],
     ]);
     expect(cli.printed().slice(0, 3).map((text) => JSON.parse(text))).toEqual([[], [], []]);
+  });
+
+  it("calls a tool of an image and prints the text it answered, with exit status 1 when the tool failed", async () => {
+    const cli = harness({}, `{"code": "'a' , 'b'"}\n`);
+    expect(await cli.run("image", "call", "dev", "evaluate", '{"code": "6 * 7"}')).toBe(0);
+    expect(await cli.run("image", "call", "dev", "evaluate", "-")).toBe(0);
+    expect(await cli.run("image", "call", "dev", "fails")).toBe(1);
+    expect(await cli.run("image", "call", "dev", "screen_capture")).toBe(0);
+    expect(cli.calls).toEqual([
+      ["call", "http://dev/", "evaluate", { code: "6 * 7" }],
+      ["call", "http://dev/", "evaluate", { code: "'a' , 'b'" }],
+      ["call", "http://dev/", "fails", {}],
+      ["call", "http://dev/", "screen_capture", {}],
+    ]);
+    expect(cli.printed()).toEqual([
+      "one\ntwo\n",
+      "one\ntwo\n",
+      "one\ntwo\n",
+      'The screen\n{"type":"image","data":"AA==","mimeType":"image/png"}\n',
+    ]);
+  });
+
+  it("says of a call that got no answer whether the image may still work on it", async () => {
+    const cli = harness();
+    expect(await cli.run("image", "call", "busy", "hangs")).toBe(1);
+    expect(JSON.parse(cli.stdout())).toEqual({
+      ok: false,
+      error: expect.stringMatching(/^Image busy did not answer hangs within 60 s, and still runs: it may still be working on the call\./),
+    });
+  });
+
+  it("calls nothing in an image that is not running, or with arguments it cannot read", async () => {
+    const cli = harness();
+    expect(await cli.run("image", "call", "stopped", "evaluate")).toBe(1);
+    expect(JSON.parse(cli.stdout())).toMatchObject({ ok: false, code: "not-running" });
+    for (const [argv, message] of [
+      [["dev"], "Missing the tool name"],
+      [[], "Missing the image name"],
+      [["dev", "evaluate", "{code: 1}"], "The arguments are not JSON: "],
+      [["dev", "evaluate", "[1]"], "The arguments are a JSON object, with a key for each"],
+      [["dev", "evaluate", "{}", "{}"], "Unexpected argument {}"],
+    ] as const) {
+      const refused = harness();
+      expect(await refused.run("image", "call", ...argv), message).toBe(2);
+      expect(refused.stderr()).toContain(`plexus: ${message}`);
+      expect(refused.stderr()).toContain("plexus image call <name> <tool> [<arguments>]");
+      expect(refused.calls).toEqual([]);
+    }
+    expect(cli.calls).toEqual([]);
   });
 
   it("reads no Pharo Launcher directory: PLexus runs without it", async () => {
@@ -191,9 +255,10 @@ describe("plexus", () => {
       let served = false;
       const code = await runCli(
         [...argv, "--home", "/nonexistent/plexus-home"],
-        { stdout: (text) => out.push(text), stderr: () => undefined, env },
+        { stdout: (text) => out.push(text), stderr: () => undefined, stdin: async () => "", env },
         {
           images: (options) => new Images(options),
+          callTool: async () => ({ content: [] }),
           serveMcp: async () => {
             served = true;
           },

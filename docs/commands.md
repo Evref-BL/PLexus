@@ -21,8 +21,8 @@ that holds the project directory.
 ## Results
 
 A command prints what the library call of the same name answers, as JSON on
-stdout, and exits 0. A refusal prints `{"ok":false,"code":...,"error":...}`
-and exits 1: `code` is the refusal's `PlexusError` code, absent for an error
+stdout, and exits 0; only **call** prints text. A refusal prints
+`{"ok":false,"code":...,"error":...}` and exits 1: `code` is the refusal's `PlexusError` code, absent for an error
 PLexus did not foresee, and `details`, when there, holds the pids, the pid or
 the categories the refusal is about. A command line that cannot be read is
 said on stderr with the command's usage, and exits 2. `plexus --version`
@@ -99,3 +99,17 @@ prints the version.
   counting those before, and the end of each start's output. Of a debug log
   longer than 16 MiB it reads the end, and `debugLogFrom` says from when.
   It reads files, and pings and writes nothing.
+- **call** calls a tool of a running image and prints the text of its answer,
+  as the image wrote it. It exits 1 when the tool answers an error. The
+  arguments are a JSON object, or `-` to read it from stdin, which keeps the
+  quotes of Smalltalk code from the shell:
+
+  ```sh
+  plexus image call dev evaluate - <<'JSON'
+  {"code": "'hello' asUppercase"}
+  JSON
+  ```
+
+  `tool_search` finds the image's tools, and `tool_get` says what arguments
+  one takes. What a tool answers that is no text, such as a picture, is
+  printed as JSON.
