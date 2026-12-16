@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { realPath } from "../launcher/files.js";
-import { failureMessage, launchOutputTail } from "../launcher/port.js";
+import { failureMessage, launchOutputExcerpt } from "../launcher/port.js";
 import type { ImagesContext } from "./context.js";
 import { prepareScript, type PrepareSource } from "./scripts.js";
 import { readProperties, type ImageFiles } from "./store.js";
@@ -81,19 +81,19 @@ export async function prepare(
     };
   }
 
-  const reasons = [
+  // The image's report names the error. Without one, only what the VM printed
+  // says why, and the caller may delete the image with its logs.
+  const failure = (
     status?.status === "failed"
-      ? `${source.kind === "copy" ? "Preparing the copy" : "Loading MCP"} failed: ${status.message || "the image gave no message"}`
-      : undefined,
-    result.ok ? undefined : failureMessage(result),
-  ].filter((reason): reason is string => reason !== undefined);
-  const failure = [
-    // A launch that failed says how in its own message. One that ended well
-    // without a status leaves only what the VM printed to say why.
-    ...(reasons.length > 0
-      ? reasons
-      : ["The preparation ended without saying whether MCP loaded.", ...launchOutputTail(result)]),
-  ].join("\n");
+      ? [
+          `${source.kind === "copy" ? "Preparing the copy" : "Loading MCP"} failed: ${status.message || "the image gave no message"}`,
+          ...(result.ok ? [] : [failureMessage(result)]),
+        ]
+      : [
+          result.ok ? "The preparation ended without saying whether MCP loaded." : failureMessage(result),
+          ...launchOutputExcerpt(result),
+        ]
+  ).join("\n");
   return { failure };
 }
 

@@ -314,6 +314,34 @@ describe("create without a script", () => {
     expect(error.message).toContain("xLoaded nothing");
   });
 
+  it("says what the VM printed when it failed without a status", async () => {
+    const { home, launcher, context } = setup();
+    launcher.prepareAnswer = () => ({
+      ...failed("The VM exited with code 1."),
+      launch: {
+        vmId: "140-x64",
+        vmDirectory: "/vms/140-x64",
+        vmUpdated: false,
+        output: {
+          stdout: "",
+          stderr: "\n\u001b[31mPrimitiveFailed: primitive #createDirectory: in UnixStore failed\n\u001b[0mUnixStore(ProtoObject)>>primitiveFailed:\n\u001b[0m",
+        },
+      },
+    });
+
+    await expect(create(context, "dev", { ...options })).rejects.toMatchObject({
+      code: "create-failed",
+      message: [
+        `Building the base for ${template.name} failed.`,
+        "The VM exited with code 1.",
+        "It printed:",
+        "PrimitiveFailed: primitive #createDirectory: in UnixStore failed",
+        "UnixStore(ProtoObject)>>primitiveFailed:",
+      ].join("\n"),
+    });
+    expect(bases(home)).toEqual([]);
+  });
+
   it("lists no template when it is given with its category", async () => {
     const { launcher, context } = setup();
 
