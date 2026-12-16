@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { text as readAll } from "node:stream/consumers";
 import { runCli } from "./commandLine.js";
 import { startTelemetry } from "./telemetry/sdk.js";
 import { applySettingsFile, quietImageDiagnostics } from "./telemetry/settings.js";
@@ -52,6 +53,7 @@ telemetry
     runCli(argv, {
       stdout: (text) => process.stdout.write(text),
       stderr: (text) => process.stderr.write(text),
+      stdin: () => readAll(process.stdin),
       env: process.env,
       closing: closing.signal,
     }),

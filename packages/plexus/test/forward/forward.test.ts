@@ -2,7 +2,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { readEndpointHandoff } from "../../src/forward/endpointHandoffFormat.js";
-import { callTool, callWaitMs, listTools, ping } from "../../src/forward/index.js";
+import { callListedTool, callTool, callWaitMs, listTools, ping } from "../../src/forward/index.js";
 import { post, type ForwardError } from "../../src/forward/jsonRpc.js";
 import type { ImageTool } from "../../src/types.js";
 
@@ -628,6 +628,25 @@ describe("x-mcp-header", () => {
     });
     expect(received.map((request) => request.method)).toEqual(["tools/call", "tools/list", "tools/call"]);
     expect(received[2].mirrored).toMatchObject({ "mcp-param-region": "eu" });
+  });
+
+  it("lists the tools first for a caller that holds no listing, and calls with the schema listed, or with none for a tool left out", async () => {
+    const { url, received } = await fakeMcpServer((request) =>
+      request.method === "tools/list" ? { result: { tools: [classSearch, sqlTool] } } : standardAnswers(request),
+    );
+    const answer = { content: [{ type: "text", text: "class=MCPToolRegistry" }] };
+
+    expect(await callListedTool({ url }, "execute_sql", { region: "eu" })).toEqual(answer);
+    expect(await callListedTool({ url }, "unlisted", {})).toEqual(answer);
+    expect(received.map((request) => request.method)).toEqual(["tools/list", "tools/call", "tools/list", "tools/call"]);
+    expect(received[1].mirrored).toMatchObject({ "mcp-param-region": "eu" });
+  });
+
+  it("says the call was not sent when the listing before it fails", async () => {
+    const { url, received } = await fakeMcpServer((request) => (request.method === "tools/list" ? "hang up" : standardAnswers(request)));
+
+    expect(await failureOf(callListedTool({ url }, "execute_sql", {}))).toMatchObject({ kind: "other", message: "socket hang up" });
+    expect(received.map((request) => request.method)).toEqual(["tools/list"]);
   });
 
   it("does not call again when the listed schema asks for no header the call lacked", async () => {

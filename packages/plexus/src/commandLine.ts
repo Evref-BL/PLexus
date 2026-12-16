@@ -1,31 +1,38 @@
 /**
  * The `plexus` command: the image verbs over the library, and `plexus mcp`.
- * Every result is JSON on stdout; a refusal is `{"ok":false,...}` there too,
- * with exit status 1, and a command line it cannot read exits with 2.
+ * Every result is JSON on stdout, but for a tool's answer, which is its text;
+ * a refusal is `{"ok":false,...}` there too, with exit status 1, and a command
+ * line it cannot read exits with 2.
  */
 import path from "node:path";
+import { callFailed } from "./answers/index.js";
 import { PlexusError } from "./errors.js";
+import { callListedTool } from "./forward/index.js";
+import { isRecord } from "./json.js";
 import { Images } from "./images/index.js";
 import type { InternalImagesOptions } from "./images/context.js";
 import { earlierScopeOfProject, scopeOfProject } from "./images/names.js";
 import { imageTools, runPlexusMcpServer, type ImagesApi, type PlexusMcpServerOptions } from "./mcp/server.js";
 import { tracesExport } from "./telemetry/sdk.js";
-import type { Display, StartOptions } from "./types.js";
+import type { Display, Endpoint, ImageToolResult, StartOptions } from "./types.js";
 import { plexusVersion } from "./version.js";
 
 interface CliIo {
   stdout(text: string): void;
   stderr(text: string): void;
+  /** All of stdin, read when an argument is `-`. */
+  stdin(): Promise<string>;
   env: NodeJS.ProcessEnv;
   /** Aborted when the process is asked to end: `plexus mcp` then closes, and stops what it launched. */
   closing?: AbortSignal;
 }
 
-/** What the command reaches of `Images`: what the MCP server does, and the logs. */
-export type CliImages = ImagesApi & Pick<Images, "logs">;
+/** What the command reaches of `Images`: what the MCP server does, the logs, and where a call goes. */
+export type CliImages = ImagesApi & Pick<Images, "logs" | "endpoint">;
 
 export interface CliDependencies {
   images(options: InternalImagesOptions): CliImages;
+  callTool(endpoint: Endpoint, tool: string, args: Record<string, unknown>): Promise<ImageToolResult>;
   /**
    * `telemetry` says the images are enrolled in OpenTelemetry, and
    * `endpointNamed` whether the environment sends traces to an OTLP endpoint
@@ -36,10 +43,11 @@ export interface CliDependencies {
 
 const defaultDependencies: CliDependencies = {
   images: (options) => new Images(options),
+  callTool: callListedTool,
   serveMcp: (options, closing) => runPlexusMcpServer(options, closing === undefined ? {} : { closing }),
 };
 
-type Verb = "templates" | "create" | "start" | "stop" | "delete" | "list" | "logs";
+type Verb = "templates" | "create" | "start" | "stop" | "delete" | "list" | "logs" | "call";
 
 interface CommandSpec {
   usage: string;
@@ -103,6 +111,14 @@ const imageCommands: Record<Verb, CommandSpec> = {
     values: ["from", "to"],
     flags: [],
     positionals: { min: 0, max: 1 },
+  },
+  call: {
+    usage: "plexus image call <name> <tool> [<arguments>]",
+    summary:
+      "Call a tool of a running image and print the text of its answer, exiting 1 when the tool failed. The arguments are a JSON object, as in plexus image call dev evaluate '{\"code\": \"6 * 7\"}', or - to read it from stdin. The tool tool_search finds the others, and tool_get says what arguments one takes.",
+    values: [],
+    flags: [],
+    positionals: { min: 2, max: 3 },
   },
 };
 
@@ -171,7 +187,7 @@ function parse(args: readonly string[], spec: CommandSpec): Parsed {
 
   if (!help) {
     if (positionals.length < spec.positionals.min) {
-      throw new UsageError("Missing the image name", spec.usage);
+      throw new UsageError(`Missing the ${positionals.length === 0 ? "image" : "tool"} name`, spec.usage);
     }
     if (positionals.length > spec.positionals.max) {
       throw new UsageError(`Unexpected argument ${positionals[spec.positionals.max]}`, spec.usage);
@@ -351,6 +367,28 @@ function startOptions(parsed: Parsed, env: NodeJS.ProcessEnv, usage: string): St
   };
 }
 
+/** The arguments a call gives its tool, none being an empty object. */
+function toolArguments(text: string | undefined, usage: string): Record<string, unknown> {
+  if (text === undefined) {
+    return {};
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    throw new UsageError(`The arguments are not JSON: ${(error as Error).message}`, usage);
+  }
+  if (!isRecord(value)) {
+    throw new UsageError("The arguments are a JSON object, with a key for each", usage);
+  }
+  return value;
+}
+
+/** What a tool answered, as text: its text as it is, and what is no text, such as a picture, as JSON. */
+function answerText(result: ImageToolResult): string {
+  return result.content.map((item) => (typeof item.text === "string" ? item.text : JSON.stringify(item))).join("\n");
+}
+
 function help(): string {
   return [
     "Usage:",
@@ -374,7 +412,7 @@ function help(): string {
     "PLEXUS_DISPLAY=interactive opens the window of an image a start names no display for: image start,",
     "and mcp's image_start and image_create.",
     "",
-    "Results are JSON on stdout, exit 0. A refusal is {\"ok\":false,\"code\":...,\"error\":...} and exits 1.",
+    "Results are JSON on stdout, exit 0, but for call, which prints the text a tool answered. A refusal is {\"ok\":false,\"code\":...,\"error\":...} and exits 1.",
     "A command line that cannot be read is said on stderr, and exits 2.",
   ].join("\n");
 }
@@ -496,6 +534,17 @@ export async function runCli(
         const to = parsed.values.get("to");
         print(await images.logs(name, { ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) }));
         break;
+      }
+      case "call": {
+        const [, tool, given] = parsed.positionals;
+        const args = toolArguments(given === "-" ? await io.stdin() : given, spec.usage);
+        const endpoint = await images.endpoint(name);
+        const result = await dependencies.callTool(endpoint, tool, args).catch(async (error: unknown) => {
+          const failure = await callFailed(name, tool, error, async () => (await images.list(name))[0]);
+          throw failure === undefined ? error : new Error([failure.summary, ...failure.warnings].join("\n"));
+        });
+        io.stdout(`${answerText(result)}\n`);
+        return result.isError === true ? 1 : 0;
       }
     }
     return 0;

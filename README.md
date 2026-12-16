@@ -42,7 +42,8 @@ call.
 The same work is a command, `plexus image templates`, `create`, `start`,
 `stop`, `delete` and `list`, whose results are JSON; `plexus --help` says what
 each takes. `plexus image logs` also says what an image logged in a time
-range. And a library:
+range, and `plexus image call dev evaluate '{"code": "6 * 7"}'` calls a tool
+of a running image. And a library:
 
 ```ts
 import { Images, listTools } from "@evref-bl/plexus";

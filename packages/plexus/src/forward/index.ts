@@ -122,6 +122,41 @@ export async function callTool(
   return result;
 }
 
+/** How long a call to a tool the image does not list waits: nothing says its time limit. */
+const unlistedWaitMs = 30 * 60_000;
+
+/**
+ * One call by a caller that holds no listing of the image's tools: it lists
+ * them first, since the schema listed for the tool says how long a call to it
+ * may take. A listing that fails rejects as a call that was not sent.
+ */
+export async function callListedTool(
+  endpoint: Endpoint,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<ImageToolResult> {
+  const listing = await listTools(endpoint).catch((error: unknown) => {
+    throw notSent(error);
+  });
+  const listed = listing.find((tool) => tool.name === name);
+  return callTool(endpoint, name, args, listed === undefined ? { minimumMs: unlistedWaitMs } : { inputSchema: listed.inputSchema });
+}
+
+/** The failure of a request made before the call, which a call's own would say may have run. */
+function notSent(error: unknown): unknown {
+  if (!isForwardError(error)) {
+    return error;
+  }
+  switch (error.kind) {
+    case "timeout":
+      return forwardError(error, { kind: "no-handshake", waitedMs: error.waitedMs });
+    case "closed":
+      return forwardError(error, { kind: "other" });
+    default:
+      return error;
+  }
+}
+
 /** What a result carries in place of content when it is no tool result, such as a task. */
 const otherResultKeys = ["task", "inputRequests", "requestState"];
 
