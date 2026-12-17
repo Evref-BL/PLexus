@@ -49,14 +49,14 @@ export class Images {
     return templates(this.context);
   }
 
-  /** The VM each look saw answering for an image, by image name. */
-  private readonly seen = new Map<string, number>();
+  /** Where each look saw an image answer, and its VM, by image name. */
+  private readonly seen = new Map<string, Endpoint>();
 
   async list(name?: string): Promise<ImageInfo[]> {
     const rows = await list(this.context, name);
     for (const row of rows) {
       if (row.state === "running" && row.endpoint?.pid !== undefined) {
-        this.seen.set(row.name, row.endpoint.pid);
+        this.seen.set(row.name, row.endpoint);
       } else {
         this.seen.delete(row.name);
       }

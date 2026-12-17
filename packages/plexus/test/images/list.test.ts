@@ -216,10 +216,20 @@ describe("list", () => {
 
     it("without a pid, belongs to a VM this PLexus launched with the start script", async () => {
       const launchedHere = await observe((launcher, dir) => {
+        launcher.run(imagePath(launcher, "dev"));
         launcher.run(imagePath(launcher, "dev"), { script: path.join(dir, "plexus", "start.st") });
         writeEndpoint(dir, { port: 7002 });
       });
-      expect(launchedHere.endpoint).toEqual({ url: "http://127.0.0.1:7002/" });
+      expect(launchedHere.pids).toHaveLength(2);
+      expect(launchedHere.endpoint).toEqual({ url: "http://127.0.0.1:7002/", pid: launchedHere.pids[1] });
+
+      // Of two VMs launched with it, either may have written it.
+      const launchedTwice = await observe((launcher, dir) => {
+        launcher.run(imagePath(launcher, "dev"), { script: path.join(dir, "plexus", "start.st") });
+        launcher.run(imagePath(launcher, "dev"), { script: path.join(dir, "plexus", "start.st") });
+        writeEndpoint(dir, { port: 7002 });
+      });
+      expect(launchedTwice.endpoint).toEqual({ url: "http://127.0.0.1:7002/" });
 
       const launchedElsewhere = await observe((launcher, dir) => {
         launcher.run(imagePath(launcher, "dev"), { script: "/old/.plexus/scripts/start-dev.st" });
@@ -272,7 +282,7 @@ describe("list", () => {
 
     it("is the image whose VM an earlier look saw, while it runs, without asking the host", () => {
       const { launcher, context } = answeringDev(["dev", "idle"]);
-      const seen = new Map([["dev", process.pid]]);
+      const seen = new Map([["dev", dev.endpoint]]);
 
       expect(answeringFromEndpoints(context, seen, "dev")).toEqual(dev);
       expect(answeringFromEndpoints(context, seen)).toEqual(dev);
@@ -281,7 +291,7 @@ describe("list", () => {
 
     it("says whether the image records its calls, as its start wrote, else as its create did", () => {
       const { launcher, context } = answeringDev();
-      const seen = new Map([["dev", process.pid]]);
+      const seen = new Map([["dev", dev.endpoint]]);
       writeEndpoint(launcher.imageDir("dev"), { port: 7001, pid: process.pid, more: ["telemetry=off", "telemetry.reason=switch-failed"] });
       expect(answeringFromEndpoints(context, seen, "dev")).toEqual({ ...dev, telemetry: { on: false, reason: "switch-failed" } });
 
@@ -294,7 +304,7 @@ describe("list", () => {
       const { launcher, context } = answeringDev(["dev", "other"]);
       expect(answeringFromEndpoints(context, new Map(), "dev")).toBeUndefined();
 
-      const seen = new Map([["dev", process.pid]]);
+      const seen = new Map([["dev", dev.endpoint]]);
       writeEndpoint(launcher.imageDir("other"), { port: 7002, pid: process.ppid });
       expect(answeringFromEndpoints(context, seen)).toBeUndefined();
       expect(answeringFromEndpoints(context, seen, "dev")).toEqual(dev);
@@ -305,9 +315,30 @@ describe("list", () => {
 
       const gone = spawnSync(process.execPath, ["-e", ""]).pid;
       writeEndpoint(launcher.imageDir("dev"), { port: 7001, pid: gone });
-      seen.set("dev", gone);
+      seen.set("dev", { ...dev.endpoint, pid: gone });
       expect(answeringFromEndpoints(context, seen, "dev")).toBeUndefined();
       expect(answeringFromEndpoints(context, seen, "missing")).toBeUndefined();
+    });
+
+    it("is the image seen at the address its endpoint names, when that names no pid, as on Windows", async () => {
+      const { home, launcher } = answeringDev(["dev", "idle"]);
+      writeEndpoint(launcher.imageDir("dev"), { port: 7001 });
+      const images = imagesWith({ home, launcher });
+      expect(images.answering("dev")).toBeUndefined();
+
+      await images.list();
+      expect(images.answering("dev")).toEqual(dev);
+      expect(images.answering()).toEqual(dev);
+      expect(launcher.called("listProcesses")).toHaveLength(1);
+
+      // Another start of the image, which binds a port of its own.
+      writeEndpoint(launcher.imageDir("dev"), { port: 7003 });
+      expect(images.answering("dev")).toBeUndefined();
+      expect(images.answering()).toBeUndefined();
+
+      const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+      const seen = new Map([["dev", { url: "http://127.0.0.1:7003/", pid: gone }]]);
+      expect(answeringFromEndpoints(testContext(home, launcher), seen, "dev")).toBeUndefined();
     });
 
     it("trusts only a VM a look of the same Images saw answering", async () => {

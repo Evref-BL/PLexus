@@ -5,7 +5,7 @@ export type Display = "headless" | "interactive";
 /** An MCP server an image runs: `http://127.0.0.1:<port><path>`. */
 export interface Endpoint {
   url: string;
-  /** The VM that wrote it, when the image could tell. */
+  /** The VM that wrote it, when the image or its command line tells. */
   pid?: number;
 }
 

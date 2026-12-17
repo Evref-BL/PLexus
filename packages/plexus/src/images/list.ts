@@ -50,14 +50,16 @@ export interface Answering {
  * The image a forwarded call goes to when the endpoint files alone can say:
  * the image named, or, naming none, the only image whose endpoint names a
  * live process, when that process is the VM an earlier look saw running the
- * image (`seen`, by image name). Undefined whenever only the look `list`
+ * image (`seen`, by image name). An endpoint without a pid, as an image on
+ * Windows writes, is of the VM seen at its address: each start binds a port
+ * of its own. Undefined whenever only the look `list`
  * takes can say, refusals included. Listing the host's processes reads every
- * process's command line, tens of milliseconds where there are many, which
- * each call would pay; a VM keeps its pid and its endpoint while it runs.
+ * process's command line, tens of milliseconds where there are many and most
+ * of a second on Windows, which each call would pay; a VM keeps its pid and its endpoint while it runs.
  */
 export function answeringFromEndpoints(
   context: ImagesContext,
-  seen: ReadonlyMap<string, number>,
+  seen: ReadonlyMap<string, Endpoint>,
   name?: string,
 ): Answering | undefined {
   let images: ImageFiles[];
@@ -87,20 +89,22 @@ export function answeringFromEndpoints(
     } catch {
       return undefined;
     }
-    if (handoff.pid === undefined) {
+    const url = endpointUrl(handoff);
+    const last = seen.get(files.name);
+    const pid = handoff.pid ?? (last?.url === url ? last.pid : undefined);
+    if (pid === undefined) {
       return undefined;
     }
-    if (isPidAlive(handoff.pid)) {
-      const url = endpointUrl(handoff);
+    if (isPidAlive(pid)) {
       const said = telemetryOf(properties);
       const telemetry = imageTelemetry(
-        { endpoint: { url, pid: handoff.pid }, ...(said === undefined ? {} : { telemetry: said }) },
+        { endpoint: { url, pid }, ...(said === undefined ? {} : { telemetry: said }) },
         telemetryOf(readProperties(files.created)),
       );
-      live.push({ files, url, pid: handoff.pid, ...(telemetry === undefined ? {} : { telemetry }) });
+      live.push({ files, url, pid, ...(telemetry === undefined ? {} : { telemetry }) });
     }
   }
-  if (live.length !== 1 || seen.get(live[0].files.name) !== live[0].pid) {
+  if (live.length !== 1 || seen.get(live[0].files.name)?.pid !== live[0].pid) {
     return undefined;
   }
   const [only] = live;
