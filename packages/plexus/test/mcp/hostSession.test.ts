@@ -16,8 +16,8 @@ describe("the sessions of a server", () => {
     const pids = async () => (await images.list()).map(({ name, sessions }) => [name, sessions?.map(({ id, pid }) => [id, pid])]);
 
     const uses = new SessionUses({});
-    uses.record(images, "dev", { id: "one" });
-    uses.record(images, "dev", { id: "two" });
+    uses.call("class_search").used(images, "dev", { id: "one" });
+    uses.call("class_search").used(images, "dev", { id: "two" });
     expect(await pids()).toEqual([
       ["dev", expect.arrayContaining([["one", process.pid], ["two", process.pid]])],
       ["other", undefined],
@@ -27,6 +27,23 @@ describe("the sessions of a server", () => {
       ["dev", expect.arrayContaining([["one", undefined], ["two", undefined]])],
       ["other", undefined],
     ]);
+  });
+
+  it("say of each call when it was made, and when it was answered, once for each image", async () => {
+    const home = tempHome();
+    const launcher = new FakeLauncher(home);
+    writeLauncherImage(launcher.imageDir("dev"), "dev");
+    fs.mkdirSync(path.join(launcher.imageDir("dev"), "plexus"));
+    const images = imagesWith({ home, launcher });
+    const calls = async () => (await images.list("dev"))[0].sessions?.[0].calls;
+
+    const call = new SessionUses({}).call("image_create");
+    const time = expect.stringMatching(/^\d{4}-.*Z$/);
+    call.used(images, "dev", { id: "one", created: true });
+    call.used(images, "dev", { id: "one", started: true });
+    expect(await calls()).toEqual([{ tool: "image_create", started: time, running: true }]);
+    call.ended("answered");
+    expect(await calls()).toEqual([{ tool: "image_create", started: time, ended: time }]);
   });
 
   it("are named by their host, else by the server, whatever else a call's _meta holds", () => {

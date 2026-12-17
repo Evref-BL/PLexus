@@ -5,6 +5,7 @@ import type {
   CreateResult,
   DeleteResult,
   Endpoint,
+  ImageCall,
   ImageInfo,
   ImageLogs,
   ImagesOptions,
@@ -21,7 +22,7 @@ import { deleteImage } from "./delete.js";
 import { endpointOf } from "./endpoint.js";
 import { answeringFromEndpoints, list, type Answering } from "./list.js";
 import { logs } from "./logs.js";
-import { endUse, recordUse, type SessionUse } from "./sessions.js";
+import { endCall, endUse, recordUse, type CallEnd, type SessionUse } from "./sessions.js";
 import { start } from "./start.js";
 import { stop } from "./stop.js";
 import { templates } from "./templates.js";
@@ -85,12 +86,22 @@ export class Images {
   }
 
   /**
-   * Records that a session this process serves uses the image.
+   * Records that a session this process serves uses the image, and the call
+   * it does it by, once for each call.
    *
    * @internal `plexus mcp`'s, which serves one.
    */
-  used(name: string, use: SessionUse): void {
-    recordUse(this.context, name, use);
+  used(name: string, use: SessionUse, call?: ImageCall): void {
+    recordUse(this.context, name, use, call);
+  }
+
+  /**
+   * Records how the call ended.
+   *
+   * @internal `plexus mcp`'s, which forwards it.
+   */
+  callEnded(name: string, id: string, call: ImageCall, end: CallEnd): void {
+    endCall(this.context, name, id, call, end);
   }
 
   /**

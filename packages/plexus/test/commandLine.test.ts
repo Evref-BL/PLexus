@@ -20,6 +20,7 @@ function harness(env: NodeJS.ProcessEnv = {}, stdin = "") {
     },
     answering: () => undefined,
     used: () => undefined,
+    callEnded: () => undefined,
     useEnded: () => undefined,
     endpoint: async (name) => {
       if (name === "stopped") {
@@ -31,6 +32,11 @@ function harness(env: NodeJS.ProcessEnv = {}, stdin = "") {
       calls.push(["list", name]);
       if (name === "gone") {
         throw new PlexusError("no-such-image", "There is no image gone.");
+      }
+      if (name === "used") {
+        const times = { firstUsed: "2026-12-16T08:00:00.000Z", lastUsed: "2026-12-16T08:00:01.000Z" };
+        const calls = [{ tool: "test_run", started: times.firstUsed, ended: times.lastUsed }];
+        return [{ name, path: "/x", state: "stopped", running: false, pids: [], sessions: [{ id: "one", ...times, calls }] }];
       }
       return name === "busy" ? [{ name, path: "/x", state: "running", running: true, pids: [1] }] : [];
     },
@@ -87,6 +93,13 @@ function harness(env: NodeJS.ProcessEnv = {}, stdin = "") {
 }
 
 describe("plexus", () => {
+  it("lists an image's sessions without their calls", async () => {
+    const cli = harness();
+    expect(await cli.run("image", "list", "used")).toBe(0);
+    expect(JSON.parse(cli.stdout())).toMatchObject([{ name: "used", sessions: [{ id: "one" }] }]);
+    expect(cli.stdout()).not.toContain("calls");
+  });
+
   it("runs each image verb with what its options say", async () => {
     const cli = harness();
     expect(await cli.run("image", "list")).toBe(0);

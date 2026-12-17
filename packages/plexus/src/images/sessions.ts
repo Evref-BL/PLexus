@@ -9,7 +9,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { ImageSession } from "../types.js";
+import { isRecord } from "../json.js";
+import type { ImageCall, ImageSession } from "../types.js";
 import type { ImagesContext } from "./context.js";
 import {
   errorCode,
@@ -24,8 +25,14 @@ import {
 /** A session using an image: its host's id for it, or its server's own. */
 export type SessionUse = Pick<ImageSession, "id" | "host" | "project" | "created" | "started">;
 
+/** How a call ended: answered, with an error when it failed, or cancelled by the host before its answer. */
+export type CallEnd = "answered" | "failed" | "cancelled";
+
 /** How many sessions an image keeps, the latest to use it; those that still run are kept beyond it. */
 const keptSessions = 20;
+
+/** How many calls a session keeps for an image, the latest; those that still run are kept beyond it. */
+const keptCalls = 20;
 
 /**
  * How long after its last use a session's server is still looked for: a server
@@ -35,21 +42,46 @@ const servedMs = 7 * 24 * 60 * 60_000;
 
 const extension = ".properties";
 
-/** Records that the session this process serves uses the image now. */
-export function recordUse(context: ImagesContext, name: string, use: SessionUse): void {
+/**
+ * What this process recorded, by file. Each write is made from here, so that
+ * one that fails is made good by the next: Windows can hold a file just written.
+ */
+const recorded = new Map<string, ImageSession>();
+
+/** Records that the session this process serves uses the image now, by the call when one is given. */
+export function recordUse(context: ImagesContext, name: string, use: SessionUse, call?: ImageCall): void {
   attempt(() => {
     const files = imageFiles(context, name);
     const file = ownFile(files, use.id);
     const now = context.now();
     const at = new Date(now).toISOString();
-    const own = sessionAt(file, now);
+    const own = ownRecord(file);
     // This process's first use takes over what servers now gone recorded.
     const earlier = own === undefined ? recordsIn(files, now).filter(({ session }) => session.id === use.id) : [];
+    const gone = earlier.filter(({ session }) => session.pid === undefined);
     const known = own === undefined ? earlier.map(({ session }) => session) : [own];
-    write(file, { ...merged([{ ...use, firstUsed: at, lastUsed: at }, ...known]), pid: process.pid });
+    record(file, {
+      ...merged([{ ...use, firstUsed: at, lastUsed: at }, ...known]),
+      pid: process.pid,
+      // Those of a server that still runs stay its own.
+      calls: kept([...(call === undefined ? [] : [call]), ...(own?.calls ?? gone.flatMap(({ session }) => session.calls ?? []))]),
+    });
     if (own === undefined) {
-      remove(earlier.filter(({ session }) => session.pid === undefined));
+      remove(gone.filter((each) => each.file !== file));
       forgetOldest(files, now);
+    }
+  });
+}
+
+/** Records how a call given to `recordUse` ended: the session used the image until now. */
+export function endCall(context: ImagesContext, name: string, id: string, call: ImageCall, end: CallEnd): void {
+  attempt(() => {
+    const file = ownFile(imageFiles(context, name), id);
+    const session = ownRecord(file);
+    if (session?.calls?.includes(call)) {
+      const ended = new Date(context.now()).toISOString();
+      const over: ImageCall = { tool: call.tool, started: call.started, ended, ...(end === "answered" ? {} : { [end]: true }) };
+      record(file, { ...session, lastUsed: ended, calls: session.calls.map((each) => (each === call ? over : each)) });
     }
   });
 }
@@ -58,11 +90,22 @@ export function recordUse(context: ImagesContext, name: string, use: SessionUse)
 export function endUse(context: ImagesContext, name: string, id: string): void {
   attempt(() => {
     const file = ownFile(imageFiles(context, name), id);
-    const session = sessionAt(file, context.now());
+    const session = ownRecord(file);
+    recorded.delete(file);
     if (session !== undefined) {
       write(file, { ...session, pid: undefined });
     }
   });
+}
+
+/** What this process recorded in its file: nothing once the image is gone, or another has its name. */
+function ownRecord(file: string): ImageSession | undefined {
+  return fs.existsSync(file) ? recorded.get(file) : undefined;
+}
+
+function record(file: string, session: ImageSession): void {
+  recorded.set(file, session);
+  write(file, session);
 }
 
 /** The sessions that used the image, the latest to use it first. */
@@ -75,8 +118,11 @@ export function sessionsOf(files: ImageFiles, now: number): ImageSession[] {
 
 /** One session, from what each of its servers recorded. */
 function merged(records: readonly ImageSession[]): ImageSession {
-  const [latest] = [...records].sort(latestFirst);
-  const pid = records.find((each) => each.pid !== undefined)?.pid;
+  const sorted = [...records].sort(latestFirst);
+  const [latest] = sorted;
+  const live = sorted.filter((each) => each.pid !== undefined);
+  const { pid } = live.find((each) => each.calls?.some((call) => call.running)) ?? live[0] ?? {};
+  const calls = kept(records.flatMap((each) => each.calls ?? []));
   return {
     id: latest.id,
     ...(latest.host === undefined ? {} : { host: latest.host }),
@@ -86,7 +132,15 @@ function merged(records: readonly ImageSession[]): ImageSession {
     firstUsed: records.map((each) => each.firstUsed).sort()[0],
     lastUsed: latest.lastUsed,
     ...(pid === undefined ? {} : { pid }),
+    ...(calls.length === 0 ? {} : { calls }),
   };
+}
+
+/** The calls to keep, the latest first. */
+function kept(calls: readonly ImageCall[]): ImageCall[] {
+  return [...calls]
+    .sort((left, right) => right.started.localeCompare(left.started))
+    .filter((call, index) => index < keptCalls || call.running);
 }
 
 function latestFirst(left: ImageSession, right: ImageSession): number {
@@ -125,6 +179,7 @@ function sessionAt(file: string, now: number): ImageSession | undefined {
   const last = Date.parse(record.last);
   // After the machine restarts, its pids name other processes.
   const serves = last > Math.max(now - servedMs, now - os.uptime() * 1000) && isPidAlive(pid);
+  const calls = callsIn(record.calls, serves);
   return {
     id: record.id,
     ...(record.host ? { host: { name: record.host, version: record["host.version"] ?? "" } } : {}),
@@ -134,11 +189,36 @@ function sessionAt(file: string, now: number): ImageSession | undefined {
     firstUsed: record.first,
     lastUsed: record.last,
     ...(serves ? { pid } : {}),
+    ...(calls.length === 0 ? {} : { calls }),
   };
 }
 
-function isTime(value: string | undefined): value is string {
-  return value !== undefined && !Number.isNaN(Date.parse(value));
+/** The calls a record holds. Those its server had not answered run while it does. */
+function callsIn(text: string | undefined, serves: boolean): ImageCall[] {
+  let calls: unknown;
+  try {
+    calls = JSON.parse(text ?? "[]");
+  } catch {
+    return [];
+  }
+  return (Array.isArray(calls) ? calls : []).flatMap((call: unknown) =>
+    isRecord(call) && typeof call.tool === "string" && isTime(call.started)
+      ? [
+          {
+            tool: call.tool,
+            started: call.started,
+            ...(isTime(call.ended) ? { ended: call.ended } : {}),
+            ...(call.failed === true ? { failed: true as const } : {}),
+            ...(call.cancelled === true ? { cancelled: true as const } : {}),
+            ...(call.running === true && serves ? { running: true as const } : {}),
+          },
+        ]
+      : [],
+  );
+}
+
+function isTime(value: unknown): value is string {
+  return typeof value === "string" && !Number.isNaN(Date.parse(value));
 }
 
 function forgetOldest(files: ImageFiles, now: number): void {
@@ -195,6 +275,7 @@ function write(file: string, session: ImageSession): void {
         first: session.firstUsed,
         last: session.lastUsed,
         ...(session.pid === undefined ? {} : { pid: String(session.pid) }),
+        ...(session.calls === undefined || session.calls.length === 0 ? {} : { calls: JSON.stringify(session.calls) }),
       }),
       "utf8",
     );
