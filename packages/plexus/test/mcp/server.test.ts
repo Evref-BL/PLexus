@@ -20,7 +20,7 @@ import * as texts from "../../src/answers/texts.js";
 import { defaultPharoMcpVersion } from "../../src/config/pharoMcpVersion.js";
 import { PlexusError } from "../../src/errors.js";
 import { scopeOfProject } from "../../src/images/names.js";
-import type { SessionUse } from "../../src/images/sessions.js";
+import type { CallEnd, SessionUse } from "../../src/images/sessions.js";
 import { callWaitMs } from "../../src/forward/index.js";
 import {
   createPlexusMcpServer,
@@ -34,7 +34,7 @@ import {
   type PlexusMcpServerOptions,
 } from "../../src/mcp/server.js";
 import { sessionOf, withTraceContext } from "../../src/telemetry/trace.js";
-import type { CreateOptions, Endpoint, ImageInfo, ImageSession, StartOptions, StopOptions } from "../../src/types.js";
+import type { CreateOptions, Endpoint, ImageCall, ImageInfo, ImageSession, StartOptions, StopOptions } from "../../src/types.js";
 
 /** Records what each test's spans are, through an SDK registered as an application registers one. */
 function recordSpans(): { exporter: InMemorySpanExporter; end(): void } {
@@ -177,9 +177,14 @@ class FakeImages implements ImagesApi {
   /** The uses recorded, and those ended, by image and session. */
   readonly uses: Array<[string, SessionUse]> = [];
   readonly usesEnded: Array<[string, string]> = [];
+  /** The calls recorded, as they start and as they end, by image. */
+  readonly callsRecorded: string[] = [];
 
-  used(name: string, use: SessionUse) {
+  used(name: string, use: SessionUse, call?: ImageCall) {
     this.uses.push([name, use]);
+    if (call !== undefined) {
+      this.callsRecorded.push(`${call.tool} on ${name} starts`);
+    }
     const now = new Date().toISOString();
     this.rows = this.rows.map((each) =>
       sameName(each.name, name)
@@ -192,6 +197,10 @@ class FakeImages implements ImagesApi {
           }
         : each,
     );
+  }
+
+  callEnded(name: string, _id: string, call: ImageCall, end: CallEnd) {
+    this.callsRecorded.push(`${call.tool} on ${name} ${end}`);
   }
 
   useEnded(name: string, id: string) {
@@ -1682,7 +1691,8 @@ describe("plexus mcp", () => {
 
   it("aborts a forwarded call the host cancels, and answers nothing for it", async () => {
     let signal: AbortSignal | undefined;
-    const { client, responded } = await connect(new FakeImages([row("dev", { port: 7001 })]), {}, (_endpoint, _name, _args, options) => {
+    const images = new FakeImages([row("dev", { port: 7001 })]);
+    const { client, responded } = await connect(images, {}, (_endpoint, _name, _args, options) => {
       signal = options.signal;
       return new Promise((_resolve, reject) => {
         options.signal?.addEventListener("abort", () =>
@@ -1702,6 +1712,7 @@ describe("plexus mcp", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(signal.aborted).toBe(true);
     expect(responded).toHaveLength(answeredBefore);
+    expect(images.callsRecorded).toEqual(["image_evaluate on dev starts", "image_evaluate on dev cancelled"]);
   });
 
   it("says the tool list changed after a start, a stop or a delete, an image that stopped unsaved included, and only then", async () => {
@@ -1768,6 +1779,36 @@ describe("plexus mcp telling whose session uses an image", () => {
       ["new", true, { created: true }],
       ["new", true, { started: true }],
       ["dev", true, {}],
+    ]);
+  });
+
+  it("records each call that uses an image, once, as it starts and as it is answered", async () => {
+    const images = new FakeImages([row("dev", { port: 7001 })]);
+    const during: string[][] = [];
+    const { call } = await connect(images, { "http://127.0.0.1:7001/": [tool("class_search")] }, async (_endpoint, name, args) => {
+      during.push([...images.callsRecorded]);
+      if (args.query === "unanswered") {
+        throw forwardFailure("MCP request timed out after 120000ms", { kind: "timeout", waitedMs: 120_000 });
+      }
+      return { content: [{ type: "text", text: name }], ...(args.query === "refused" ? { isError: true } : {}) };
+    });
+    await call("class_search", { image: "dev" });
+    await call("class_search", { image: "dev", query: "refused" });
+    await call("class_search", { image: "dev", query: "unanswered" });
+    await call("image_create", { image: "new" });
+    await call("image_list");
+    await call("image_stop", { image: "dev" });
+
+    expect(during[0]).toEqual(["class_search on dev starts"]);
+    expect(images.callsRecorded).toEqual([
+      "class_search on dev starts",
+      "class_search on dev answered",
+      "class_search on dev starts",
+      "class_search on dev failed",
+      "class_search on dev starts",
+      "class_search on dev failed",
+      "image_create on new starts",
+      "image_create on new answered",
     ]);
   });
 

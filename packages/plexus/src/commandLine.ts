@@ -14,7 +14,7 @@ import type { InternalImagesOptions } from "./images/context.js";
 import { earlierScopeOfProject, scopeOfProject } from "./images/names.js";
 import { imageTools, runPlexusMcpServer, type ImagesApi, type PlexusMcpServerOptions } from "./mcp/server.js";
 import { tracesExport } from "./telemetry/sdk.js";
-import type { Display, Endpoint, ImageToolResult, StartOptions } from "./types.js";
+import type { Display, Endpoint, ImageInfo, ImageToolResult, StartOptions } from "./types.js";
 import { plexusVersion } from "./version.js";
 
 interface CliIo {
@@ -384,6 +384,13 @@ function toolArguments(text: string | undefined, usage: string): Record<string, 
   return value;
 }
 
+/** A row of `image list`: its sessions' calls, up to some hundreds, are the library's to say. */
+function withoutCalls(row: ImageInfo): ImageInfo {
+  return row.sessions === undefined
+    ? row
+    : { ...row, sessions: row.sessions.map((session) => ({ ...session, calls: undefined })) };
+}
+
 /** What a tool answered, as text: its text as it is, and what is no text, such as a picture, as JSON. */
 function answerText(result: ImageToolResult): string {
   return result.content.map((item) => (typeof item.text === "string" ? item.text : JSON.stringify(item))).join("\n");
@@ -527,7 +534,7 @@ export async function runCli(
         print(await images.delete(name));
         break;
       case "list":
-        print(await images.list(name));
+        print((await images.list(name)).map(withoutCalls));
         break;
       case "logs": {
         const from = parsed.values.get("from");

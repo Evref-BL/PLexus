@@ -48,14 +48,14 @@ import {
   withTraceContext,
 } from "../telemetry/trace.js";
 import type { Display, Endpoint, ImageInfo, ImageMcp, ImageTelemetry } from "../types.js";
-import type { SessionUse } from "../images/sessions.js";
+import type { CallEnd, SessionUse } from "../images/sessions.js";
 import { plexusVersion } from "../version.js";
 import { checkoutHolding } from "./checkout.js";
-import { SessionUses } from "./hostSession.js";
+import { SessionUses, type SessionCall } from "./hostSession.js";
 
 export type ImagesApi = Pick<
   Images,
-  "templates" | "list" | "create" | "start" | "stop" | "delete" | "answering" | "used" | "useEnded"
+  "templates" | "list" | "create" | "start" | "stop" | "delete" | "answering" | "used" | "callEnded" | "useEnded"
 >;
 
 /** What a forwarded call carries beside its arguments. */
@@ -933,9 +933,19 @@ export function createPlexusMcpServer(
       return asked;
     }
     return context.with(contextFromMeta(request.params._meta), () =>
-      servedCall(parts, request.params, ctx, () =>
-        answerCall(parts, request.params, ctx.mcpReq.signal, parts.uses.idOf(host.current, request.params._meta)),
-      ),
+      servedCall(parts, request.params, ctx, async () => {
+        const call = parts.uses.call(request.params.name);
+        const session = parts.uses.idOf(host.current, request.params._meta);
+        const { signal } = ctx.mcpReq;
+        let end: CallEnd = "failed";
+        try {
+          const answered = await answerCall(parts, request.params, signal, session, call);
+          end = signal.aborted ? "cancelled" : answered.result.isError === true ? "failed" : "answered";
+          return answered;
+        } finally {
+          call.ended(end);
+        }
+      }),
     );
   });
 
@@ -1115,6 +1125,7 @@ async function answerCall(
   params: { name: string; arguments?: Record<string, unknown> },
   signal: AbortSignal,
   session: string,
+  call: SessionCall,
 ): Promise<Answered> {
   const name = params.name;
   let args = (params.arguments ?? {}) as Record<string, unknown>;
@@ -1134,7 +1145,7 @@ async function answerCall(
   }
   const images = serving.images;
   const use: RecordUse = (image, did = {}) =>
-    parts.uses.record(images, image, {
+    call.used(images, image, {
       id: session,
       ...(parts.host.current === undefined ? {} : { host: parts.host.current }),
       ...(serving.project === undefined ? {} : { project: serving.project }),

@@ -122,8 +122,24 @@ export interface ImageSession {
   firstUsed: string;
   /** When it last did. */
   lastUsed: string;
-  /** The `plexus mcp` process serving it, while that runs. */
+  /** The `plexus mcp` process serving it, while that runs: of several, one that runs a call, else the latest used. */
   pid?: number;
+  /** Its latest calls that used the image, and all those still running, the latest first. */
+  calls?: ImageCall[];
+}
+
+/** A session's call that used an image: of one of the image's tools, or a create or start of the image. */
+export interface ImageCall {
+  tool: string;
+  /** When it was made, as an ISO date and time. */
+  started: string;
+  /** When it was answered or cancelled: absent while it runs, and when its server ended before. */
+  ended?: string;
+  /** Its answer was an error. */
+  failed?: true;
+  /** The host gave up on it before its answer. */
+  cancelled?: true;
+  running?: true;
 }
 
 /**

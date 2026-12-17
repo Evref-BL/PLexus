@@ -126,7 +126,8 @@ call one of its tools:
 - `image_start` on an image already running says when another session that still
   runs last used it, and in which host.
 - `plexus image list` and the library's `list` give them all as `sessions`. A
-  session has a `pid` while its server runs.
+  session has a `pid` while its server runs. The library gives its latest
+  `calls` too: the tool, when it was called, and when and how it ended.
 
 A session is the one its host names:
 
@@ -136,6 +137,7 @@ A session is the one its host names:
 - For any other host, a session lasts as long as its server.
 
 The records are in `<image>/plexus/sessions/`: the session's id, the host's name
-and version, the project's directory, the server's pid and the times. They stay
-on the machine and go with the image. An image keeps its twenty latest
-sessions, and those still running.
+and version, the project's directory, the server's pid, the times, and the
+names of the tools called, without their arguments. They stay on the machine
+and go with the image. An image keeps its twenty latest sessions, and those
+still running; a session, its twenty latest calls, and those still running.

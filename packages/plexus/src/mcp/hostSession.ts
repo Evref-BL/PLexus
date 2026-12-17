@@ -5,8 +5,9 @@
 import { randomUUID } from "node:crypto";
 import type { ClientIdentity } from "../forward/jsonRpc.js";
 import type { Images } from "../images/index.js";
-import type { SessionUse } from "../images/sessions.js";
+import type { CallEnd, SessionUse } from "../images/sessions.js";
 import { isRecord } from "../json.js";
+import type { ImageCall } from "../types.js";
 
 /**
  * The id the host gives the session a call comes from, when it gives one:
@@ -33,6 +34,12 @@ export function hostSessionId(
     .find((id) => id !== "");
 }
 
+/** A call of a session, recorded with the images it uses. */
+export interface SessionCall {
+  used(images: Pick<Images, "used" | "callEnded" | "useEnded">, image: string, use: SessionUse): void;
+  ended(end: CallEnd): void;
+}
+
 /**
  * The images the sessions of one server use, recorded with each image: a host
  * that names no session has one for the server's process.
@@ -47,9 +54,22 @@ export class SessionUses {
     return hostSessionId(host, meta, this.env) ?? this.unnamed;
   }
 
-  record(images: Pick<Images, "used" | "useEnded">, image: string, use: SessionUse): void {
-    images.used(image, use);
-    this.ends.set(`${use.id} ${image}`, () => images.useEnded(image, use.id));
+  /**
+   * A call as it starts. `used` records each image it uses, with what it did
+   * to it, and `ended` how it ended.
+   */
+  call(tool: string): SessionCall {
+    const call: ImageCall = { tool, started: new Date().toISOString(), running: true };
+    const ends = new Map<string, (end: CallEnd) => void>();
+    return {
+      used: (images, image, use) => {
+        // A create that starts its image uses it twice, in one call.
+        images.used(image, use, ends.has(image) ? undefined : call);
+        ends.set(image, (end) => images.callEnded(image, use.id, call, end));
+        this.ends.set(`${use.id} ${image}`, () => images.useEnded(image, use.id));
+      },
+      ended: (end) => ends.forEach((record) => record(end)),
+    };
   }
 
   /** The server closes: its sessions use the images no more. */

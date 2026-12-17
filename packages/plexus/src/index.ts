@@ -17,6 +17,7 @@ export type {
   DeleteResult,
   Display,
   Endpoint,
+  ImageCall,
   ImageInfo,
   ImageLogs,
   ImageMcp,
