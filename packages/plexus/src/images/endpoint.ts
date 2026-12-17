@@ -56,11 +56,14 @@ export function observeEndpoint(
       ? { endpoint: { url, pid: handoff.pid }, ...said }
       : { problem: `the endpoint names pid ${handoff.pid}, which does not run this image` };
   }
-  // An image that cannot tell its pid writes none. A VM this PLexus launched
-  // names the start script on its command line, and that VM is the writer.
-  return vms.some((vm) => namesStartScript(vm, files))
-    ? { endpoint: { url }, ...said }
-    : { problem: "not started by this PLexus" };
+  // An image that cannot tell its pid, as on Windows, writes none. A VM this
+  // PLexus launched names the start script on its command line, and that VM
+  // is the writer.
+  const writers = vms.filter((vm) => namesStartScript(vm, files));
+  if (writers.length === 0) {
+    return { problem: "not started by this PLexus" };
+  }
+  return { endpoint: writers.length === 1 ? { url, pid: writers[0].pid } : { url }, ...said };
 }
 
 /**
