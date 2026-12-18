@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
+// TypeScript 7 has no compiler API to parse with; rolldown, which vite builds
+// on, parses TypeScript into an ESTree.
+import { parseAst } from "rolldown/parseAst";
 import { describe, expect, it } from "vitest";
 import { imageTools } from "../../src/mcp/server.js";
 
@@ -9,15 +11,21 @@ const sources = path.join(path.dirname(path.dirname(path.dirname(fileURLToPath(i
 
 /** Every piece of text a file writes: its string literals and the text of its templates. */
 function stringsOf(file: string): string[] {
-  const source = ts.createSourceFile(file, fs.readFileSync(file, "utf8"), ts.ScriptTarget.Latest);
   const found: string[] = [];
-  const visit = (node: ts.Node) => {
-    if (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) {
-      found.push(node.text);
+  const visit = (node: unknown): void => {
+    if (node === null || typeof node !== "object") {
+      return;
     }
-    ts.forEachChild(node, visit);
+    const { type, value } = node as { type?: unknown; value?: unknown };
+    if (type === "Literal" && typeof value === "string") {
+      found.push(value);
+    } else if (type === "TemplateElement") {
+      const { cooked, raw } = value as { cooked: string | null; raw: string };
+      found.push(cooked ?? raw);
+    }
+    Object.values(node).forEach(visit);
   };
-  visit(source);
+  visit(parseAst(fs.readFileSync(file, "utf8"), { lang: "ts" }, file));
   return found;
 }
 
