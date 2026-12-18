@@ -59,7 +59,7 @@ export async function create(
     if (given(options.template) !== undefined || given(options.category) !== undefined || options.fresh === true) {
       throw new PlexusError("invalid-arguments", texts.fromTakesNoTemplate());
     }
-    removeLeftovers(context.home);
+    await removeLeftovers(context.home);
     const copied = await createFromImage(context, files, from, {
       ...(script === undefined ? {} : { script }),
       everyStart: options.everyStart === true,
@@ -75,7 +75,7 @@ export async function create(
     };
   }
   const template = await resolveTemplate(context, given(options.template), given(options.category));
-  removeLeftovers(context.home);
+  await removeLeftovers(context.home);
 
   const disposable = options.disposable === true;
   let fromBase = false;
@@ -144,7 +144,7 @@ async function buildWithScript(
     renameImage(build.dir, build.diskName, files.diskName);
     moveIntoStore(build.dir, files);
   } catch (error) {
-    removeDirectory(context.home, build.dir);
+    await removeDirectory(context.home, build.dir);
     throw error;
   }
 
@@ -168,7 +168,7 @@ async function buildWithScript(
     }
     fs.rmSync(files.building, { force: true });
   } catch (error) {
-    removeDirectory(context.home, files.dir);
+    await removeDirectory(context.home, files.dir);
     throw error;
   }
 }

@@ -2,11 +2,12 @@ import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { storeRoot, tmpRoot } from "../../src/home.js";
 import { imagesContext } from "../../src/images/context.js";
 import { deleteImage } from "../../src/images/delete.js";
 import { stop } from "../../src/images/stop.js";
+import { ownerOf, removeDirectory } from "../../src/images/store.js";
 import type { ImageToolResult } from "../../src/types.js";
 import {
   failed,
@@ -860,5 +861,77 @@ describe("delete", () => {
       code: "no-such-image",
       message: "There is no image other. image_list names the images there are; image_create makes one.",
     });
+  });
+});
+
+describe("removing an image's directory", () => {
+  /** Has renaming `dir` fail as Windows does while it holds it, `times` times. */
+  function held(dir: string, times: number): { renames: () => number; restore: () => void } {
+    const rename = fs.renameSync.bind(fs);
+    let renames = 0;
+    const spy = vi.spyOn(fs, "renameSync").mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
+      if (String(from) === dir && ++renames <= times) {
+        throw Object.assign(new Error(`EBUSY: resource busy or locked, rename '${dir}'`), { code: "EBUSY" });
+      }
+      rename(from, to);
+    }) as typeof fs.renameSync);
+    return { renames: () => renames, restore: () => spy.mockRestore() };
+  }
+
+  it("tries again on Windows while the directory is held, as Windows holds it after a VM that ran in it ends", async () => {
+    const { home, dir } = setup();
+    const holding = held(dir, 2);
+    try {
+      await removeDirectory(home, dir, { platform: "win32" });
+    } finally {
+      holding.restore();
+    }
+    expect(holding.renames()).toBe(3);
+    expect(fs.readdirSync(storeRoot(home))).toEqual([]);
+    expect(fs.readdirSync(tmpRoot(home))).toEqual([]);
+  });
+
+  it("fails at once on other systems, where a held directory stays held", async () => {
+    const { home, dir } = setup();
+    const holding = held(dir, 1);
+    try {
+      await expect(removeDirectory(home, dir, { platform: "linux" })).rejects.toMatchObject({ code: "EBUSY" });
+    } finally {
+      holding.restore();
+    }
+    expect(holding.renames()).toBe(1);
+    expect(fs.existsSync(dir)).toBe(true);
+  });
+
+  it("fails at once on Windows too when told not to wait, as the sweep of leftovers does", async () => {
+    const { home, dir } = setup();
+    const holding = held(dir, 1);
+    try {
+      await expect(removeDirectory(home, dir, { wait: false, platform: "win32" })).rejects.toMatchObject({
+        code: "EBUSY",
+      });
+    } finally {
+      holding.restore();
+    }
+    expect(holding.renames()).toBe(1);
+    expect(fs.existsSync(dir)).toBe(true);
+  });
+
+  it("leaves in tmp, named after this process, what it cannot remove once out of the store", async () => {
+    const { home, dir } = setup();
+    const remove = fs.promises.rm.bind(fs.promises);
+    const spy = vi.spyOn(fs.promises, "rm").mockImplementation(async (target, options) => {
+      if (path.dirname(String(target)) === tmpRoot(home)) {
+        throw Object.assign(new Error(`EBUSY: resource busy or locked, rmdir '${String(target)}'`), { code: "EBUSY" });
+      }
+      await remove(target, options);
+    });
+    try {
+      await removeDirectory(home, dir);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.readdirSync(storeRoot(home))).toEqual([]);
+    expect(fs.readdirSync(tmpRoot(home)).map(ownerOf)).toEqual([process.pid]);
   });
 });

@@ -81,7 +81,7 @@ export async function createFromImage(
       // Telemetry never fails a create: the copy is made again, from the
       // start since a failed load leaves clones behind, without it.
       telemetryFailed = prepared.failure;
-      removeDirectory(context.home, files.dir);
+      await removeDirectory(context.home, files.dir);
       await copyIntoStore(context, files, source);
       prepared = await prepareCopy(context, files, source, options, false);
     }
@@ -115,7 +115,7 @@ export async function createFromImage(
     fs.rmSync(files.building, { force: true });
     return { sourceRunning, ...(prepared.repositories === undefined ? {} : { repositories: prepared.repositories }) };
   } catch (error) {
-    removeDirectory(context.home, files.dir);
+    await removeDirectory(context.home, files.dir);
     throw error;
   }
 }

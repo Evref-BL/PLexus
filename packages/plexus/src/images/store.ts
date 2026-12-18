@@ -9,6 +9,7 @@ import * as texts from "../answers/texts.js";
 import { PlexusError } from "../errors.js";
 import { parseProperties } from "../properties.js";
 import { storeRoot, tmpRoot } from "../home.js";
+import { removeQuietly, renameRetrying } from "../launcher/files.js";
 import type { ImageInfo, ImageTelemetry, TelemetryOffReason } from "../types.js";
 import type { ImagesContext } from "./context.js";
 import { diskName, nameOfDisk } from "./names.js";
@@ -262,13 +263,24 @@ export function ownerOf(name: string): number | undefined {
 
 /**
  * Remove a directory: rename it out of the store first, so that nothing
- * lists or launches a half-removed image while the files go.
+ * lists or launches a half-removed image while the files go. Windows holds a
+ * directory for a moment after a VM that ran in it ends, so the rename tries
+ * again for a while, unless told not to wait. Once the directory is out of
+ * the store, what cannot be removed is left for the sweep of leftovers.
  */
-export function removeDirectory(home: string, dir: string): void {
+export async function removeDirectory(
+  home: string,
+  dir: string,
+  options: { wait?: boolean; platform?: NodeJS.Platform } = {},
+): Promise<void> {
   const doomed = ownedName(path.join(tmpRoot(home), `${path.basename(dir)}-`));
   fs.mkdirSync(tmpRoot(home), { recursive: true });
   try {
-    fs.renameSync(dir, doomed);
+    if (options.wait === false) {
+      fs.renameSync(dir, doomed);
+    } else {
+      await renameRetrying(dir, doomed, options.platform);
+    }
   } catch (error) {
     if (errorCode(error) === "ENOENT") {
       return;
@@ -276,11 +288,12 @@ export function removeDirectory(home: string, dir: string): void {
     if (errorCode(error) !== "EXDEV") {
       throw error;
     }
-    // A store linked to another volume cannot rename out of it.
-    fs.rmSync(dir, { recursive: true, force: true });
+    // A store linked to another volume cannot rename out of it: the image is
+    // removed where it is.
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 5 });
     return;
   }
-  fs.rmSync(doomed, { recursive: true, force: true });
+  await removeQuietly(doomed);
 }
 
 export function errorCode(error: unknown): string | undefined {

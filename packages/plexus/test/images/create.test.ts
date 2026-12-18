@@ -667,20 +667,20 @@ describe("evicting bases", () => {
     fs.writeFileSync(path.join(basesRoot(home), `${name}.used`), `${now - daysAgo * day}\n`);
   }
 
-  it("removes a base no create used for thirty days, whatever its pin, and keeps the others", () => {
+  it("removes a base no create used for thirty days, whatever its pin, and keeps the others", async () => {
     const { home, context } = setup();
     const now = context.clock.now;
     baseUsed(home, now, "a-mcp-1.0.0", 31);
     baseUsed(home, now, "b-mcp-1.0.0", 29);
     baseUsed(home, now, `c-mcp-${pin}`, 45);
 
-    evictBases(context);
+    await evictBases(context);
 
     expect(listing(basesRoot(home))).toEqual(["b-mcp-1.0.0", "b-mcp-1.0.0.used"]);
     expect(unusedBaseMs).toBe(30 * day);
   });
 
-  it("removes what a base records about its builds with it, and the records of a base already gone", () => {
+  it("removes what a base records about its builds with it, and the records of a base already gone", async () => {
     const { home, context } = setup();
     const now = context.clock.now;
     baseUsed(home, now, "old-mcp-1.0.0", 31);
@@ -690,7 +690,7 @@ describe("evicting bases", () => {
       fs.writeFileSync(path.join(basesRoot(home), `${name}.build-failed`), '"b"\nwhy\n');
     }
 
-    evictBases(context);
+    await evictBases(context);
 
     expect(listing(basesRoot(home))).toEqual([
       "kept-mcp-1.0.0",
@@ -700,7 +700,7 @@ describe("evicting bases", () => {
     ]);
   });
 
-  it("beyond the size cap, removes the least recently used first, but never one used within a day", () => {
+  it("beyond the size cap, removes the least recently used first, but never one used within a day", async () => {
     const { home, context } = setup();
     const now = context.clock.now;
     baseUsed(home, now, "oldest", 5, 100);
@@ -709,16 +709,16 @@ describe("evicting bases", () => {
     baseUsed(home, now, "copying", 0.5, 100);
     baseUsed(home, now, "just-built", 0, 100);
 
-    evictBases(context, { capBytes: 300 });
+    await evictBases(context, { capBytes: 300 });
     expect(bases(home)).toEqual(["copying", "just-built", "old"]);
 
-    evictBases(context, { capBytes: 50 });
+    await evictBases(context, { capBytes: 50 });
     expect(bases(home)).toEqual(["copying", "just-built"]);
     expect(recentlyUsedBaseMs).toBe(day);
     expect(basesCapBytes).toBe(5 * 1024 ** 3);
   });
 
-  it("counts an unstamped base as used when its directory last changed", () => {
+  it("counts an unstamped base as used when its directory last changed", async () => {
     const { home, context } = setup();
     for (const [name, daysAgo] of [["fresh", 1], ["stale", 40]] as const) {
       const dir = path.join(basesRoot(home), name);
@@ -728,18 +728,18 @@ describe("evicting bases", () => {
       fs.utimesSync(dir, at, at);
     }
 
-    evictBases(context);
+    await evictBases(context);
 
     expect(bases(home)).toEqual(["fresh"]);
   });
 
-  it("removes a failure record once it no longer holds its base back", () => {
+  it("removes a failure record once it no longer holds its base back", async () => {
     const { home, context } = setup();
     fs.mkdirSync(basesRoot(home), { recursive: true });
     fs.writeFileSync(path.join(basesRoot(home), "recent.failed"), `${context.clock.now - 60_000}\nwhy\n`);
     fs.writeFileSync(path.join(basesRoot(home), "spent.failed"), `${context.clock.now - failedTelemetryBaseRetryMs}\nwhy\n`);
 
-    evictBases(context);
+    await evictBases(context);
 
     expect(bases(home)).toEqual(["recent.failed"]);
   });
@@ -749,9 +749,23 @@ describe("evicting bases", () => {
     baseUsed(home, context.clock.now, key, 90);
 
     await create(context, "dev", { ...options });
-    evictBases(context, { capBytes: 0 });
+    await evictBases(context, { capBytes: 0 });
 
     expect(fs.existsSync(path.join(basesRoot(home), key, "base.image"))).toBe(true);
+  });
+
+  it("keeps a base a create stamped while the eviction was removing an older one", async () => {
+    const { home, context } = setup();
+    const now = context.clock.now;
+    baseUsed(home, now, "older", 40);
+    baseUsed(home, now, "copying", 35);
+
+    const evicting = evictBases(context);
+    // A create in this process stamps it while the removal of the older base waits.
+    fs.writeFileSync(path.join(basesRoot(home), "copying.used"), `${now}\n`);
+    await evicting;
+
+    expect(bases(home)).toEqual(["copying"]);
   });
 });
 

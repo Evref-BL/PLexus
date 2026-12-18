@@ -33,7 +33,7 @@ export async function deleteImage(
   if (lock.state === "held") {
     throw beingStarted(files, lock.holder);
   }
-  removeDirectory(context.home, files.dir);
+  await removeDirectory(context.home, files.dir);
   await deleteLaunchLogs(context, files);
   return { name };
 }

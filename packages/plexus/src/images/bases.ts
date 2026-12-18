@@ -185,9 +185,9 @@ async function ensureBaseHolding(
   const key = baseKey(template.name, template.category, pin, telemetry);
   const dir = path.join(basesRoot(context.home), key);
   const isBase = () => isFile(path.join(dir, `${baseFileName}.image`));
-  const copied = (base: Base): Base => {
+  const copied = async (base: Base): Promise<Base> => {
     used(context, key);
-    evictBases(context);
+    await evictBases(context);
     return base;
   };
   if (isBase()) {
@@ -268,7 +268,7 @@ async function buildBase(
       fs.rmSync(replaced, { recursive: true, force: true });
     }
   } catch (error) {
-    removeDirectory(context.home, build.dir);
+    await removeDirectory(context.home, build.dir);
     if (error instanceof PlexusError || !isBase()) {
       throw error;
     }
@@ -384,10 +384,10 @@ export const recentlyUsedBaseMs = 24 * 60 * 60_000;
  * the home may be creating from a base of its own pin. A failure record goes
  * once it no longer holds a base back, and a base's records with it.
  */
-export function evictBases(
+export async function evictBases(
   context: ImagesContext,
   limits: { unusedMs?: number; capBytes?: number } = {},
-): void {
+): Promise<void> {
   const unusedMs = limits.unusedMs ?? unusedBaseMs;
   const capBytes = limits.capBytes ?? basesCapBytes;
   const root = basesRoot(context.home);
@@ -411,8 +411,14 @@ export function evictBases(
       break;
     }
     if (now - base.usedAt >= unusedMs || held > capBytes) {
+      // A create may have stamped it while an earlier removal waited. The
+      // stamp is read again right before the rename, and the rename does not
+      // wait: a base that is held is left for a later create to remove.
+      if (now - lastUsed(root, base.key) < recentlyUsedBaseMs) {
+        continue;
+      }
       try {
-        removeDirectory(context.home, base.dir);
+        await removeDirectory(context.home, base.dir, { wait: false });
         for (const suffix of [usedSuffix, buildSuffix, rebuildFailedSuffix]) {
           fs.rmSync(path.join(root, `${base.key}${suffix}`), { force: true });
         }

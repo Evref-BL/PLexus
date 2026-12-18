@@ -11,20 +11,22 @@ import { isPidAlive, ownerOf, removeDirectory } from "./store.js";
  * belongs to a process that is gone goes, and a running one keeps its own.
  * Nothing here fails the caller: what cannot go now is tried again next time.
  */
-export function removeLeftovers(home: string): void {
-  removeOrphans(storeRoot(home), (entry) => entry.startsWith(buildPrefix), (dir) =>
-    removeDirectory(home, dir),
+export async function removeLeftovers(home: string): Promise<void> {
+  // A VM that a killed create left may still run in its build: the sweep does
+  // not wait for it.
+  await removeOrphans(storeRoot(home), (entry) => entry.startsWith(buildPrefix), (dir) =>
+    removeDirectory(home, dir, { wait: false }),
   );
-  removeOrphans(tmpRoot(home), () => true, (entry) =>
+  await removeOrphans(tmpRoot(home), () => true, (entry) =>
     fs.rmSync(entry, { recursive: true, force: true }),
   );
 }
 
-function removeOrphans(
+async function removeOrphans(
   root: string,
   candidate: (entry: string) => boolean,
-  remove: (entry: string) => void,
-): void {
+  remove: (entry: string) => void | Promise<void>,
+): Promise<void> {
   let entries: string[];
   try {
     entries = fs.readdirSync(root);
@@ -37,7 +39,7 @@ function removeOrphans(
       continue;
     }
     try {
-      remove(path.join(root, entry));
+      await remove(path.join(root, entry));
     } catch {
       // A file held open, as Windows keeps them: the next create tries again.
     }
