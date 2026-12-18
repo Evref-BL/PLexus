@@ -6,8 +6,9 @@ rest.
 ## Validation
 
 - `npm run check`: typecheck, build and unit tests.
-- `npm run smoke:start-route-stop -- --template "<template>"` runs a real
-  image in a scratch scope of its own. It is not part of `npm run check`.
+- `npm run smoke:start-route-stop` runs a real image in a scratch scope of
+  its own. Its options are listed at the top of
+  `scripts/smoke-start-route-stop.mjs`. It is not part of `npm run check`.
 
 ## Issues and pull requests
 
