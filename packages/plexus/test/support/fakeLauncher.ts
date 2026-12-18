@@ -19,11 +19,12 @@ import type { KillGrace } from "../../src/launcher/kill.js";
 
 const tempDirs: string[] = [];
 
-afterEach(() => {
+afterEach(async () => {
   for (const dir of tempDirs.splice(0)) {
     // Windows keeps a folder busy a moment after a process run from it
-    // exits, or while it scans what was written there: Node retries those.
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    // exits. `fs.promises.rm` retries a busy folder; Node 22's `rmSync` gives
+    // up on one at once.
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
