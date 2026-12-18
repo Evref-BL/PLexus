@@ -6,6 +6,8 @@ import { describe, expect, it, vi } from "vitest";
 import { storeRoot, tmpRoot } from "../../src/home.js";
 import { imagesContext } from "../../src/images/context.js";
 import { deleteImage } from "../../src/images/delete.js";
+import { list } from "../../src/images/list.js";
+import { buildPrefix } from "../../src/images/names.js";
 import { stop } from "../../src/images/stop.js";
 import { ownerOf, removeDirectory } from "../../src/images/store.js";
 import type { ImageToolResult } from "../../src/types.js";
@@ -933,5 +935,52 @@ describe("removing an image's directory", () => {
     }
     expect(fs.readdirSync(storeRoot(home))).toEqual([]);
     expect(fs.readdirSync(tmpRoot(home)).map(ownerOf)).toEqual([process.pid]);
+  });
+
+  /** Has every rename into tmp fail, as it does when tmp is on another volume than the store. */
+  function tmpElsewhere(home: string): () => void {
+    const rename = fs.renameSync.bind(fs);
+    const spy = vi.spyOn(fs, "renameSync").mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
+      if (path.dirname(String(to)) === tmpRoot(home)) {
+        throw Object.assign(new Error(`EXDEV: cross-device link not permitted, rename '${String(from)}'`), {
+          code: "EXDEV",
+        });
+      }
+      rename(from, to);
+    }) as typeof fs.renameSync);
+    return () => spy.mockRestore();
+  }
+
+  it("removes the directory beside itself when tmp is on another volume than the store", async () => {
+    const { home, dir } = setup();
+    const restore = tmpElsewhere(home);
+    try {
+      await removeDirectory(home, dir);
+    } finally {
+      restore();
+    }
+    expect(fs.readdirSync(storeRoot(home))).toEqual([]);
+  });
+
+  it("leaves what it cannot remove there under a name no list shows, named after this process", async () => {
+    const { home, dir, context } = setup();
+    const restore = tmpElsewhere(home);
+    const remove = fs.promises.rm.bind(fs.promises);
+    const spy = vi.spyOn(fs.promises, "rm").mockImplementation(async (target, options) => {
+      if (path.dirname(String(target)) === storeRoot(home)) {
+        throw Object.assign(new Error(`EBUSY: resource busy or locked, rmdir '${String(target)}'`), { code: "EBUSY" });
+      }
+      await remove(target, options);
+    });
+    try {
+      await removeDirectory(home, dir);
+    } finally {
+      spy.mockRestore();
+      restore();
+    }
+    const left = fs.readdirSync(storeRoot(home));
+    expect(left.map(ownerOf)).toEqual([process.pid]);
+    expect(left[0]).toMatch(new RegExp(`^${buildPrefix}`));
+    expect(await list(context)).toEqual([]);
   });
 });

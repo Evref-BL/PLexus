@@ -12,7 +12,7 @@ import { storeRoot, tmpRoot } from "../home.js";
 import { removeQuietly, renameRetrying } from "../launcher/files.js";
 import type { ImageInfo, ImageTelemetry, TelemetryOffReason } from "../types.js";
 import type { ImagesContext } from "./context.js";
-import { diskName, nameOfDisk } from "./names.js";
+import { buildPrefix, diskName, nameOfDisk } from "./names.js";
 
 export interface ImageFiles {
   name: string;
@@ -263,37 +263,59 @@ export function ownerOf(name: string): number | undefined {
 
 /**
  * Remove a directory: rename it out of the store first, so that nothing
- * lists or launches a half-removed image while the files go. Windows holds a
- * directory for a moment after a VM that ran in it ends, so the rename tries
- * again for a while, unless told not to wait. Once the directory is out of
- * the store, what cannot be removed is left for the sweep of leftovers.
+ * lists or launches a half-removed image while the files go. Once the
+ * directory is out of the store, what cannot be removed is left for the sweep
+ * of leftovers.
  */
 export async function removeDirectory(
   home: string,
   dir: string,
   options: { wait?: boolean; platform?: NodeJS.Platform } = {},
 ): Promise<void> {
-  const doomed = ownedName(path.join(tmpRoot(home), `${path.basename(dir)}-`));
-  fs.mkdirSync(tmpRoot(home), { recursive: true });
-  try {
+  const out = await moveOut(home, dir, options);
+  if (out !== undefined) {
+    await removeQuietly(out);
+  }
+}
+
+/**
+ * Renames a directory to where it is removed, under a name that no list shows
+ * and that the sweep of leftovers finds: into tmp, or beside itself when it is
+ * on another volume than tmp. Answers where it went, or nothing when there was
+ * no directory. Windows holds a directory for a moment after a VM that ran in
+ * it ends, so the rename tries again for a while, unless told not to wait.
+ */
+export async function moveOut(
+  home: string,
+  dir: string,
+  options: { wait?: boolean; platform?: NodeJS.Platform } = {},
+): Promise<string | undefined> {
+  const rename = async (to: string): Promise<void> => {
     if (options.wait === false) {
-      fs.renameSync(dir, doomed);
+      fs.renameSync(dir, to);
     } else {
-      await renameRetrying(dir, doomed, options.platform);
+      await renameRetrying(dir, to, options.platform);
+    }
+  };
+  fs.mkdirSync(tmpRoot(home), { recursive: true });
+  let out = ownedName(path.join(tmpRoot(home), `${path.basename(dir)}-`));
+  try {
+    try {
+      await rename(out);
+    } catch (error) {
+      if (errorCode(error) !== "EXDEV") {
+        throw error;
+      }
+      out = ownedName(path.join(path.dirname(dir), buildPrefix));
+      await rename(out);
     }
   } catch (error) {
     if (errorCode(error) === "ENOENT") {
-      return;
+      return undefined;
     }
-    if (errorCode(error) !== "EXDEV") {
-      throw error;
-    }
-    // A store linked to another volume cannot rename out of it: the image is
-    // removed where it is.
-    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 5 });
-    return;
+    throw error;
   }
-  await removeQuietly(doomed);
+  return out;
 }
 
 /**

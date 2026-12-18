@@ -84,7 +84,7 @@ export async function create(
     const base = await ensureBase(context, template, defaultPharoMcpVersion, { fresh: options.fresh === true });
     fromBase = !base.built;
     olderBuild = base.older;
-    copyBase(context, base.dir, files, (assembled) =>
+    await copyBase(context, base.dir, files, (assembled) =>
       recordCreation(assembled, template, { source: "pin", version: defaultPharoMcpVersion }, base.telemetry, disposable),
     );
   } else {
@@ -142,7 +142,7 @@ async function buildWithScript(
     fs.mkdirSync(build.plexusDir, { recursive: true });
     fs.writeFileSync(build.building, claimContent(context), "utf8");
     renameImage(build.dir, build.diskName, files.diskName);
-    moveIntoStore(build.dir, files);
+    await moveIntoStore(build.dir, files);
   } catch (error) {
     await removeAfterFailure(context.home, build);
     throw error;

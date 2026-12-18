@@ -148,7 +148,7 @@ async function copyIntoStore(context: ImagesContext, files: ImageFiles, source: 
     }
     fs.mkdirSync(path.join(assembly, "plexus"), { recursive: true });
     fs.writeFileSync(path.join(assembly, "plexus", "building"), claimContent(context), "utf8");
-    moveIntoStore(assembly, files);
+    await moveIntoStore(assembly, files);
   } finally {
     // What stays is left for the sweep of leftovers: the copy's own error
     // says what went wrong.
