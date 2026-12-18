@@ -58,7 +58,7 @@ export async function createImageFromTemplate(
     await renameRetrying(content, directory);
     return build === undefined ? {} : { build };
   } finally {
-    removeQuietly(staging);
+    await removeQuietly(staging);
   }
 }
 

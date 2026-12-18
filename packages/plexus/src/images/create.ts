@@ -23,7 +23,7 @@ import {
   exists,
   imageFiles,
   isFile,
-  removeDirectory,
+  removeAfterFailure,
   writeCreated,
   type ImageFiles,
   type McpSource,
@@ -59,7 +59,7 @@ export async function create(
     if (given(options.template) !== undefined || given(options.category) !== undefined || options.fresh === true) {
       throw new PlexusError("invalid-arguments", texts.fromTakesNoTemplate());
     }
-    removeLeftovers(context.home);
+    await removeLeftovers(context.home);
     const copied = await createFromImage(context, files, from, {
       ...(script === undefined ? {} : { script }),
       everyStart: options.everyStart === true,
@@ -75,7 +75,7 @@ export async function create(
     };
   }
   const template = await resolveTemplate(context, given(options.template), given(options.category));
-  removeLeftovers(context.home);
+  await removeLeftovers(context.home);
 
   const disposable = options.disposable === true;
   let fromBase = false;
@@ -84,7 +84,7 @@ export async function create(
     const base = await ensureBase(context, template, defaultPharoMcpVersion, { fresh: options.fresh === true });
     fromBase = !base.built;
     olderBuild = base.older;
-    copyBase(context, base.dir, files, (assembled) =>
+    await copyBase(context, base.dir, files, (assembled) =>
       recordCreation(assembled, template, { source: "pin", version: defaultPharoMcpVersion }, base.telemetry, disposable),
     );
   } else {
@@ -142,9 +142,9 @@ async function buildWithScript(
     fs.mkdirSync(build.plexusDir, { recursive: true });
     fs.writeFileSync(build.building, claimContent(context), "utf8");
     renameImage(build.dir, build.diskName, files.diskName);
-    moveIntoStore(build.dir, files);
+    await moveIntoStore(build.dir, files);
   } catch (error) {
-    removeDirectory(context.home, build.dir);
+    await removeAfterFailure(context.home, build);
     throw error;
   }
 
@@ -168,7 +168,7 @@ async function buildWithScript(
     }
     fs.rmSync(files.building, { force: true });
   } catch (error) {
-    removeDirectory(context.home, files.dir);
+    await removeAfterFailure(context.home, files);
     throw error;
   }
 }

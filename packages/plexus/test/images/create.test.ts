@@ -12,9 +12,11 @@ import {
   unusedBaseMs,
 } from "../../src/images/bases.js";
 import { create } from "../../src/images/create.js";
-import { readProperties } from "../../src/images/store.js";
+import { buildPrefix } from "../../src/images/names.js";
+import { ownerOf, readProperties } from "../../src/images/store.js";
 import type { StartImageInput } from "../../src/launcher/models.js";
 import { plexusVersion } from "../../src/version.js";
+import { removalsFail } from "../support/removals.js";
 import {
   failed,
   FakeLauncher,
@@ -287,6 +289,28 @@ describe("create without a script", () => {
     expect(bases(home)).toEqual([]);
   });
 
+  it("says why the preparation failed when its build cannot be removed either", async () => {
+    const { home, launcher, context } = setup();
+    launcher.prepareAnswer = (input) => {
+      fs.writeFileSync(
+        path.join(path.dirname(input.script!), "prepare-status.properties"),
+        "status=failed\rmessage=Error: Could not resolve: BaselineOfMCP\r",
+      );
+      return failed("exit 1");
+    };
+    const restore = removalsFail(home);
+
+    try {
+      await expect(create(context, "dev", { ...options })).rejects.toMatchObject({
+        code: "create-failed",
+        message: expect.stringContaining("Could not resolve: BaselineOfMCP"),
+      });
+    } finally {
+      restore();
+    }
+    expect(fs.readdirSync(storeRoot(home)).filter((entry) => entry.startsWith(buildPrefix))).toHaveLength(1);
+  });
+
   it("says what the VM printed when the preparation ended without a status", async () => {
     const { launcher, context } = setup();
     launcher.prepareAnswer = () => ({
@@ -408,9 +432,12 @@ describe("create without a script", () => {
     const leftovers = [
       path.join(storeRoot(home), `plexus-build-${dead}-0a0a0a0a`),
       path.join(tmpRoot(home), `Scope-dev-${dead}-0b0b0b0b`),
+      // A base it was removing beside the bases, on another volume than tmp.
+      path.join(basesRoot(home), `plexus-build-${dead}-0e0e0e0e`),
     ];
     const working = [
       path.join(storeRoot(home), `plexus-build-${process.pid}-0c0c0c0c`),
+      path.join(basesRoot(home), `plexus-build-${process.pid}-0f0f0f0f`),
       path.join(tmpRoot(home), `Scope-dev-${process.pid}-0d0d0d0d`),
       path.join(tmpRoot(home), "not-ours"),
     ];
@@ -646,6 +673,145 @@ describe("bases that follow their builds", () => {
     expect(bases(home)).toEqual([developmentKey, `${developmentKey}.build`]);
   });
 
+  it("copies the earlier base and says why when building from the current build fails with any error", async () => {
+    const { home, launcher, context } = setup();
+    writeBase(home, developmentKey, "build a");
+    fs.writeFileSync(path.join(basesRoot(home), `${developmentKey}.build`), '"a"\n');
+    launcher.archiveBuilds[development.name] = '"b"';
+    launcher.prepareAnswer = () => {
+      throw new Error("The launcher went away.");
+    };
+
+    const created = await create(context, "first", fromDevelopment);
+
+    expect(created.fromBase).toBe(true);
+    expect(created.olderBuild).toContain("The launcher went away.");
+    expect(imageOf(home, "first")).toBe("build a");
+    expect(record(home, ".build")).toBe('"a"\n');
+    expect(record(home, ".build-failed")).toMatch(/^"b"\n.*The launcher went away/);
+  });
+
+  it("keeps the earlier base in place until the new one, renamed beside it first, can take its place", async () => {
+    const { home, launcher, context } = setup();
+    const earlier = writeBase(home, developmentKey, "build a");
+    fs.writeFileSync(path.join(basesRoot(home), `${developmentKey}.build`), '"a"\n');
+    launcher.archiveBuilds[development.name] = '"b"';
+    const rename = fs.renameSync.bind(fs);
+    const renames: [string, string][] = [];
+    const spy = vi.spyOn(fs, "renameSync").mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
+      renames.push([String(from), String(to)]);
+      rename(from, to);
+    }) as typeof fs.renameSync);
+
+    try {
+      await create(context, "first", fromDevelopment);
+    } finally {
+      spy.mockRestore();
+    }
+
+    const staged = renames.findIndex(
+      ([from, to]) => path.dirname(from) === storeRoot(home) && path.dirname(to) === basesRoot(home),
+    );
+    const movedOut = renames.findIndex(([from]) => from === earlier);
+    expect(staged).toBeGreaterThanOrEqual(0);
+    expect(movedOut).toBeGreaterThan(staged);
+    expect(renames[movedOut + 1]).toEqual([renames[staged][1], earlier]);
+  });
+
+  it("copies a new base another create put in place while its own rebuild failed, and says nothing of the failure", async () => {
+    const { home, launcher, context } = setup();
+    const earlier = writeBase(home, developmentKey, "build a");
+    fs.writeFileSync(path.join(basesRoot(home), `${developmentKey}.build`), '"a"\n');
+    launcher.archiveBuilds[development.name] = '"b"';
+    const theirs = writeBase(home, "theirs", "theirs");
+    launcher.createAnswer = () => {
+      // Another create swaps its new base in while this one builds.
+      fs.renameSync(earlier, path.join(home, "aside"));
+      fs.renameSync(theirs, earlier);
+      fs.writeFileSync(path.join(basesRoot(home), `${developmentKey}.build`), '"b"\n');
+      return failed("The archive is broken.");
+    };
+
+    const created = await create(context, "first", fromDevelopment);
+
+    expect(created.olderBuild).toBeUndefined();
+    expect(imageOf(home, "first")).toBe("theirs");
+    expect(fs.existsSync(path.join(basesRoot(home), `${developmentKey}.build-failed`))).toBe(false);
+  });
+
+  it("keeps the earlier base and says why when the new one cannot take its place", async () => {
+    const { home, launcher, context } = setup();
+    const earlier = writeBase(home, developmentKey, "build a");
+    fs.writeFileSync(path.join(basesRoot(home), `${developmentKey}.build`), '"a"\n');
+    launcher.archiveBuilds[development.name] = '"b"';
+    const rename = fs.renameSync.bind(fs);
+    const spy = vi.spyOn(fs, "renameSync").mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
+      if (String(to) === earlier && path.basename(String(from)).startsWith(buildPrefix)) {
+        throw Object.assign(new Error(`EIO: i/o error, rename '${String(from)}'`), { code: "EIO" });
+      }
+      rename(from, to);
+    }) as typeof fs.renameSync);
+
+    let created: Awaited<ReturnType<typeof create>>;
+    try {
+      created = await create(context, "first", fromDevelopment);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(created.fromBase).toBe(true);
+    expect(created.olderBuild).toContain("EIO");
+    expect(imageOf(home, "first")).toBe("build a");
+    expect(record(home, ".build")).toBe('"a"\n');
+    expect(listing(storeRoot(home))).toEqual(["first"]);
+    expect(bases(home)).toEqual([developmentKey, `${developmentKey}.build`]);
+
+    // The build itself did not fail: the next create builds it again.
+    const next = await create(context, "second", fromDevelopment);
+    expect(next.fromBase).toBe(false);
+    expect(record(home, ".build")).toBe('"b"\n');
+    expect(launcher.called("createImage")).toHaveLength(2);
+  });
+
+  it("records the new build even when the base it replaced cannot be removed", async () => {
+    const { home, launcher, context } = setup();
+    writeBase(home, developmentKey, "build a");
+    fs.writeFileSync(path.join(basesRoot(home), `${developmentKey}.build`), '"a"\n');
+    launcher.archiveBuilds[development.name] = '"b"';
+    const replaced = (target: fs.PathLike) => path.basename(String(target)).startsWith(`${developmentKey}-`);
+    const busy = (target: fs.PathLike) =>
+      Object.assign(new Error(`EBUSY: resource busy or locked, rmdir '${String(target)}'`), { code: "EBUSY" });
+    const remove = fs.promises.rm.bind(fs.promises);
+    const removeSync = fs.rmSync.bind(fs);
+    const spies = [
+      vi.spyOn(fs.promises, "rm").mockImplementation(async (target, options) => {
+        if (replaced(target)) {
+          throw busy(target);
+        }
+        await remove(target, options);
+      }),
+      vi.spyOn(fs, "rmSync").mockImplementation((target, options) => {
+        if (replaced(target)) {
+          throw busy(target);
+        }
+        removeSync(target, options);
+      }),
+    ];
+
+    let created: Awaited<ReturnType<typeof create>>;
+    try {
+      created = await create(context, "first", fromDevelopment);
+    } finally {
+      spies.forEach((spy) => spy.mockRestore());
+    }
+
+    expect(created.fromBase).toBe(false);
+    expect(imageOf(home, "first")).toBe("image");
+    expect(record(home, ".build")).toBe('"b"\n');
+    // Left for the sweep, named after this process.
+    expect(listing(tmpRoot(home)).map(ownerOf)).toEqual([process.pid]);
+  });
+
   it("fails as before when there is no earlier base to copy", async () => {
     const { home, launcher, context } = setup();
     launcher.archiveBuilds[development.name] = '"a"';
@@ -667,20 +833,20 @@ describe("evicting bases", () => {
     fs.writeFileSync(path.join(basesRoot(home), `${name}.used`), `${now - daysAgo * day}\n`);
   }
 
-  it("removes a base no create used for thirty days, whatever its pin, and keeps the others", () => {
+  it("removes a base no create used for thirty days, whatever its pin, and keeps the others", async () => {
     const { home, context } = setup();
     const now = context.clock.now;
     baseUsed(home, now, "a-mcp-1.0.0", 31);
     baseUsed(home, now, "b-mcp-1.0.0", 29);
     baseUsed(home, now, `c-mcp-${pin}`, 45);
 
-    evictBases(context);
+    await evictBases(context);
 
     expect(listing(basesRoot(home))).toEqual(["b-mcp-1.0.0", "b-mcp-1.0.0.used"]);
     expect(unusedBaseMs).toBe(30 * day);
   });
 
-  it("removes what a base records about its builds with it, and the records of a base already gone", () => {
+  it("removes what a base records about its builds with it, and the records of a base already gone", async () => {
     const { home, context } = setup();
     const now = context.clock.now;
     baseUsed(home, now, "old-mcp-1.0.0", 31);
@@ -690,7 +856,7 @@ describe("evicting bases", () => {
       fs.writeFileSync(path.join(basesRoot(home), `${name}.build-failed`), '"b"\nwhy\n');
     }
 
-    evictBases(context);
+    await evictBases(context);
 
     expect(listing(basesRoot(home))).toEqual([
       "kept-mcp-1.0.0",
@@ -700,7 +866,7 @@ describe("evicting bases", () => {
     ]);
   });
 
-  it("beyond the size cap, removes the least recently used first, but never one used within a day", () => {
+  it("beyond the size cap, removes the least recently used first, but never one used within a day", async () => {
     const { home, context } = setup();
     const now = context.clock.now;
     baseUsed(home, now, "oldest", 5, 100);
@@ -709,16 +875,16 @@ describe("evicting bases", () => {
     baseUsed(home, now, "copying", 0.5, 100);
     baseUsed(home, now, "just-built", 0, 100);
 
-    evictBases(context, { capBytes: 300 });
+    await evictBases(context, { capBytes: 300 });
     expect(bases(home)).toEqual(["copying", "just-built", "old"]);
 
-    evictBases(context, { capBytes: 50 });
+    await evictBases(context, { capBytes: 50 });
     expect(bases(home)).toEqual(["copying", "just-built"]);
     expect(recentlyUsedBaseMs).toBe(day);
     expect(basesCapBytes).toBe(5 * 1024 ** 3);
   });
 
-  it("counts an unstamped base as used when its directory last changed", () => {
+  it("counts an unstamped base as used when its directory last changed", async () => {
     const { home, context } = setup();
     for (const [name, daysAgo] of [["fresh", 1], ["stale", 40]] as const) {
       const dir = path.join(basesRoot(home), name);
@@ -728,18 +894,18 @@ describe("evicting bases", () => {
       fs.utimesSync(dir, at, at);
     }
 
-    evictBases(context);
+    await evictBases(context);
 
     expect(bases(home)).toEqual(["fresh"]);
   });
 
-  it("removes a failure record once it no longer holds its base back", () => {
+  it("removes a failure record once it no longer holds its base back", async () => {
     const { home, context } = setup();
     fs.mkdirSync(basesRoot(home), { recursive: true });
     fs.writeFileSync(path.join(basesRoot(home), "recent.failed"), `${context.clock.now - 60_000}\nwhy\n`);
     fs.writeFileSync(path.join(basesRoot(home), "spent.failed"), `${context.clock.now - failedTelemetryBaseRetryMs}\nwhy\n`);
 
-    evictBases(context);
+    await evictBases(context);
 
     expect(bases(home)).toEqual(["recent.failed"]);
   });
@@ -749,9 +915,41 @@ describe("evicting bases", () => {
     baseUsed(home, context.clock.now, key, 90);
 
     await create(context, "dev", { ...options });
-    evictBases(context, { capBytes: 0 });
+    await evictBases(context, { capBytes: 0 });
 
     expect(fs.existsSync(path.join(basesRoot(home), key, "base.image"))).toBe(true);
+  });
+
+  it("leaves a base being removed to the sweep of leftovers, and never counts it as a base", async () => {
+    const { home, context } = setup();
+    const now = context.clock.now;
+    baseUsed(home, now, "kept", 1, 10);
+    const removing = path.join(basesRoot(home), `${buildPrefix}${process.pid}-0a0a0a0a`);
+    fs.mkdirSync(removing, { recursive: true });
+    fs.writeFileSync(path.join(removing, "base.image"), "x".repeat(1_000));
+    // Counted as a base, its last change would make it a recent one, whose
+    // size would push the older base out under the cap.
+    const recently = new Date(now - 60_000);
+    fs.utimesSync(removing, recently, recently);
+
+    await evictBases(context, { capBytes: 100 });
+
+    expect(fs.existsSync(path.join(basesRoot(home), "kept"))).toBe(true);
+    expect(fs.existsSync(removing)).toBe(true);
+  });
+
+  it("keeps a base a create stamped while the eviction was removing an older one", async () => {
+    const { home, context } = setup();
+    const now = context.clock.now;
+    baseUsed(home, now, "older", 40);
+    baseUsed(home, now, "copying", 35);
+
+    const evicting = evictBases(context);
+    // A create in this process stamps it while the removal of the older base waits.
+    fs.writeFileSync(path.join(basesRoot(home), "copying.used"), `${now}\n`);
+    await evicting;
+
+    expect(bases(home)).toEqual(["copying"]);
   });
 });
 
@@ -886,6 +1084,30 @@ describe("create with a script", () => {
       message: expect.stringContaining("SyntaxErrorNotification"),
     });
     expect(listing(storeRoot(home))).toEqual([]);
+  });
+
+  it("says why the script failed when the image cannot be removed either", async () => {
+    const { home, launcher, context } = setup();
+    launcher.prepareAnswer = (input) => {
+      fs.writeFileSync(
+        path.join(path.dirname(input.script!), "prepare-status.properties"),
+        "status=failed\rmessage=SyntaxErrorNotification\r",
+      );
+      return failed("exit 1");
+    };
+    const restore = removalsFail(home);
+
+    try {
+      await expect(create(context, "mcp", { ...options, script: script(home) })).rejects.toMatchObject({
+        code: "create-failed",
+        message: expect.stringContaining("SyntaxErrorNotification"),
+      });
+    } finally {
+      restore();
+    }
+    expect(listing(storeRoot(home))).toContain("mcp");
+    // Its marker names no holder: the image soon lists as unfinished, which a delete removes.
+    expect(fs.readFileSync(path.join(storeRoot(home), "mcp", "plexus", "building"), "utf8")).toBe("");
   });
 
   it("refuses a script that is not there, and every-start without one", async () => {

@@ -8,6 +8,7 @@ import { readProperties } from "../../src/images/store.js";
 import type { StartImageInput } from "../../src/launcher/models.js";
 import { failed, FakeLauncher, ok, tempHome, testContext, writeLauncherImage } from "../support/fakeLauncher.js";
 import { writeImage } from "../support/launcherImages.js";
+import { removalsFail } from "../support/removals.js";
 
 function setup() {
   const home = tempHome();
@@ -373,6 +374,37 @@ describe("create from another image", () => {
     );
   });
 
+  it("leaves the image another create put in under its name while the copy was made again", async () => {
+    const { home, launcher } = setup();
+    const context = testContext(home, launcher, { scope: "Scope", telemetry: true });
+    const theirs = path.join(storeRoot(home), "Scope-work");
+    let prepares = 0;
+    launcher.prepareAnswer = (input) => {
+      prepares += 1;
+      fs.writeFileSync(
+        path.join(path.dirname(input.script!), "prepare-status.properties"),
+        "status=failed\rmessage=Error: Could not resolve OpenTelemetry\r",
+      );
+      return ok();
+    };
+    const rename = fs.renameSync.bind(fs);
+    const spy = vi.spyOn(fs, "renameSync").mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
+      if (String(to) === theirs && prepares === 1 && !fs.existsSync(theirs)) {
+        // The other create renames its image in first.
+        fs.mkdirSync(path.join(theirs, "plexus"), { recursive: true });
+        fs.writeFileSync(path.join(theirs, "plexus", "building"), "theirs");
+      }
+      rename(from, to);
+    }) as typeof fs.renameSync);
+
+    try {
+      await expect(create(context, "work", { from: launcherImage() })).rejects.toMatchObject({ code: "image-exists" });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.readFileSync(path.join(theirs, "plexus", "building"), "utf8")).toBe("theirs");
+  });
+
   it("refuses an image whose preparation refuses it, once, and keeps no copy", async () => {
     const { home, launcher } = setup();
     const context = testContext(home, launcher, { scope: "Scope", telemetry: true });
@@ -410,5 +442,25 @@ describe("create from another image", () => {
     });
     expect(listing(storeRoot(home))).toEqual([]);
     expect(snapshot(source)).toEqual(before);
+  });
+
+  it("says why the preparation failed when the copy cannot be removed either", async () => {
+    const { home, launcher, context } = setup();
+    launcher.prepareAnswer = (input) => {
+      fs.writeFileSync(path.join(path.dirname(input.script!), "prepare-status.properties"), "status=failed\rmessage=No MCP for you\r");
+      return ok();
+    };
+    const restore = removalsFail(home);
+
+    try {
+      await expect(create(context, "work", { from: launcherImage() })).rejects.toMatchObject({
+        code: "create-failed",
+        message: expect.stringContaining("No MCP for you"),
+      });
+    } finally {
+      restore();
+    }
+    expect(listing(storeRoot(home))).toEqual(["Scope-work"]);
+    expect(fs.readFileSync(path.join(storeRoot(home), "Scope-work", "plexus", "building"), "utf8")).toBe("");
   });
 });

@@ -37,7 +37,7 @@ export async function updateCatalog(file: string, staging: string, url: string =
       throw error;
     }
   } finally {
-    removeQuietly(staging);
+    await removeQuietly(staging);
   }
 }
 

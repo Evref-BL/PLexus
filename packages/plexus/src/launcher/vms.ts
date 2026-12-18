@@ -139,7 +139,7 @@ export async function ensureVm(
     }
     await fillSlot(unpacked, vmDirectory, path.join(staging, "replaced"));
   } finally {
-    removeQuietly(staging);
+    await removeQuietly(staging);
   }
 
   const vmPath = vmExecutable(vmDirectory);

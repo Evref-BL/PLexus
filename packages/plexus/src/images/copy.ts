@@ -10,6 +10,7 @@ import * as texts from "../answers/texts.js";
 import { defaultPharoMcpVersion } from "../config/pharoMcpVersion.js";
 import { PlexusError } from "../errors.js";
 import { tmpRoot } from "../home.js";
+import { removeQuietly } from "../launcher/files.js";
 import { readImageRecord } from "../launcher/imageStore.js";
 import { imageVmId, slotVersion } from "../launcher/vms.js";
 import type { ImageTelemetry } from "../types.js";
@@ -26,6 +27,7 @@ import {
   isImage,
   ownedName,
   readProperties,
+  removeAfterFailure,
   removeDirectory,
   writeCreated,
   type ImageFiles,
@@ -74,6 +76,7 @@ export async function createFromImage(
   const telemetry = context.telemetry && options.script === undefined;
   await copyIntoStore(context, files, source);
   // The directory is this create's now, as a script's build is once renamed in.
+  let ours = true;
   try {
     let prepared = await prepareCopy(context, files, source, options, telemetry);
     let telemetryFailed: string | undefined;
@@ -81,8 +84,11 @@ export async function createFromImage(
       // Telemetry never fails a create: the copy is made again, from the
       // start since a failed load leaves clones behind, without it.
       telemetryFailed = prepared.failure;
-      removeDirectory(context.home, files.dir);
+      await removeDirectory(context.home, files.dir);
+      // Until the new copy is renamed in, another create may take the name.
+      ours = false;
       await copyIntoStore(context, files, source);
+      ours = true;
       prepared = await prepareCopy(context, files, source, options, false);
     }
     if (prepared.failure !== undefined) {
@@ -115,7 +121,9 @@ export async function createFromImage(
     fs.rmSync(files.building, { force: true });
     return { sourceRunning, ...(prepared.repositories === undefined ? {} : { repositories: prepared.repositories }) };
   } catch (error) {
-    removeDirectory(context.home, files.dir);
+    if (ours) {
+      await removeAfterFailure(context.home, files);
+    }
     throw error;
   }
 }
@@ -140,9 +148,11 @@ async function copyIntoStore(context: ImagesContext, files: ImageFiles, source: 
     }
     fs.mkdirSync(path.join(assembly, "plexus"), { recursive: true });
     fs.writeFileSync(path.join(assembly, "plexus", "building"), claimContent(context), "utf8");
-    moveIntoStore(assembly, files);
+    await moveIntoStore(assembly, files);
   } finally {
-    fs.rmSync(assembly, { recursive: true, force: true });
+    // What stays is left for the sweep of leftovers: the copy's own error
+    // says what went wrong.
+    await removeQuietly(assembly);
   }
 }
 

@@ -9,9 +9,10 @@ import * as texts from "../answers/texts.js";
 import { PlexusError } from "../errors.js";
 import { parseProperties } from "../properties.js";
 import { storeRoot, tmpRoot } from "../home.js";
+import { removeQuietly, renameRetrying } from "../launcher/files.js";
 import type { ImageInfo, ImageTelemetry, TelemetryOffReason } from "../types.js";
 import type { ImagesContext } from "./context.js";
-import { diskName, nameOfDisk } from "./names.js";
+import { buildPrefix, diskName, nameOfDisk } from "./names.js";
 
 export interface ImageFiles {
   name: string;
@@ -262,25 +263,79 @@ export function ownerOf(name: string): number | undefined {
 
 /**
  * Remove a directory: rename it out of the store first, so that nothing
- * lists or launches a half-removed image while the files go.
+ * lists or launches a half-removed image while the files go. Once the
+ * directory is out of the store, what cannot be removed is left for the sweep
+ * of leftovers.
  */
-export function removeDirectory(home: string, dir: string): void {
-  const doomed = ownedName(path.join(tmpRoot(home), `${path.basename(dir)}-`));
+export async function removeDirectory(
+  home: string,
+  dir: string,
+  options: { wait?: boolean; platform?: NodeJS.Platform } = {},
+): Promise<void> {
+  const out = await moveOut(home, dir, options);
+  if (out !== undefined) {
+    await removeQuietly(out);
+  }
+}
+
+/**
+ * Renames a directory to where it is removed, under a name that no list shows
+ * and that the sweep of leftovers finds: into tmp, or beside itself when it is
+ * on another volume than tmp. Answers where it went, or nothing when there was
+ * no directory. Windows holds a directory for a moment after a VM that ran in
+ * it ends, so the rename tries again for a while, unless told not to wait.
+ */
+export async function moveOut(
+  home: string,
+  dir: string,
+  options: { wait?: boolean; platform?: NodeJS.Platform } = {},
+): Promise<string | undefined> {
+  const rename = async (to: string): Promise<void> => {
+    if (options.wait === false) {
+      fs.renameSync(dir, to);
+    } else {
+      await renameRetrying(dir, to, options.platform);
+    }
+  };
   fs.mkdirSync(tmpRoot(home), { recursive: true });
+  let out = ownedName(path.join(tmpRoot(home), `${path.basename(dir)}-`));
   try {
-    fs.renameSync(dir, doomed);
+    try {
+      await rename(out);
+    } catch (error) {
+      if (errorCode(error) !== "EXDEV") {
+        throw error;
+      }
+      out = ownedName(path.join(path.dirname(dir), buildPrefix));
+      await rename(out);
+    }
   } catch (error) {
     if (errorCode(error) === "ENOENT") {
-      return;
+      return undefined;
     }
-    if (errorCode(error) !== "EXDEV") {
-      throw error;
-    }
-    // A store linked to another volume cannot rename out of it.
-    fs.rmSync(dir, { recursive: true, force: true });
-    return;
+    throw error;
   }
-  fs.rmSync(doomed, { recursive: true, force: true });
+  return out;
+}
+
+/**
+ * Removes what a failed create made, and never fails itself: the create's own
+ * error says what went wrong. A build that stays is left for the sweep of
+ * leftovers. An image that stays gets an empty building marker, which names
+ * no process, so it soon lists as unfinished and a delete can remove it.
+ */
+export async function removeAfterFailure(home: string, files: ImageFiles): Promise<void> {
+  try {
+    await removeDirectory(home, files.dir);
+  } catch {
+    try {
+      if (fs.existsSync(files.building)) {
+        fs.writeFileSync(files.building, "", "utf8");
+      }
+    } catch {
+      // It goes stale when the process that made it ends.
+    }
+  }
 }
 
 export function errorCode(error: unknown): string | undefined {

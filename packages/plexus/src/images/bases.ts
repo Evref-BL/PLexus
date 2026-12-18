@@ -27,10 +27,13 @@ import type { ImagesContext } from "./context.js";
 import { buildPrefix } from "./names.js";
 import { createFromTemplate, prepare } from "./prepare.js";
 import { followsBuilds } from "./templates.js";
+import { removeQuietly, renameRetrying } from "../launcher/files.js";
 import {
   filesOfDirectory,
   isFile,
+  moveOut,
   ownedName,
+  removeAfterFailure,
   removeDirectory,
   type ImageFiles,
 } from "./store.js";
@@ -185,9 +188,9 @@ async function ensureBaseHolding(
   const key = baseKey(template.name, template.category, pin, telemetry);
   const dir = path.join(basesRoot(context.home), key);
   const isBase = () => isFile(path.join(dir, `${baseFileName}.image`));
-  const copied = (base: Base): Base => {
+  const copied = async (base: Base): Promise<Base> => {
     used(context, key);
-    evictBases(context);
+    await evictBases(context);
     return base;
   };
   if (isBase()) {
@@ -195,11 +198,23 @@ async function ensureBaseHolding(
     if (stale.renew !== true) {
       return copied({ dir, built: false, ...(stale.older === undefined ? {} : { older: stale.older }) });
     }
+    const began = directoryIdentity(dir);
+    const progress = { built: false };
     try {
-      await buildBase(context, template, pin, telemetry, key, { replace: true, isBase });
+      await buildBase(context, template, pin, telemetry, key, { replace: true, isBase, progress });
     } catch (error) {
+      if (!isBase()) {
+        // No base is left to copy instead.
+        throw error;
+      }
+      if (directoryIdentity(dir) !== began) {
+        // Another create put a new base in place meanwhile.
+        return copied({ dir, built: false });
+      }
       const older = failureDetail(error);
-      if (renewal.archive !== undefined) {
+      // A build that finished but could not take the base's place says
+      // nothing of the archive: the next create tries again.
+      if (renewal.archive !== undefined && !progress.built) {
         writeRebuildFailure(context.home, key, renewal.archive, older);
       }
       return copied({ dir, built: false, older });
@@ -238,11 +253,16 @@ async function buildBase(
   pin: string,
   telemetry: boolean,
   key: string,
-  { replace, isBase }: { replace: boolean; isBase: () => boolean },
+  {
+    replace,
+    isBase,
+    progress = { built: false },
+  }: { replace: boolean; isBase: () => boolean; progress?: { built: boolean } },
 ): Promise<void> {
   const dir = path.join(basesRoot(context.home), key);
   const build = newBuild(context, key);
   let archive: string | undefined;
+  let placed: boolean;
   try {
     const created = await createFromTemplate(context, build, template);
     const failure = created.failure ?? (await prepare(context, build, { kind: "pin", version: pin, telemetry })).failure;
@@ -252,55 +272,82 @@ async function buildBase(
         `Building the base for ${template.name} failed.\n${failure}`,
       );
     }
+    progress.built = true;
     archive = "build" in created ? created.build : undefined;
     // What the build kept about itself is not the images' to copy.
     fs.rmSync(build.plexusDir, { recursive: true, force: true });
     renameImage(build.dir, build.diskName, baseFileName);
     fs.mkdirSync(basesRoot(context.home), { recursive: true });
-    const replaced = replace ? moveAside(context.home, dir) : undefined;
-    try {
-      fs.renameSync(build.dir, dir);
-    } catch (error) {
-      putBack(replaced, dir);
-      throw error;
-    }
-    if (replaced !== undefined) {
-      fs.rmSync(replaced, { recursive: true, force: true });
-    }
+    placed = await putInPlace(context.home, build.dir, dir, { replace, isBase });
   } catch (error) {
-    removeDirectory(context.home, build.dir);
-    if (error instanceof PlexusError || !isBase()) {
-      throw error;
-    }
+    await removeAfterFailure(context.home, build);
+    throw error;
+  }
+  if (!placed) {
     // Another create put the same base in place meanwhile, and it is as good.
     return;
   }
   writeLine(buildRecord(context.home, key), archive);
-  fs.rmSync(rebuildFailureRecord(context.home, key), { force: true });
+  // Never fails: the base is in place, and an older failure record no longer
+  // holds it back once the build record names a newer build.
+  writeLine(rebuildFailureRecord(context.home, key), undefined);
 }
 
-/** Moves a base out of the way of the one replacing it, to where it is removed: undefined when there is none. */
-function moveAside(home: string, dir: string): string | undefined {
-  const aside = ownedName(path.join(tmpRoot(home), `${path.basename(dir)}-`));
-  fs.mkdirSync(tmpRoot(home), { recursive: true });
+/**
+ * Renames a build in as the base at `dir`. Windows holds a directory for a
+ * moment after the VM that built it ends, so the build is first renamed
+ * beside the bases, trying again for a while, under a name the sweep of
+ * leftovers finds. The base in place stays there meanwhile. To `replace` it,
+ * it is then moved out, and put back when the build cannot take its place.
+ * Answers false when another create put its base in place meanwhile: that
+ * base is as good.
+ */
+async function putInPlace(
+  home: string,
+  build: string,
+  dir: string,
+  { replace, isBase }: { replace: boolean; isBase: () => boolean },
+): Promise<boolean> {
+  const staged = ownedName(path.join(path.dirname(dir), buildPrefix));
+  await renameRetrying(build, staged);
+  let placed = false;
   try {
-    fs.renameSync(dir, aside);
-    return aside;
-  } catch {
-    // None, or another create moved it first.
-    return undefined;
+    // Without `replace`, there was no base when the build began: any base in
+    // place now is another create's.
+    const before = replace ? directoryIdentity(dir) : undefined;
+    const replaced = replace ? await moveOut(home, dir) : undefined;
+    try {
+      await renameRetrying(staged, dir);
+      placed = true;
+    } catch (error) {
+      await putBack(replaced, dir);
+      const after = directoryIdentity(dir);
+      if (after !== undefined && after !== before && isBase()) {
+        return false;
+      }
+      throw error;
+    }
+    if (replaced !== undefined) {
+      // What stays is left for the sweep of leftovers: the new base is in place.
+      await removeQuietly(replaced);
+    }
+    return true;
+  } finally {
+    if (!placed) {
+      await removeQuietly(staged);
+    }
   }
 }
 
-/** Puts back a base moved aside, unless another took its place meanwhile. */
-function putBack(aside: string | undefined, dir: string): void {
-  if (aside === undefined) {
+/** Puts back a base moved out, unless another took its place meanwhile. */
+async function putBack(out: string | undefined, dir: string): Promise<void> {
+  if (out === undefined) {
     return;
   }
   try {
-    fs.renameSync(aside, dir);
+    await renameRetrying(out, dir);
   } catch {
-    fs.rmSync(aside, { recursive: true, force: true });
+    await removeQuietly(out);
   }
 }
 
@@ -384,10 +431,10 @@ export const recentlyUsedBaseMs = 24 * 60 * 60_000;
  * the home may be creating from a base of its own pin. A failure record goes
  * once it no longer holds a base back, and a base's records with it.
  */
-export function evictBases(
+export async function evictBases(
   context: ImagesContext,
   limits: { unusedMs?: number; capBytes?: number } = {},
-): void {
+): Promise<void> {
   const unusedMs = limits.unusedMs ?? unusedBaseMs;
   const capBytes = limits.capBytes ?? basesCapBytes;
   const root = basesRoot(context.home);
@@ -399,7 +446,13 @@ export function evictBases(
   }
   const now = context.now();
   const bases = entries
-    .filter((entry) => entry.isDirectory() && isFile(path.join(root, entry.name, `${baseFileName}.image`)))
+    // A name with the build prefix is a base being removed, which the sweep of leftovers finishes.
+    .filter(
+      (entry) =>
+        entry.isDirectory() &&
+        !entry.name.startsWith(buildPrefix) &&
+        isFile(path.join(root, entry.name, `${baseFileName}.image`)),
+    )
     .map((entry) => {
       const dir = path.join(root, entry.name);
       return { key: entry.name, dir, usedAt: lastUsed(root, entry.name), bytes: treeBytes(dir) };
@@ -411,8 +464,14 @@ export function evictBases(
       break;
     }
     if (now - base.usedAt >= unusedMs || held > capBytes) {
+      // A create may have stamped it while an earlier removal waited. The
+      // stamp is read again right before the rename, and the rename does not
+      // wait: a base that is held is left for a later create to remove.
+      if (now - lastUsed(root, base.key) < recentlyUsedBaseMs) {
+        continue;
+      }
       try {
-        removeDirectory(context.home, base.dir);
+        await removeDirectory(context.home, base.dir, { wait: false });
         for (const suffix of [usedSuffix, buildSuffix, rebuildFailedSuffix]) {
           fs.rmSync(path.join(root, `${base.key}${suffix}`), { force: true });
         }
@@ -488,12 +547,12 @@ function treeBytes(dir: string): number {
  * the base in place is no longer the one the copy began from, the copy is
  * made again, from the new one.
  */
-export function copyBase(
+export async function copyBase(
   context: ImagesContext,
   base: string,
   files: ImageFiles,
   finish: (assembled: ImageFiles) => void,
-): void {
+): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
     const assembly = ownedName(path.join(tmpRoot(context.home), `${files.diskName}-`));
     try {
@@ -517,10 +576,11 @@ export function copyBase(
       const assembled = filesOfDirectory(assembly, files.name, files.diskName);
       renameImage(assembly, baseFileName, files.diskName);
       finish(assembled);
-      moveIntoStore(assembly, files);
+      await moveIntoStore(assembly, files);
       return;
     } finally {
-      fs.rmSync(assembly, { recursive: true, force: true });
+      // What stays is left for the sweep of leftovers, which finds it by its name.
+      await removeQuietly(assembly);
     }
   }
 }
@@ -540,12 +600,15 @@ function directoryIdentity(dir: string): string | undefined {
 
 /**
  * Rename a directory in as the image `files` names, whole: a name another
- * create took meanwhile is refused, and that create's image left alone.
+ * create took meanwhile is refused, and that create's image left alone. On
+ * Windows the directory may still be held by the VM that just ran in it, or
+ * by a program reading the files just written, so the rename tries again for
+ * a while.
  */
-export function moveIntoStore(dir: string, files: ImageFiles): void {
+export async function moveIntoStore(dir: string, files: ImageFiles): Promise<void> {
   fs.mkdirSync(path.dirname(files.dir), { recursive: true });
   try {
-    fs.renameSync(dir, files.dir);
+    await renameRetrying(dir, files.dir);
   } catch (error) {
     if (fs.existsSync(files.dir)) {
       throw new PlexusError("image-exists", texts.imageExists(files.name));
