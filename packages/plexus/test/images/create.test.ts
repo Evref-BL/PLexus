@@ -12,9 +12,11 @@ import {
   unusedBaseMs,
 } from "../../src/images/bases.js";
 import { create } from "../../src/images/create.js";
+import { buildPrefix } from "../../src/images/names.js";
 import { readProperties } from "../../src/images/store.js";
 import type { StartImageInput } from "../../src/launcher/models.js";
 import { plexusVersion } from "../../src/version.js";
+import { removalsFail } from "../support/removals.js";
 import {
   failed,
   FakeLauncher,
@@ -285,6 +287,28 @@ describe("create without a script", () => {
     expect((error as Error).message).toContain("Loading MCP failed: Error: Could not resolve: BaselineOfMCP");
     expect(listing(storeRoot(home))).toEqual([]);
     expect(bases(home)).toEqual([]);
+  });
+
+  it("says why the preparation failed when its build cannot be removed either", async () => {
+    const { home, launcher, context } = setup();
+    launcher.prepareAnswer = (input) => {
+      fs.writeFileSync(
+        path.join(path.dirname(input.script!), "prepare-status.properties"),
+        "status=failed\rmessage=Error: Could not resolve: BaselineOfMCP\r",
+      );
+      return failed("exit 1");
+    };
+    const restore = removalsFail(home);
+
+    try {
+      await expect(create(context, "dev", { ...options })).rejects.toMatchObject({
+        code: "create-failed",
+        message: expect.stringContaining("Could not resolve: BaselineOfMCP"),
+      });
+    } finally {
+      restore();
+    }
+    expect(fs.readdirSync(storeRoot(home)).filter((entry) => entry.startsWith(buildPrefix))).toHaveLength(1);
   });
 
   it("says what the VM printed when the preparation ended without a status", async () => {
@@ -900,6 +924,30 @@ describe("create with a script", () => {
       message: expect.stringContaining("SyntaxErrorNotification"),
     });
     expect(listing(storeRoot(home))).toEqual([]);
+  });
+
+  it("says why the script failed when the image cannot be removed either", async () => {
+    const { home, launcher, context } = setup();
+    launcher.prepareAnswer = (input) => {
+      fs.writeFileSync(
+        path.join(path.dirname(input.script!), "prepare-status.properties"),
+        "status=failed\rmessage=SyntaxErrorNotification\r",
+      );
+      return failed("exit 1");
+    };
+    const restore = removalsFail(home);
+
+    try {
+      await expect(create(context, "mcp", { ...options, script: script(home) })).rejects.toMatchObject({
+        code: "create-failed",
+        message: expect.stringContaining("SyntaxErrorNotification"),
+      });
+    } finally {
+      restore();
+    }
+    expect(listing(storeRoot(home))).toContain("mcp");
+    // Its marker names no holder: the image soon lists as unfinished, which a delete removes.
+    expect(fs.readFileSync(path.join(storeRoot(home), "mcp", "plexus", "building"), "utf8")).toBe("");
   });
 
   it("refuses a script that is not there, and every-start without one", async () => {

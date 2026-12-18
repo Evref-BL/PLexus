@@ -23,7 +23,7 @@ import {
   exists,
   imageFiles,
   isFile,
-  removeDirectory,
+  removeAfterFailure,
   writeCreated,
   type ImageFiles,
   type McpSource,
@@ -144,7 +144,7 @@ async function buildWithScript(
     renameImage(build.dir, build.diskName, files.diskName);
     moveIntoStore(build.dir, files);
   } catch (error) {
-    await removeDirectory(context.home, build.dir);
+    await removeAfterFailure(context.home, build);
     throw error;
   }
 
@@ -168,7 +168,7 @@ async function buildWithScript(
     }
     fs.rmSync(files.building, { force: true });
   } catch (error) {
-    await removeDirectory(context.home, files.dir);
+    await removeAfterFailure(context.home, files);
     throw error;
   }
 }

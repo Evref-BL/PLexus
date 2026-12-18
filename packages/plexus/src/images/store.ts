@@ -296,6 +296,26 @@ export async function removeDirectory(
   await removeQuietly(doomed);
 }
 
+/**
+ * Removes what a failed create made, and never fails itself: the create's own
+ * error says what went wrong. A build that stays is left for the sweep of
+ * leftovers. An image that stays gets an empty building marker, which names
+ * no process, so it soon lists as unfinished and a delete can remove it.
+ */
+export async function removeAfterFailure(home: string, files: ImageFiles): Promise<void> {
+  try {
+    await removeDirectory(home, files.dir);
+  } catch {
+    try {
+      if (fs.existsSync(files.building)) {
+        fs.writeFileSync(files.building, "", "utf8");
+      }
+    } catch {
+      // It goes stale when the process that made it ends.
+    }
+  }
+}
+
 export function errorCode(error: unknown): string | undefined {
   return typeof error === "object" && error !== null && "code" in error
     ? String((error as { code: unknown }).code)

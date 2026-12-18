@@ -31,6 +31,7 @@ import {
   filesOfDirectory,
   isFile,
   ownedName,
+  removeAfterFailure,
   removeDirectory,
   type ImageFiles,
 } from "./store.js";
@@ -268,7 +269,7 @@ async function buildBase(
       fs.rmSync(replaced, { recursive: true, force: true });
     }
   } catch (error) {
-    await removeDirectory(context.home, build.dir);
+    await removeAfterFailure(context.home, build);
     if (error instanceof PlexusError || !isBase()) {
       throw error;
     }
@@ -526,7 +527,11 @@ export function copyBase(
       moveIntoStore(assembly, files);
       return;
     } finally {
-      fs.rmSync(assembly, { recursive: true, force: true });
+      try {
+        fs.rmSync(assembly, { recursive: true, force: true });
+      } catch {
+        // Left for the sweep of leftovers, which finds it by its name.
+      }
     }
   }
 }
