@@ -336,7 +336,7 @@ function checkCopiable(source: Source): void {
       "invalid-arguments",
       texts.cannotCopy(
         source.shown,
-        "neither its pharo.version, its meta-inf.ston nor its template gives a Pharo version PLexus reads, which picks its VM. Writing it into a pharo.version file beside it, as 130 for Pharo 13, lets it be copied",
+        "neither its pharo.version, its meta-inf.ston, its template nor the name of its sources file gives a Pharo version PLexus reads, which picks its VM. Writing it into a pharo.version file beside it, as 130 for Pharo 13, lets it be copied",
       ),
     );
   }

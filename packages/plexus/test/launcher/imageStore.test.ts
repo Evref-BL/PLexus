@@ -113,6 +113,33 @@ describe("the store's reader", () => {
     ]);
   });
 
+  it("reads the Pharo version off the sources file's name when no file records it, as from get.pharo.org", () => {
+    const imagesDir = tempHome();
+    const sources = (name: string, file: string) => fs.writeFileSync(path.join(imagesDir, name, file), "");
+    writeImage(imagesDir, "zeroconf9");
+    sources("zeroconf9", "Pharo9.0-64bit-e1bb0fb.sources");
+    writeImage(imagesDir, "zeroconf10");
+    sources("zeroconf10", "Pharo10.0-64bit-28169ae.sources");
+    writeImage(imagesDir, "recorded", { pharoVersion: "110" });
+    sources("recorded", "Pharo9.0-64bit-e1bb0fb.sources");
+    writeImage(imagesDir, "two");
+    sources("two", "Pharo9.0-64bit-e1bb0fb.sources");
+    sources("two", "Pharo10.0-64bit-28169ae.sources");
+    writeImage(imagesDir, "other");
+    sources("other", "PharoV60.sources");
+    sources("other", "notes.sources");
+
+    const images = scanImages(imagesDir).map(readImageRecord);
+
+    expect(images.map((image) => [image.name, image.pharoVersion]).sort()).toEqual([
+      ["other", undefined],
+      ["recorded", "11.0"],
+      ["two", undefined],
+      ["zeroconf10", "10.0"],
+      ["zeroconf9", "9.0"],
+    ]);
+  });
+
   it("writes a Pharo version as Pharo says it", () => {
     expect(pharoVersionText("140")).toBe("14.0");
     expect(pharoVersionText("61")).toBe("6.1");

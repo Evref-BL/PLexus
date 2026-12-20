@@ -18,7 +18,8 @@ export interface ImageRecord {
   name: string;
   /**
    * The Pharo version as Pharo says it, `13.0`: read from meta-inf.ston's
-   * `#pharoVersion`, else `D/pharo.version`, which writes `130`.
+   * `#pharoVersion`, else `D/pharo.version`, which writes `130`, else the name
+   * of D's sources file, `Pharo13.0-64bit-….sources`.
    */
   pharoVersion?: string;
   /** meta-inf.ston's `#architecture`, else the image header's format. */

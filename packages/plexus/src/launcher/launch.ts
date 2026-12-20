@@ -35,7 +35,7 @@ export async function startImage(
     return failed(
       image.architecture === "32"
         ? `${image.name} is a 32-bit image, which PLexus does not run.`
-        : `Cannot tell which VM ${image.name} needs: neither its pharo.version, its meta-inf.ston nor its template gives a Pharo version.`,
+        : `Cannot tell which VM ${image.name} needs: neither its pharo.version, its meta-inf.ston, its template nor the name of its sources file gives a Pharo version.`,
     );
   }
 

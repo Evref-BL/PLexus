@@ -5,6 +5,7 @@ import { defaultPharoMcpVersion } from "../../src/config/pharoMcpVersion.js";
 import { storeRoot, tmpRoot } from "../../src/home.js";
 import { create } from "../../src/images/create.js";
 import { readProperties } from "../../src/images/store.js";
+import { readImageRecord } from "../../src/launcher/imageStore.js";
 import type { StartImageInput } from "../../src/launcher/models.js";
 import { failed, FakeLauncher, ok, tempHome, testContext, writeLauncherImage } from "../support/fakeLauncher.js";
 import { writeImage } from "../support/launcherImages.js";
@@ -234,6 +235,25 @@ describe("create from another image", () => {
     expect(listing(path.join(storeRoot(home), "Scope-old"))).toContain("Scope-old.image");
   });
 
+  it("copies an image from get.pharo.org, whose sources file alone names its Pharo version", async () => {
+    const { home, launcher, context } = setup();
+    preparing(launcher, "mcp.loaded=false\r");
+    // As get.pharo.org lays it out: Pharo.image in a folder of another name, beside its VM.
+    const download = path.join(tempHome(), "download");
+    fs.renameSync(path.dirname(writeImage(path.dirname(download), "Pharo")), download);
+    fs.writeFileSync(path.join(download, "Pharo9.0-64bit-e1bb0fb.sources"), "");
+    fs.mkdirSync(path.join(download, "pharo-vm"));
+    fs.writeFileSync(path.join(download, "pharo-vm", "pharo"), "vm");
+
+    const created = await create(context, "plain", { from: download });
+
+    const dir = path.join(storeRoot(home), "Scope-plain");
+    expect(created.from).toBe(path.join(download, "Pharo.image"));
+    expect(listing(dir)).toContain("Pharo9.0-64bit-e1bb0fb.sources");
+    expect(listing(dir)).not.toContain("pharo-vm");
+    expect(readImageRecord({ name: "Scope-plain", directory: dir, imagePath: path.join(dir, "Scope-plain.image") }).pharoVersion).toBe("9.0");
+  });
+
   it("refuses an image it cannot copy before copying anything", async () => {
     const { home, launcher, context } = setup();
     const elsewhere = tempHome();
@@ -242,6 +262,8 @@ describe("create from another image", () => {
     fs.writeFileSync(path.join(two, "b.image"), "image");
     writeImage(elsewhere, "bits32", { pharoVersion: "140", format: 6521 });
     writeImage(elsewhere, "pharo8", { pharoVersion: "80" });
+    writeImage(elsewhere, "plain8");
+    fs.writeFileSync(path.join(elsewhere, "plain8", "Pharo8.0-64bit-6b47e52.sources"), "");
     writeImage(elsewhere, "unknown", {});
     writeImage(elsewhere, "odd", { pharoVersion: "next" });
     const building = path.join(elsewhere, "Building");
@@ -257,6 +279,7 @@ describe("create from another image", () => {
       [two, "invalid-arguments", /holds several images, a\.image and b\.image, and none is named after it/],
       [path.join(elsewhere, "bits32"), "invalid-arguments", /32-bit/],
       [path.join(elsewhere, "pharo8"), "invalid-arguments", /Pharo 8\.0, and MCP loads on Pharo 9 and later/],
+      [path.join(elsewhere, "plain8"), "invalid-arguments", /Pharo 8\.0, and MCP loads on Pharo 9 and later/],
       [path.join(elsewhere, "unknown"), "invalid-arguments", writeVersion],
       [path.join(elsewhere, "odd"), "invalid-arguments", writeVersion],
       [path.join(elsewhere, "nowhere"), "no-such-image", /There is no image at/],
