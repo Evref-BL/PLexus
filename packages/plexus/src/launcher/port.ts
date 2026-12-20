@@ -252,7 +252,7 @@ export function launchOutputExcerpt(result: StartImageResult): string[] {
   });
 }
 
-// Pharo, from 10 to 15, prints an unhandled error in red, then its stack. A
+// Pharo, from 9 to 15, prints an unhandled error in red, then its stack. A
 // warning it resumed starts in red too, and turns yellow at once.
 const errorStart = /\u001b\[31m(?!\u001b)/g;
 const printedErrorLength = 1_000;

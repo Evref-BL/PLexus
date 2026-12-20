@@ -1,6 +1,6 @@
 /**
  * The two Smalltalk scripts PLexus runs in an image. Both must run on Pharo
- * 10 to 15.
+ * 9 to 15.
  */
 
 /** Where the pinned MCP comes from: the release's tag of Evref-BL/MCP. */
@@ -372,7 +372,7 @@ function pinLoad(source: Extract<PrepareSource, { kind: "pin" }>): string {
  * Port 0 asks the system for a free port; the file names the port bound and
  * the pid that bound it, written under another name and renamed so that a
  * reader never sees half of it. The pid is `LibC>>#getpid`'s where the image
- * has it, else `LibC>>#currentProcessId`'s, which Pharo 10 has. It never
+ * has it, else `LibC>>#currentProcessId`'s, which Pharo 9 and 10 have. It never
  * saves the image.
  *
  * With telemetry, a server that has an OpenTelemetry backend is switched to
