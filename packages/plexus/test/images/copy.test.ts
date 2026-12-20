@@ -222,6 +222,18 @@ describe("create from another image", () => {
     expect(launcher.called("killProcess")).toEqual([]);
   });
 
+  it("copies a Pharo 9 image, the oldest MCP loads on", async () => {
+    const { home, launcher, context } = setup();
+    preparing(launcher, "mcp.loaded=false\r");
+    const elsewhere = tempHome();
+    const source = writeImage(elsewhere, "pharo9", { pharoVersion: "90" });
+
+    const created = await create(context, "old", { from: path.dirname(source) });
+
+    expect(created.from).toBe(source);
+    expect(listing(path.join(storeRoot(home), "Scope-old"))).toContain("Scope-old.image");
+  });
+
   it("refuses an image it cannot copy before copying anything", async () => {
     const { home, launcher, context } = setup();
     const elsewhere = tempHome();
@@ -229,7 +241,7 @@ describe("create from another image", () => {
     writeLauncherImage(two, "a");
     fs.writeFileSync(path.join(two, "b.image"), "image");
     writeImage(elsewhere, "bits32", { pharoVersion: "140", format: 6521 });
-    writeImage(elsewhere, "pharo9", { pharoVersion: "90" });
+    writeImage(elsewhere, "pharo8", { pharoVersion: "80" });
     writeImage(elsewhere, "unknown", {});
     writeImage(elsewhere, "odd", { pharoVersion: "next" });
     const building = path.join(elsewhere, "Building");
@@ -244,7 +256,7 @@ describe("create from another image", () => {
     const refusals: Array<[string, string, RegExp]> = [
       [two, "invalid-arguments", /holds several images, a\.image and b\.image, and none is named after it/],
       [path.join(elsewhere, "bits32"), "invalid-arguments", /32-bit/],
-      [path.join(elsewhere, "pharo9"), "invalid-arguments", /Pharo 9\.0, and MCP loads on Pharo 10 and later/],
+      [path.join(elsewhere, "pharo8"), "invalid-arguments", /Pharo 8\.0, and MCP loads on Pharo 9 and later/],
       [path.join(elsewhere, "unknown"), "invalid-arguments", writeVersion],
       [path.join(elsewhere, "odd"), "invalid-arguments", writeVersion],
       [path.join(elsewhere, "nowhere"), "no-such-image", /There is no image at/],

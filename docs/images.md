@@ -175,7 +175,7 @@ saved.
   filesystem can.
 - **What is refused first**: a 32-bit image, one whose Pharo version nothing
   says (its `pharo.version`, its `meta-inf.ston`, its template), one older
-  than Pharo 10, one PLexus has not finished creating, and a directory that
+  than Pharo 9, one PLexus has not finished creating, and a directory that
   holds PLexus's own home. A copy takes no template, category or `fresh`.
 - **An image a VM runs** is copied as it was last saved, and the answer says
   so. One saved while it was copied is refused, and nothing is kept.

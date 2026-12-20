@@ -55,7 +55,7 @@ interface Source {
 }
 
 /** The oldest Pharo whose major version MCP loads on. */
-const oldestPharo = 10;
+const oldestPharo = 9;
 
 /**
  * Copy the image `from` names into the store as `files`, then prepare it
