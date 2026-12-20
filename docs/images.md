@@ -95,9 +95,12 @@ launcher's code:
   `pharo.version` and a `meta-inf.ston` naming the template.
 - **A VM** is the one files.pharo.org publishes for the image's Pharo version
   and the host, installed in `$PLEXUS_HOME/profiles/vms/<version>-x64` by the
-  first image of that version, and kept there. A home Pharo Launcher filled
-  keeps its VMs; its `profiles/launcher`, `profiles/init-scripts` and the
-  `.zip` files of `profiles/vms` are read by nothing now, and can be deleted.
+  first image of that version, and kept there. Pharo 9 on Windows gets
+  PharoVM 9.0.22 instead, in `profiles/vms/90-x64-9.0.22`: the stable VM
+  files.pharo.org gives it there crashes when a Pharo 9 image loads code into
+  a Spec presenter. A home Pharo Launcher filled keeps its VMs; its
+  `profiles/launcher`, `profiles/init-scripts` and the `.zip` files of
+  `profiles/vms` are read by nothing now, and can be deleted.
 
 ## MCP in an image
 

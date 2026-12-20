@@ -12,7 +12,20 @@ import { removeQuietly, renameRetrying } from "./files.js";
 import type { ImageRecord } from "./models.js";
 import { unzip } from "./unzip.js";
 
-/** The VM of a Pharo version for a host (`PhLVmProvider>>urlTemplate`). */
+/**
+ * Pharo 9's VM on Windows: PharoVM 9.0.22. The stable VM files.pharo.org gives
+ * Pharo 9 there, PharoVM 10.3.4, crashes with an access violation when a
+ * Pharo 9 image adds a method to a class that uses a trait, such as a Spec
+ * presenter: loading code into Spec. So did every 10.0 to 10.3 VM tried, and
+ * 12.0.8; 9.0.11 and 9.0.22 did not. It has a slot of its own, so that a
+ * `90-x64` slot filled with the stable VM is not used.
+ */
+const pharo9WindowsVm = {
+  url: "https://files.pharo.org/vm/pharo-spur64-headless/Windows-x86_64/PharoVM-9.0.22-421845e1-Windows-x86_64-bin.zip",
+  slot: "90-x64-9.0.22",
+};
+
+/** The VM of a Pharo version for a host (`PhLVmProvider>>urlTemplate`), but Pharo 9's on Windows. */
 export function vmUrl(
   pharoVersion: string,
   platform: NodeJS.Platform = process.platform,
@@ -21,8 +34,11 @@ export function vmUrl(
   const os = { darwin: "Darwin", linux: "Linux", win32: "Windows" }[platform as string];
   const cpu =
     arch === "x64" ? "x86_64" : arch === "arm64" ? (platform === "linux" ? "aarch64" : "arm64") : undefined;
-  return os === undefined || cpu === undefined
-    ? undefined
+  if (os === undefined || cpu === undefined) {
+    return undefined;
+  }
+  return pharoVersion === "90" && os === "Windows" && cpu === "x86_64"
+    ? pharo9WindowsVm.url
     : `https://files.pharo.org/get-files/${pharoVersion}/pharo-vm-${os}-${cpu}-stable.zip`;
 }
 
@@ -93,6 +109,11 @@ export function vmExecutable(vmDirectory: string): string | undefined {
   return known ?? scanForExecutable(vmDirectory);
 }
 
+/** The directory of slot `vmId` whose VM comes from `url`: the slot's name, but Pharo 9's on Windows. */
+export function slotDirectory(vmId: string, url: string | undefined): string {
+  return url === pharo9WindowsVm.url ? pharo9WindowsVm.slot : vmId;
+}
+
 /**
  * The VM of slot `vmId` in `vmsDir`, installed first when the slot is empty,
  * by way of `staging`, a directory that does not exist yet, on the same file
@@ -108,7 +129,8 @@ export async function ensureVm(
   if (version === undefined) {
     throw new Error(`${vmId} names no VM slot.`);
   }
-  const vmDirectory = path.join(vmsDir, vmId);
+  const url = vmUrl(version);
+  const vmDirectory = path.join(vmsDir, slotDirectory(vmId, url));
   const present = vmExecutable(vmDirectory);
   if (present !== undefined) {
     return { vmPath: present, vmDirectory, installed: false };
@@ -119,7 +141,6 @@ export async function ensureVm(
     // files.pharo.org keeps earlier VMs in another layout, for images no MCP runs in.
     throw new Error(`PLexus runs no image older than Pharo 9.0, and this one is ${pharo}.`);
   }
-  const url = vmUrl(version);
   if (url === undefined) {
     throw new Error(`files.pharo.org has no VM for ${process.platform} on ${hostArch()}.`);
   }

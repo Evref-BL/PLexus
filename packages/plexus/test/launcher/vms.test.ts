@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ImageRecord } from "../../src/launcher/models.js";
-import { ensureVm, imageVmId, slotVersion, vmExecutable, vmUrl } from "../../src/launcher/vms.js";
+import { ensureVm, imageVmId, slotDirectory, slotVersion, vmExecutable, vmUrl } from "../../src/launcher/vms.js";
 import { tempHome } from "../support/fakeLauncher.js";
 import { stubDownloads } from "../support/fetchStub.js";
 import { zipArchive } from "../support/zip.js";
@@ -26,6 +26,19 @@ describe("a VM's URL", () => {
     expect(vmUrl("140", "win32", "x64")).toBe(
       "https://files.pharo.org/get-files/140/pharo-vm-Windows-x86_64-stable.zip",
     );
+  });
+
+  it("gives Pharo 9 on Windows PharoVM 9.0.22, in a slot of its own, as its stable VM crashes loading code into Spec there", () => {
+    const pinned = vmUrl("90", "win32", "x64");
+    expect(pinned).toBe(
+      "https://files.pharo.org/vm/pharo-spur64-headless/Windows-x86_64/PharoVM-9.0.22-421845e1-Windows-x86_64-bin.zip",
+    );
+    expect(slotDirectory("90-x64", pinned)).toBe("90-x64-9.0.22");
+    const stable = vmUrl("90", "darwin", "arm64");
+    expect(stable).toBe("https://files.pharo.org/get-files/90/pharo-vm-Darwin-arm64-stable.zip");
+    expect(slotDirectory("90-x64", stable)).toBe("90-x64");
+    expect(vmUrl("90", "linux", "x64")).toBe("https://files.pharo.org/get-files/90/pharo-vm-Linux-x86_64-stable.zip");
+    expect(vmUrl("100", "win32", "x64")).toBe("https://files.pharo.org/get-files/100/pharo-vm-Windows-x86_64-stable.zip");
   });
 
   it("is none for a host files.pharo.org has no VM for", () => {
