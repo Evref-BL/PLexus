@@ -172,15 +172,39 @@ export function pharoVersionText(raw: string | undefined): string | undefined {
 }
 
 /**
- * What an image's files say of it: its meta-inf.ston, its pharo.version and
- * its header. A missing or unreadable file leaves its fields out.
+ * The Pharo version the sources files of a directory name, as pharo.version
+ * writes it: `Pharo9.0-64bit-e1bb0fb.sources` gives "90". Every Pharo since 7
+ * names its sources so; an image from get.pharo.org has them but no
+ * pharo.version. Sources of two versions name none.
+ */
+function sourcesPharoVersion(directory: string): string | undefined {
+  let names: string[];
+  try {
+    names = fs.readdirSync(directory);
+  } catch {
+    return undefined;
+  }
+  const versions = new Set(
+    names.flatMap((name) => {
+      const match = /^Pharo(\d+)\.(\d)-.*\.sources$/i.exec(name);
+      return match ? [`${match[1]}${match[2]}`] : [];
+    }),
+  );
+  return versions.size === 1 ? [...versions][0] : undefined;
+}
+
+/**
+ * What an image's files say of it: its meta-inf.ston, its pharo.version, else
+ * its sources' name, and its header. A missing or unreadable file leaves its
+ * fields out.
  */
 export function readImageRecord(entry: ImageEntry): ImageRecord {
   const metaInfSource = readTextFile(path.join(entry.directory, "meta-inf.ston"));
   const metaInf = metaInfSource === undefined ? {} : readMetaInf(metaInfSource);
   const pharoVersion = pharoVersionText(
     metaInf.pharoVersion ??
-      nonEmpty(readTextFile(path.join(entry.directory, "pharo.version"))?.trim()),
+      nonEmpty(readTextFile(path.join(entry.directory, "pharo.version"))?.trim()) ??
+      sourcesPharoVersion(entry.directory),
   );
   const architecture =
     asArchitecture(metaInf.architecture) ?? headerArchitecture(entry.imagePath);

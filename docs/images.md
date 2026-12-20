@@ -174,9 +174,11 @@ saved.
   so the copy writes only its own files. Files are cloned where the
   filesystem can.
 - **What is refused first**: a 32-bit image, one whose Pharo version nothing
-  says (its `pharo.version`, its `meta-inf.ston`, its template), one older
-  than Pharo 9, one PLexus has not finished creating, and a directory that
-  holds PLexus's own home. A copy takes no template, category or `fresh`.
+  says (its `pharo.version`, its `meta-inf.ston`, its template, or the name
+  of its sources file, such as `Pharo9.0-64bit-e1bb0fb.sources` in an image
+  from get.pharo.org), one older than Pharo 9, one PLexus has not finished
+  creating, and a directory that holds PLexus's own home. A copy takes no
+  template, category or `fresh`.
 - **An image a VM runs** is copied as it was last saved, and the answer says
   so. One saved while it was copied is refused, and nothing is kept.
 - **In the copy**, before it is saved: the servers the image was saved
