@@ -109,7 +109,10 @@ among them, is an error result that says what happened and what to do. A
 forwarded call waits as long as the call's own time limit allows, and at least
 a minute; whatever the image answers, as a JSON body or an event stream,
 passes through as it is, and a call that gets no answer says what became of
-the image.
+the image. A headless Pharo quits when no handler takes an error, in whatever
+process it happens, and first writes the error to its `PharoDebug.log`, then
+the stacks of all its processes. When the image quit so while the call ran,
+the answer gives that error and the first frames of its stack.
 
 ## Whose session uses an image
 

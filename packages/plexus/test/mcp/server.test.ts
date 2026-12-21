@@ -19,6 +19,7 @@ import { describe, expect, it, vi } from "vitest";
 import * as texts from "../../src/answers/texts.js";
 import { defaultPharoMcpVersion } from "../../src/config/pharoMcpVersion.js";
 import { PlexusError } from "../../src/errors.js";
+import type { LoggedError } from "../../src/images/logs.js";
 import { scopeOfProject } from "../../src/images/names.js";
 import type { CallEnd, SessionUse } from "../../src/images/sessions.js";
 import { callWaitMs } from "../../src/forward/index.js";
@@ -172,6 +173,14 @@ class FakeImages implements ImagesApi {
   answering(name?: string) {
     this.calls.push(["answering", name]);
     return this.known !== undefined && (name === undefined || name === this.known.name) ? this.known : undefined;
+  }
+
+  /** The error each image logged, by name, with the time it was logged; none by default. */
+  readonly logged = new Map<string, LoggedError>();
+
+  loggedError(name: string, from: number) {
+    const logged = this.logged.get(name);
+    return logged !== undefined && logged.time >= from ? logged : undefined;
   }
 
   /** The uses recorded, and those ended, by image and session. */
@@ -1665,6 +1674,32 @@ describe("plexus mcp", () => {
       expect(result.isError, name).toBe(true);
       expect(textOf(result), name).toBe(answer);
     }
+  });
+
+  it("says the error an image quit on during a call, and none it logged before", async () => {
+    const images = new FakeImages([row("p13", { port: 7001 })]);
+    const halt = { error: "Halt", frames: ["UndefinedObject(Object)>>halt", "[ ] in UndefinedObject>>DoIt"], more: false };
+    images.logged.set("p13", { ...halt, time: Date.now() - 60_000 });
+    const { call } = await connect(images, {}, async (_endpoint, name) => {
+      if (name === "evaluate") {
+        images.logged.set("p13", { ...halt, time: Date.now() });
+      }
+      images.rows = [row("p13")];
+      throw forwardFailure("socket hang up", { kind: "closed" });
+    });
+
+    expect(textOf(await call("quit"))).toBe(
+      "Image p13 stopped before answering quit. Start it with image_start; it starts as it was last saved.",
+    );
+    images.rows = [row("p13", { port: 7001 })];
+    expect(textOf(await call("evaluate"))).toBe(
+      [
+        "Image p13 quit before answering evaluate, on an error no handler took: Halt. A headless image quits on such an error in any of its processes. Start it with image_start; it starts as it was last saved.",
+        "Stack:",
+        "  UndefinedObject(Object)>>halt",
+        "  [ ] in UndefinedObject>>DoIt",
+      ].join("\n"),
+    );
   });
 
   it("names the tool an image lists for one it does not have, asking it for its listing", async () => {

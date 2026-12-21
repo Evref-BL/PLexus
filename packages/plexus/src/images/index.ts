@@ -21,7 +21,7 @@ import { create } from "./create.js";
 import { deleteImage } from "./delete.js";
 import { endpointOf } from "./endpoint.js";
 import { answeringFromEndpoints, list, type Answering } from "./list.js";
-import { logs } from "./logs.js";
+import { loggedError, logs, type LoggedError } from "./logs.js";
 import { endCall, endUse, recordUse, type CallEnd, type SessionUse } from "./sessions.js";
 import { start } from "./start.js";
 import { stop } from "./stop.js";
@@ -72,6 +72,18 @@ export class Images {
    */
   logs(name?: string, options?: LogsOptions): Promise<ImageLogs[]> {
     return logs(this.context, name, options);
+  }
+
+  /**
+   * The error the image named quit on, when the last entry of its debug log
+   * from `from` on, in milliseconds, is the one Pharo writes as it quits, with
+   * the first frames of its stack; nothing otherwise. It reads the debug log,
+   * and writes nothing.
+   *
+   * @internal `plexus mcp`'s, which says why an image stopped before answering.
+   */
+  loggedError(name: string, from: number): LoggedError | undefined {
+    return loggedError(this.context, name, from);
   }
 
   /**
