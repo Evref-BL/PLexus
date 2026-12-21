@@ -24,12 +24,14 @@ import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { context, SpanKind } from "@opentelemetry/api";
 import * as answers from "../answers/index.js";
-import { PlexusError, plexusErrorCodes } from "../errors.js";
+import { PlexusError } from "../errors.js";
 import { callTool, listTools } from "../forward/index.js";
 import { type ClientIdentity, clientIdentity } from "../forward/jsonRpc.js";
 import { type Listening, listenForToolChanges } from "../forward/listen.js";
 import { endpointOf } from "../images/endpoint.js";
 import type { Images } from "../images/index.js";
+import type { Answering } from "../images/list.js";
+import type { LoggedError } from "../images/logs.js";
 import { checkScope, earlierScopeOfProject, scopeOfDisk, scopeOfProject, scopesNamed } from "../images/names.js";
 import { isPidAlive } from "../images/store.js";
 import { realPath } from "../launcher/files.js";
@@ -47,26 +49,28 @@ import {
   withSession,
   withTraceContext,
 } from "../telemetry/trace.js";
-import type { Display, Endpoint, ImageInfo, ImageMcp, ImageTelemetry } from "../types.js";
+import type { Display, Endpoint, ImageCall, ImageInfo, ImageMcp, ImageTelemetry } from "../types.js";
 import type { CallEnd, SessionUse } from "../images/sessions.js";
 import { plexusVersion } from "../version.js";
 import { checkoutHolding } from "./checkout.js";
 import { SessionUses, type SessionCall } from "./hostSession.js";
+import type { refusalCodes } from "./refusalCodes.js";
 
-export type ImagesApi = Pick<
-  Images,
-  | "templates"
-  | "list"
-  | "create"
-  | "start"
-  | "stop"
-  | "delete"
-  | "answering"
-  | "loggedError"
-  | "used"
-  | "callEnded"
-  | "useEnded"
->;
+/**
+ * What the server asks of `Images`. The methods it alone uses are internal,
+ * and the build leaves them out of `Images`' published type, so they are
+ * written out here rather than picked: a published declaration that picks one
+ * does not compile. `new Images()` serving as one keeps them compatible. They
+ * are properties, not methods, whose parameters TypeScript would check
+ * loosely.
+ */
+export type ImagesApi = Pick<Images, "templates" | "list" | "create" | "start" | "stop" | "delete"> & {
+  answering: (name?: string) => Answering | undefined;
+  loggedError: (name: string, from: number) => LoggedError | undefined;
+  used: (name: string, use: SessionUse, call?: ImageCall) => void;
+  callEnded: (name: string, id: string, call: ImageCall, end: CallEnd) => void;
+  useEnded: (name: string, id: string) => void;
+};
 
 /** What a forwarded call carries beside its arguments. */
 export interface ForwardOptions {
@@ -375,13 +379,6 @@ type ListedSchemas = Map<string, Map<string, Tool["inputSchema"]>>;
  * PlexusError code, or `_OTHER` for any other error.
  */
 type RefusalCode = (typeof refusalCodes)[number] | "_OTHER";
-
-/**
- * Every code but `_OTHER` this server refuses a call with, which its span
- * records as `plexus.error.code`: a `PlexusError`'s, and its own refusals of
- * where a call goes.
- */
-export const refusalCodes = [...plexusErrorCodes, "no-image-running", "several-images", "none-takes-calls"] as const;
 
 /** A refusal with its code, which only the call's span records. */
 class Refusal extends Error {
