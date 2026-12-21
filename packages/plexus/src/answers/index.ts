@@ -11,6 +11,7 @@ import { defaultPharoMcpVersion } from "../config/pharoMcpVersion.js";
 import { listTools } from "../forward/index.js";
 import { forwardError, isForwardError } from "../forward/jsonRpc.js";
 import { endpointOf } from "../images/endpoint.js";
+import type { LoggedError } from "../images/logs.js";
 import type { StartResult } from "../images/start.js";
 import type { Endpoint, ImageInfo, ImageSession, ImageState, ImageTelemetry, ImageTool, Template } from "../types.js";
 import * as texts from "./texts.js";
@@ -551,6 +552,8 @@ export const listingWaitMs = 5_000;
  * image answers it does not have is answered with the one it lists that the
  * call most likely meant: `listToolsAt` lists them at the image's endpoint,
  * asking the image itself unless given, and a listing that fails names none.
+ * An image that no longer runs is answered with the error it quit on while
+ * the call ran, if `loggedWhileCalled` reads one.
  */
 export async function callFailed(
   image: string,
@@ -559,6 +562,7 @@ export async function callFailed(
   rowOf: () => Promise<ImageInfo | undefined>,
   listToolsAt: (endpoint: Endpoint) => Promise<ReadonlyArray<{ name: string }>> = (endpoint) =>
     listTools(endpoint, { timeoutMs: listingWaitMs }),
+  loggedWhileCalled: () => LoggedError | undefined = () => undefined,
 ): Promise<ToolAnswer | undefined> {
   const failure = isForwardError(error)
     ? error
@@ -578,7 +582,7 @@ export async function callFailed(
     return said(texts.didNotAnswer(image, tool, withoutFinalPeriod(failure.message)));
   }
   if (!row.running) {
-    return said(texts.stoppedBeforeAnswering(image, tool));
+    return stoppedBeforeAnswering(image, tool, loggedWhileCalled);
   }
   switch (failure.kind) {
     case "no-handshake":
@@ -592,6 +596,25 @@ export async function callFailed(
     default:
       return said(texts.didNotAnswerRunning(image, tool, withoutFinalPeriod(failure.message)));
   }
+}
+
+/** An image that stopped during a call, with the error it quit on then and the first frames of its stack, if it logged one. */
+function stoppedBeforeAnswering(image: string, tool: string, loggedWhileCalled: () => LoggedError | undefined): ToolAnswer {
+  let logged: LoggedError | undefined;
+  try {
+    logged = loggedWhileCalled();
+  } catch {
+    // A log that cannot be read says nothing.
+  }
+  if (logged === undefined) {
+    return said(texts.stoppedBeforeAnswering(image, tool));
+  }
+  return {
+    ...said(texts.quitOnError(image, tool, withoutFinalPeriod(logged.error))),
+    ...(logged.frames.length === 0
+      ? {}
+      : { groups: [{ label: texts.loggedStack(logged.frames.length, logged.more), lines: logged.frames }] }),
+  };
 }
 
 function noSuchTool(

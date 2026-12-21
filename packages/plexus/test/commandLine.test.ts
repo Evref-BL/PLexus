@@ -19,6 +19,7 @@ function harness(env: NodeJS.ProcessEnv = {}, stdin = "") {
       return [];
     },
     answering: () => undefined,
+    loggedError: (name) => (name === "used" ? { time: 0, error: "Halt", frames: ["Game>>tick"], more: false } : undefined),
     used: () => undefined,
     callEnded: () => undefined,
     useEnded: () => undefined,
@@ -73,6 +74,9 @@ function harness(env: NodeJS.ProcessEnv = {}, stdin = "") {
       calls.push(["call", endpoint.url, tool, args]);
       if (tool === "hangs") {
         throw Object.assign(new Error("MCP request timed out after 60000ms"), { kind: "timeout", waitedMs: 60_000 });
+      }
+      if (tool === "quits") {
+        throw Object.assign(new Error("socket hang up"), { kind: "closed" });
       }
       return tool === "screen_capture"
         ? { content: [{ type: "text", text: "The screen" }, { type: "image", data: "AA==", mimeType: "image/png" }] }
@@ -162,6 +166,19 @@ describe("plexus", () => {
     expect(JSON.parse(cli.stdout())).toEqual({
       ok: false,
       error: expect.stringMatching(/^Image busy did not answer hangs within 60 s, and still runs: it may still be working on the call\./),
+    });
+  });
+
+  it("says the error an image quit on during a call, with its stack", async () => {
+    const cli = harness();
+    expect(await cli.run("image", "call", "used", "quits")).toBe(1);
+    expect(JSON.parse(cli.stdout())).toEqual({
+      ok: false,
+      error: [
+        "Image used quit before answering quits, on an error no handler took: Halt. A headless image quits on such an error in any of its processes. Start it with image_start; it starts as it was last saved.",
+        "Stack:",
+        "  Game>>tick",
+      ].join("\n"),
     });
   });
 

@@ -55,7 +55,17 @@ import { SessionUses, type SessionCall } from "./hostSession.js";
 
 export type ImagesApi = Pick<
   Images,
-  "templates" | "list" | "create" | "start" | "stop" | "delete" | "answering" | "used" | "callEnded" | "useEnded"
+  | "templates"
+  | "list"
+  | "create"
+  | "start"
+  | "stop"
+  | "delete"
+  | "answering"
+  | "loggedError"
+  | "used"
+  | "callEnded"
+  | "useEnded"
 >;
 
 /** What a forwarded call carries beside its arguments. */
@@ -1765,6 +1775,9 @@ async function forward(
     return refused(error);
   }
   const recording = target.telemetry === undefined ? {} : { imageTelemetry: target.telemetry };
+  // What the image logs from now on, the call may have made it log. The debug
+  // log dates its entries by this machine's clock.
+  const sent = Date.now();
   try {
     return { result: await callOn(target.endpoint, target.name, rest), image: target.name, ...recording };
   } catch (error) {
@@ -1774,6 +1787,7 @@ async function forward(
       error,
       async () => (await images.list(target.name))[0],
       listToolsAt,
+      () => images.loggedError(target.name, sent),
     );
     // A cancelled call is answered nothing: the host gave up on it.
     return { result: answer === undefined ? failure(error) : text(answers.render(answer), true), image: target.name, ...recording };

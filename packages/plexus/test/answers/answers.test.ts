@@ -16,6 +16,7 @@ import {
   templates,
 } from "../../src/answers/index.js";
 import { defaultPharoMcpVersion } from "../../src/config/pharoMcpVersion.js";
+import type { LoggedError } from "../../src/images/logs.js";
 import { imageTools } from "../../src/mcp/server.js";
 import type { ImageInfo } from "../../src/types.js";
 
@@ -699,6 +700,43 @@ describe("callFailed", () => {
         "Image p13 stopped before answering image_evaluate. Start it with image_start; it starts as it was last saved.",
       );
     }
+  });
+
+  it("says the error an image quit on while the call ran, with the frames read, and whether there are more", async () => {
+    const closed = forwardFailure("socket hang up", { kind: "closed" });
+    const answerLogging = async (logged: () => LoggedError | undefined, found = row("p13")) => {
+      const answer = await callFailed("p13", "evaluate", closed, rowIs(found), listsNothing, logged);
+      return answer === undefined ? undefined : render(answer);
+    };
+    const stopped = "Image p13 stopped before answering evaluate.";
+    const restart = "Start it with image_start; it starts as it was last saved.";
+    const onError = (error: string) =>
+      `Image p13 quit before answering evaluate, on an error no handler took: ${error}. A headless image quits on such an error in any of its processes. ${restart}`;
+    const frames = ["SmallInteger>>/", "[ ] in Game>>tick", "[ ] in FullBlockClosure(BlockClosure)>>newProcess"];
+
+    expect(await answerLogging(() => ({ time: 0, error: "ZeroDivide", frames, more: false }))).toBe(
+      [onError("ZeroDivide"), "Stack:", ...frames.map((frame) => `  ${frame}`)].join("\n"),
+    );
+    expect(await answerLogging(() => ({ time: 0, error: "Error: deep", frames, more: true }))).toBe(
+      [onError("Error: deep"), "Stack, its first 3 frames:", ...frames.map((frame) => `  ${frame}`)].join("\n"),
+    );
+    // An error that ends with a period ends the sentence once.
+    expect(await answerLogging(() => ({ time: 0, error: "Error: no such file.", frames: [], more: true }))).toBe(
+      onError("Error: no such file"),
+    );
+    // A log of a Pharo that prints no plain stack gives the error alone.
+    expect(await answerLogging(() => ({ time: 0, error: "Halt", frames: [], more: true }))).toBe(onError("Halt"));
+    // Nothing logged, or a log that cannot be read, says what it said before.
+    expect(await answerLogging(() => undefined)).toBe(`${stopped} ${restart}`);
+    expect(
+      await answerLogging(() => {
+        throw new Error("EACCES");
+      }),
+    ).toBe(`${stopped} ${restart}`);
+    // An image that still runs did not stop on it.
+    expect(await answerLogging(() => ({ time: 0, error: "Halt", frames, more: false }), runningRow("p13", { mcp: pinned }))).toBe(
+      "Image p13 closed the connection before answering evaluate, and still runs: check whether the call took effect before making it again.",
+    );
   });
 
   it("says what became of the call to an image that still runs", async () => {

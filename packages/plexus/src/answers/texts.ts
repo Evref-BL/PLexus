@@ -181,6 +181,16 @@ export function stoppedBeforeAnswering(name: string, tool: string): string {
   return `Image ${name} stopped before answering ${tool}. Start it with image_start; it starts as it was last saved.`;
 }
 
+/** While the call ran, the image quit on `error`, which no handler took. */
+export function quitOnError(name: string, tool: string, error: string): string {
+  return `Image ${name} quit before answering ${tool}, on an error no handler took: ${error}. A headless image quits on such an error in any of its processes. Start it with image_start; it starts as it was last saved.`;
+}
+
+/** The label of the `shown` frames of the stack of the error an image quit on, which has `more`. */
+export function loggedStack(shown: number, more: boolean): string {
+  return more ? `Stack, its first ${plural(shown, "frame")}` : "Stack";
+}
+
 export function noHandshake(name: string, tool: string, seconds: number): string {
   return `Image ${name} did not answer within ${seconds} s, so ${tool} was not sent. It still runs, and may be busy with an earlier call: image_stop kills it without saving, and ${startsAsSaved}`;
 }

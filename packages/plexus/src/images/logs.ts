@@ -111,16 +111,121 @@ const months = [
 // 3:02:01.25 pm, or 3:02 pm at an exact minute.
 const dateLine = new RegExp(String.raw`^(\d{1,2}) (${months.join("|")}) (\d{4}) (\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)? ([ap]m)$`);
 
+/** An error an image logged, as `loggedError` reads it. */
+export interface LoggedError {
+  /** When it was logged, in milliseconds. */
+  time: number;
+  /** Its message on one line, cut to its head. */
+  error: string;
+  /** The first frames of its stack, the innermost first. */
+  frames: string[];
+  /** Whether the stack has frames past those, or ones that could not be read. */
+  more: boolean;
+}
+
+/** How much of an error's message `loggedError` keeps. */
+const errorChars = 300;
+/** How many of a stack's frames `loggedError` keeps: the innermost, where the error was signalled. */
+export const framesKept = 10;
+
+/**
+ * The error the image quit on, when the last entry it logged from `from` on
+ * is the one Pharo writes as it quits on an error no handler takes: the
+ * entry, then the stacks of all its processes. An image run headless quits so;
+ * one with a window logs such an error too, without the processes, and opens
+ * a debugger instead. Nothing for any other entry, or none. It reads the
+ * debug log, and writes nothing.
+ */
+export function loggedError(context: ImagesContext, name: string, from: number): LoggedError | undefined {
+  const files = existingImage(context, name);
+  const entry = debugLogEntries(readEnd(path.join(files.dir, "PharoDebug.log"), debugLogBytes).text)
+    .filter((each) => each.time >= from)
+    .at(-1);
+  if (entry === undefined || !entry.quit) {
+    return undefined;
+  }
+  const error = entry.error.replace(/\s+/g, " ").trim();
+  return {
+    time: entry.time,
+    error: error.length <= errorChars ? error : `${error.slice(0, errorChars - 1)}…`,
+    frames: entry.frames.slice(0, framesKept),
+    more: entry.frames.length > framesKept || !entry.wholeStack,
+  };
+}
+
+/**
+ * The last line of a block's frame: the end of its source, then the method
+ * it is in, and the selector that method was sent when it is
+ * `doesNotUnderstand:`.
+ */
+const blockFrameEnd = / in \S.*>>\S+( \S+)?$/;
+
+/**
+ * The frames of an entry's stack as Pharo prints it below its detailed frames:
+ * one a line from `--- The full stack ---`, two lines of dashes marking the
+ * fortieth, to a line that starts with dashes, which ends it, or a blank line
+ * between frames. Before Pharo 14, a block's frame is its source, which may
+ * run over several lines, blank ones among them, then ` in ` and its method:
+ * such a frame is read as Pharo 14 prints it, `[ ] in` and the method. A
+ * block whose end is not found leaves the stack read in part.
+ */
+function fullStack(lines: readonly string[]): { frames: string[]; whole: boolean } {
+  const start = lines.indexOf("--- The full stack ---");
+  if (start < 0) {
+    return { frames: [], whole: false };
+  }
+  const frames: string[] = [];
+  let block = false;
+  for (const line of lines.slice(start + 1)) {
+    if (block && line.startsWith("--")) {
+      break;
+    }
+    if (block) {
+      if (blockFrameEnd.test(line)) {
+        frames.push(`[ ] in ${line.slice(line.lastIndexOf(" in ") + 4)}`);
+        block = false;
+      }
+      continue;
+    }
+    if (line.trim() === "" || line.startsWith("--")) {
+      break;
+    }
+    if (/^[\s-]+$/.test(line)) {
+      continue;
+    }
+    if (line.startsWith("[") && !blockFrameEnd.test(line)) {
+      block = true;
+      continue;
+    }
+    frames.push(line.trim());
+  }
+  return { frames, whole: !block };
+}
+
+/**
+ * A debug log's entry: when, its text, its error, the frames of its stack and
+ * whether they are all of them, and whether the image quit on it.
+ */
+interface DebugLogEntryRead {
+  time: number;
+  text: string;
+  error: string;
+  frames: string[];
+  wholeStack: boolean;
+  quit: boolean;
+}
+
 /**
  * The dated entries of a debug log, each from the error it starts with to
- * the next entry or notice. Pharo starts each with a line of its own, then
- * the error, whose message may run over several lines, then the date, a
- * blank line and the VM's line. An entry whose date cannot be read is left
- * out, as is the text before the first entry, which may be the end of one cut
- * off.
+ * the next entry or notice, with its error, the frames of its stack, and
+ * whether the stacks of all the image's processes follow it, as when Pharo
+ * quits on it. Pharo starts each with a line of its own, then the error,
+ * whose message may run over several lines, then the date, a blank line and
+ * the VM's line. An entry whose date cannot be read is left out, as is the
+ * text before the first entry, which may be the end of one cut off.
  */
-export function debugLogEntries(text: string): Array<{ time: number; text: string }> {
-  const entries: Array<{ time: number; text: string }> = [];
+export function debugLogEntries(text: string): DebugLogEntryRead[] {
+  const entries: DebugLogEntryRead[] = [];
   for (const part of text.split(/^THERE_BE_DRAGONS_HERE\r?$/m).slice(1)) {
     const lines = part.replace(/^\r?\n/, "").split(/\r?\n/);
     const dates = lines.map((line, index) => (index === 0 ? null : dateLine.exec(line.trim())));
@@ -153,7 +258,15 @@ export function debugLogEntries(text: string): Array<{ time: number; text: strin
     if (before !== undefined && time < before && sameClock(time, time + hour1)) {
       time += hour1;
     }
-    entries.push({ time, text: own.join("\n").trimEnd() });
+    const stack = fullStack(own);
+    entries.push({
+      time,
+      text: own.join("\n").trimEnd(),
+      error: lines.slice(0, at).join("\n"),
+      frames: stack.frames,
+      wholeStack: stack.whole,
+      quit: own.some((line, index) => index > at && line.startsWith("Processes and their stacks:")),
+    });
   }
   return entries;
 }

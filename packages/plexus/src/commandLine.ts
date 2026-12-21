@@ -546,9 +546,25 @@ export async function runCli(
         const [, tool, given] = parsed.positionals;
         const args = toolArguments(given === "-" ? await io.stdin() : given, spec.usage);
         const endpoint = await images.endpoint(name);
+        const sent = Date.now();
         const result = await dependencies.callTool(endpoint, tool, args).catch(async (error: unknown) => {
-          const failure = await callFailed(name, tool, error, async () => (await images.list(name))[0]);
-          throw failure === undefined ? error : new Error([failure.summary, ...failure.warnings].join("\n"));
+          const failure = await callFailed(
+            name,
+            tool,
+            error,
+            async () => (await images.list(name))[0],
+            undefined,
+            () => images.loggedError(name, sent),
+          );
+          throw failure === undefined
+            ? error
+            : new Error(
+                [
+                  failure.summary,
+                  ...failure.warnings,
+                  ...(failure.groups ?? []).flatMap((group) => [`${group.label}:`, ...group.lines.map((line) => `  ${line}`)]),
+                ].join("\n"),
+              );
         });
         io.stdout(`${answerText(result)}\n`);
         return result.isError === true ? 1 : 0;
