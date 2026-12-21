@@ -284,20 +284,22 @@ describe("loggedError", () => {
     const { home, launcher } = store();
     return { launcher, context: testContext(home, launcher, { scope: "Lab" }) };
   };
-  const halted = new Date(2026, 11, 21, 15, 38, 49, 579).getTime();
+  // When the halt was logged, in the local time the log is read in: worked
+  // out in each test, since a test above changes the time zone.
+  const halted = () => new Date(2026, 11, 21, 15, 38, 49, 579).getTime();
   const debugLog = (launcher: FakeLauncher, text: string) =>
     fs.writeFileSync(path.join(launcher.imageDir("Lab-dev"), "PharoDebug.log"), text);
 
   it("reads the error and the plain stack of the entry the image quit on from then on", () => {
     const { launcher, context: images } = context();
     debugLog(launcher, entry("Error: at its start", "21 December 2026 3:00:00 pm") + processes + haltEntry);
-    expect(loggedError(images, "dev", halted - 1000)).toEqual({
-      time: halted,
+    expect(loggedError(images, "dev", halted() - 1000)).toEqual({
+      time: halted(),
       error: "Halt",
       frames: ["UndefinedObject(Object)>>halt", "[ ] in UndefinedObject>>DoIt", "[ ] in FullBlockClosure(BlockClosure)>>newProcess"],
       more: false,
     });
-    expect(loggedError(images, "dev", halted + 1)).toBeUndefined();
+    expect(loggedError(images, "dev", halted() + 1)).toBeUndefined();
     expect(loggedError(images, "old", 0)).toBeUndefined();
   });
 
@@ -306,7 +308,7 @@ describe("loggedError", () => {
     // An image with a window logs an error and opens a debugger, and runs on.
     debugLog(launcher, haltEntry + entry("ZeroDivide", "21 December 2026 3:38:50 pm"));
     expect(debugLogEntries(haltEntry + entry("ZeroDivide", "21 December 2026 3:38:50 pm")).map((each) => each.quit)).toEqual([true, false]);
-    expect(loggedError(images, "dev", halted - 1000)).toBeUndefined();
+    expect(loggedError(images, "dev", halted() - 1000)).toBeUndefined();
   });
 
   it("keeps the first frames of a deep stack, past the mark of the fortieth, and says there are more", () => {
@@ -320,7 +322,7 @@ describe("loggedError", () => {
       entry(`Error: a message\nover two lines, ${"long ".repeat(100)}`, "21 December 2026 3:38:49.579343 pm", ["Game>>step1", "\tReceiver: a Game", "", "", ...stack]) +
         processes,
     );
-    const logged = loggedError(images, "dev", halted);
+    const logged = loggedError(images, "dev", halted());
     expect(logged?.frames).toEqual(Array.from({ length: framesKept }, (_, i) => `Game>>step${i + 1}`));
     expect(logged?.more).toBe(true);
     expect(logged?.error.startsWith("Error: a message over two lines, long long")).toBe(true);
@@ -350,7 +352,7 @@ describe("loggedError", () => {
       "-".repeat(79),
     ];
     debugLog(launcher, entry("ZeroDivide", "21 December 2026 3:38:49.579343 pm", ["SmallInteger>>/", "\tReceiver: 3", "", "", ...stack]) + processes);
-    expect(loggedError(images, "dev", halted)).toMatchObject({
+    expect(loggedError(images, "dev", halted())).toMatchObject({
       frames: [
         "SmallInteger>>/",
         "[ ] in Game>>tick",
@@ -368,12 +370,12 @@ describe("loggedError", () => {
     const { launcher, context: images } = context();
     const stack = ["--- The full stack ---", "Game>>tick", "[ :each |", "\teach foo", "Game>>start", "-".repeat(79)];
     debugLog(launcher, entry("ZeroDivide", "21 December 2026 3:38:49.579343 pm", ["Game>>tick", "", "", ...stack]) + processes);
-    expect(loggedError(images, "dev", halted)).toMatchObject({ frames: ["Game>>tick"], more: true });
+    expect(loggedError(images, "dev", halted())).toMatchObject({ frames: ["Game>>tick"], more: true });
   });
 
   it("reads the error alone of an entry with no plain stack", () => {
     const { launcher, context: images } = context();
     debugLog(launcher, entry("Halt", "21 December 2026 3:38:49.579343 pm") + processes);
-    expect(loggedError(images, "dev", halted)).toEqual({ time: halted, error: "Halt", frames: [], more: true });
+    expect(loggedError(images, "dev", halted())).toEqual({ time: halted(), error: "Halt", frames: [], more: true });
   });
 });
