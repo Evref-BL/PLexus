@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false,
+    "sourceMap": false,
+    // TypeScript's default: a consumer's compiler checks the declarations the
+    // package publishes, so a broken one fails its build.
+    "skipLibCheck": false,
+    "types": ["node"]
+  },
+  // Every declaration the package ships, and a consumer that imports the
+  // package by its name, which resolves to the built dist: "check" runs this
+  // after "build".
+  "include": ["test/published/*.ts", "packages/plexus/dist/**/*.d.ts"]
+}

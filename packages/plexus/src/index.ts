@@ -9,7 +9,7 @@ export { callTool, listTools, type CallToolOptions } from "./forward/index.js";
 export type { ForwardError } from "./forward/jsonRpc.js";
 export { plexusHome } from "./home.js";
 export { Images } from "./images/index.js";
-export { refusalCodes } from "./mcp/server.js";
+export { refusalCodes } from "./mcp/refusalCodes.js";
 export type {
   CreateOptions,
   CreateResult,

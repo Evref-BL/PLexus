@@ -4,10 +4,10 @@
  */
 import { randomUUID } from "node:crypto";
 import type { ClientIdentity } from "../forward/jsonRpc.js";
-import type { Images } from "../images/index.js";
 import type { CallEnd, SessionUse } from "../images/sessions.js";
 import { isRecord } from "../json.js";
 import type { ImageCall } from "../types.js";
+import type { ImagesApi } from "./server.js";
 
 /**
  * The id the host gives the session a call comes from, when it gives one:
@@ -36,7 +36,7 @@ export function hostSessionId(
 
 /** A call of a session, recorded with the images it uses. */
 export interface SessionCall {
-  used(images: Pick<Images, "used" | "callEnded" | "useEnded">, image: string, use: SessionUse): void;
+  used(images: Pick<ImagesApi, "used" | "callEnded" | "useEnded">, image: string, use: SessionUse): void;
   ended(end: CallEnd): void;
 }
 
