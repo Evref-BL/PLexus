@@ -26,7 +26,7 @@ import { context, SpanKind } from "@opentelemetry/api";
 import * as answers from "../answers/index.js";
 import { PlexusError } from "../errors.js";
 import { callTool, listTools } from "../forward/index.js";
-import { type ClientIdentity, clientIdentity } from "../forward/jsonRpc.js";
+import { type ClientIdentity, clientIdentity, isForwardError } from "../forward/jsonRpc.js";
 import { type Listening, listenForToolChanges } from "../forward/listen.js";
 import { endpointOf } from "../images/endpoint.js";
 import type { Images } from "../images/index.js";
@@ -1070,6 +1070,38 @@ function servedCall(
     .finally(() => parts.sessions.callEnded(call.session));
 }
 
+/**
+ * How long a listing goes on asking an image that takes no connection. A save
+ * was measured at 0.1 s for a new image, and at 0.8 s at most for one holding
+ * 3 GB or 20 million objects. An image whose MCP server was stopped takes no
+ * connection either, and delays each listing by this.
+ */
+const savingWaitMs = 2_000;
+
+/** How long it waits before it asks again. */
+const askAgainMs = 100;
+
+/**
+ * The image's tools, asked for again while its VM runs and it refuses or
+ * closes the connection, as it does while it saves. The host lists again only
+ * when told of a change, so an image left out for a save would stay out.
+ */
+async function listedOnceSaved(parts: ServerParts, endpoint: Endpoint): Promise<Tool[]> {
+  const until = Date.now() + savingWaitMs;
+  for (;;) {
+    try {
+      return await parts.listToolsOf(endpoint, forHost(parts.host));
+    } catch (error) {
+      const noConnection = isForwardError(error) && (error.kind === "refused" || error.kind === "closed");
+      const gone = endpoint.pid !== undefined && !isPidAlive(endpoint.pid);
+      if (!noConnection || gone || Date.now() >= until) {
+        throw error;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, askAgainMs));
+  }
+}
+
 async function listAll(parts: ServerParts, asksProject: boolean): Promise<{ tools: Tool[] }> {
   // Until the server knows its project, no image is its own.
   const images = parts.served.current?.images;
@@ -1077,9 +1109,7 @@ async function listAll(parts: ServerParts, asksProject: boolean): Promise<{ tool
     return { tools: asksProject ? askingForProject(parts.ownTools) : parts.ownTools };
   }
   const running = answering(await images.list().catch(() => []));
-  const listings = await Promise.allSettled(
-    running.map((image) => parts.listToolsOf(image.endpoint, forHost(parts.host))),
-  );
+  const listings = await Promise.allSettled(running.map((image) => listedOnceSaved(parts, image.endpoint)));
   const forwarded = new Map<string, Tool>();
   const schemas: ListedSchemas = new Map();
   parts.streams.stopHearing(new Set(running.map((image) => image.name)));
