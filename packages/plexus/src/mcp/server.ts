@@ -148,10 +148,12 @@ export interface PlexusMcpServerOptions {
 const serverInstructions = `Live Pharo images for this project: reading and changing code, running tests,
 searching and critiquing it.
 
-Search these tools for any Pharo, Smalltalk, Tonel or .st work. Call
-image_list first: it says which images this project has and which run.
-image_start starts one; image_create makes one and starts it. A running image
-lists its tools here; when tool_search is among them, it finds the rest.
+Search these tools for any Pharo, Smalltalk, Tonel or .st work. Write Pharo
+code in an image, not in .st files: compile, test and critique it there, then
+export it. Call image_list first: it says which images this project has and
+which run. image_start starts one; image_create makes one and starts it. A
+running image lists its tools here; when tool_search is among them, it finds
+the rest.
 
 An image takes one writer. image_list marks session=this an image this session
 or its subagents used, and session=another one that another live session uses.
