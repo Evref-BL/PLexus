@@ -406,6 +406,53 @@ describe("plexus mcp", () => {
     expect(tools.find((each) => each.name === "image_list")?.description).not.toContain("in the image");
   });
 
+  it("lists an image that refuses or closes the connection once it answers again, as after a save", async () => {
+    const failures = [forwardFailure("socket hang up", { kind: "closed" }), forwardFailure("connect ECONNREFUSED", { kind: "refused" })];
+    const endpoint = { url: "http://127.0.0.1:7001/", pid: process.pid };
+    const { client } = await connect(new FakeImages([row("dev", { port: 7001, fields: { endpoint } })]), {}, undefined, {
+      listTools: async () => {
+        const failure = failures.shift();
+        if (failure !== undefined) {
+          throw failure;
+        }
+        return [tool("class_search")];
+      },
+    });
+
+    expect((await client.listTools()).tools.map((each) => each.name)).toEqual([...imageToolNames, "class_search"]);
+  });
+
+  it("lists the other images without one that goes on refusing the connection, at once when its VM is gone or it answers an error", async () => {
+    const refusing = (pid: number) => row("saving", { port: 7001, fields: { endpoint: { url: "http://127.0.0.1:7001/", pid } } });
+    const images = new FakeImages([refusing(process.pid), row("dev", { port: 7002 })]);
+    const toolsByUrl: Record<string, Tool[] | Error> = {
+      "http://127.0.0.1:7001/": forwardFailure("connect ECONNREFUSED", { kind: "refused" }),
+      "http://127.0.0.1:7002/": [tool("class_search")],
+    };
+    const { client } = await connect(images, toolsByUrl);
+    const names = [...imageToolNames, "class_search"];
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      let listed: string[] | undefined;
+      const listing = client.listTools().then(({ tools }) => (listed = tools.map((each) => each.name)));
+      await vi.advanceTimersByTimeAsync(1_900);
+      expect(listed).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(listed).toEqual(names);
+      await listing;
+
+      // No time passes here: a listing that waited would not end.
+      images.rows[0] = refusing(2_147_483_646);
+      expect((await client.listTools()).tools.map((each) => each.name)).toEqual(names);
+      images.rows[0] = refusing(process.pid);
+      toolsByUrl["http://127.0.0.1:7001/"] = forwardFailure("MCP error -32603", { kind: "answered", rpcCode: -32603 });
+      expect((await client.listTools()).tools.map((each) => each.name)).toEqual(names);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("describes the image argument without naming an image, as a host that keeps the schema needs", async () => {
     const images = new FakeImages([row("mine", { port: 7001 })]);
     const listed = [tool("class_search")];
