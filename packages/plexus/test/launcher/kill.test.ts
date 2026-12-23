@@ -122,14 +122,16 @@ describe("the VMs a process started", () => {
       await first.end({ killGraceMs: 1, groupGraceMs: 1 });
       first.killNow();
       expect(signalled).toEqual([]);
+      second.killNow();
+      expect(signalled.splice(0)).toContainEqual([pid, "SIGKILL"]);
 
-      // Nor is a group the second left the first's.
+      // Nor is a group the second left the first's. Windows has no groups: nothing is left there.
       groupLeft = true;
       vms.ended(pid);
       first.killNow();
       expect(signalled).toEqual([]);
       second.killNow();
-      expect(signalled).toContainEqual([process.platform === "win32" ? pid : -pid, "SIGKILL"]);
+      expect(signalled.map(([target]) => target)).toEqual(process.platform === "win32" ? [] : [-pid, pid]);
     } finally {
       kill.mockRestore();
     }
