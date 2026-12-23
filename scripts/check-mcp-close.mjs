@@ -1,0 +1,389 @@
+#!/usr/bin/env node
+/**
+ * Closes a real `plexus mcp` as a host does, again and again, and says what is
+ * left: the VMs of its disposable images, what they started, and their
+ * directories. It looks from outside, at the system's processes and at the
+ * files, and never asks PLexus. POSIX only: it needs process groups and `ps`.
+ *
+ *   npm run build
+ *   node scripts/check-mcp-close.mjs --home <dir> [--runs 20]
+ *     [--cli <cli.js> | --npx <package or tarball>]   what to start: this checkout's build unless given
+ *     [--close group|eof|term|eof-term|two|escalate|quit|kill]   what the host does, below
+ *     [--gap <ms>]          between the two signals of `two` and `escalate` (100)
+ *     [--image ready|starting|stuck|child]   the image's state then (ready)
+ *     [--template <name>]   what the image is created from
+ *     [--projects]          one server for two sessions, each with a project and an image
+ *     [--replaced]          another server replaced the image under its name first
+ *     [--json <file>]       each run, one JSON line
+ *
+ * - `group`: closes its input and sends one SIGTERM to the process group the
+ *   server's launcher leads, as Codex does. Through npx, two reach the server:
+ *   the group's, and the one npm passes on.
+ * - `eof`, `term`, `eof-term`: the end of its input, one SIGTERM to the
+ *   server, or both.
+ * - `two`: two SIGTERM to the server; `escalate`: SIGINT then SIGTERM, as
+ *   Claude Code sends; `quit`: SIGTERM then SIGQUIT.
+ * - `kill`: SIGKILL to the group. Nothing can clean up after it, so what is
+ *   left shows that the check sees it.
+ *
+ * Another server runs beside, with an image to keep and a disposable one of
+ * its own: each must keep its VM and what it holds. It signals only processes
+ * it started, by pid, and kills what a run left before the next. Give it a
+ * home of its own; the first run of a template there downloads it.
+ */
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
+
+const { values: options } = parseArgs({
+  options: {
+    home: { type: "string" },
+    runs: { type: "string", default: "20" },
+    cli: { type: "string" },
+    npx: { type: "string" },
+    close: { type: "string", default: "group" },
+    gap: { type: "string", default: "100" },
+    image: { type: "string", default: "ready" },
+    template: { type: "string" },
+    projects: { type: "boolean", default: false },
+    replaced: { type: "boolean", default: false },
+    json: { type: "string" },
+  },
+});
+if (options.home === undefined || process.platform === "win32") {
+  console.error("Usage: node scripts/check-mcp-close.mjs --home <dir>, on Linux or macOS; see the top of this file.");
+  process.exit(2);
+}
+const home = path.resolve(options.home);
+const checkoutCli = fileURLToPath(new URL("../packages/plexus/dist/cli.js", import.meta.url));
+const cli = path.resolve(options.cli ?? checkoutCli);
+const scope = `plexus_check_${process.pid}`;
+// Outside any checkout: npx takes a workspace's own package for the one named.
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "plexus-check-"));
+const sleep = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The system's processes, by pid. */
+function processes() {
+  const table = execFileSync("ps", ["-axo", "pid=,ppid=,pgid=,stat=,lstart="], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
+  const found = new Map();
+  for (const line of table.split("\n")) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*\S)\s*$/.exec(line);
+    // A zombie has ended: only its parent has not looked yet.
+    if (match !== null && !match[4].startsWith("Z")) {
+      found.set(Number(match[1]), { pid: Number(match[1]), ppid: Number(match[2]), pgid: Number(match[3]), started: match[5] });
+    }
+  }
+  return found;
+}
+
+/** The process, those it started, and those of its group, each known by its pid and its start. */
+function family(/** @type {number} */ pid) {
+  const all = processes();
+  const members = new Set([pid]);
+  for (let grown = true; grown; ) {
+    grown = false;
+    for (const each of all.values()) {
+      if (!members.has(each.pid) && (members.has(each.ppid) || each.pgid === pid)) {
+        members.add(each.pid);
+        grown = true;
+      }
+    }
+  }
+  return [...members].flatMap((member) => (all.has(member) ? [all.get(member)] : []));
+}
+
+/** Those that still run, and are not another process that got the pid since. */
+function stillRunning(/** @type {Array<{pid: number, started: string}>} */ seen) {
+  const all = processes();
+  return seen.filter((each) => all.get(each.pid)?.started === each.started);
+}
+
+function isAlive(/** @type {number} */ pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function killQuietly(/** @type {number} */ pid, /** @type {NodeJS.Signals} */ signal = "SIGKILL") {
+  try {
+    process.kill(pid, signal);
+  } catch {
+    // Gone already.
+  }
+}
+
+/** `plexus mcp`, leading a process group of its own, and a host's calls to it. */
+function serve(/** @type {string[]} */ args, /** @type {string | undefined} */ npx, serverCli = cli) {
+  const record = path.join(work, `record-${Math.random().toString(36).slice(2)}.jsonl`);
+  fs.writeFileSync(record, "");
+  const kept = Object.entries(process.env).filter(([key]) => !/^(OTEL_|PLEXUS_|npm_|CLAUDE|NODE_OPTIONS)/.test(key));
+  const env = {
+    ...Object.fromEntries(kept),
+    OTEL_SDK_DISABLED: "true",
+    PLEXUS_TELEMETRY: "0",
+    PLEXUS_CHECK_RECORD: record,
+    XDG_CONFIG_HOME: path.join(home, "config"),
+    XDG_CACHE_HOME: path.join(home, "cache"),
+    npm_config_cache: path.join(home, "npm"),
+    npm_config_update_notifier: "false",
+    NODE_OPTIONS: `--import=${pathToFileURL(fileURLToPath(new URL("record-server.mjs", import.meta.url)))}`,
+  };
+  const command =
+    npx === undefined
+      ? [process.execPath, serverCli]
+      : /\.tgz$/.test(npx)
+        ? ["npx", "--yes", "--package", path.resolve(npx), "plexus"]
+        : ["npx", "--yes", npx];
+  const child = spawn(command[0], [...command.slice(1), "mcp", "--home", home, ...args], {
+    cwd: work,
+    env,
+    detached: true,
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  /** @type {Map<number, (message: any) => void>} */
+  const answers = new Map();
+  let buffer = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk) => {
+    buffer += chunk;
+    for (let end = buffer.indexOf("\n"); end >= 0; end = buffer.indexOf("\n")) {
+      const message = JSON.parse(buffer.slice(0, end));
+      buffer = buffer.slice(end + 1);
+      answers.get(message.id)?.(message);
+    }
+  });
+  child.stdin.on("error", () => undefined);
+  let id = 0;
+  /** Calls a tool in a session of its own when one is named. */
+  const call = (/** @type {string} */ name, /** @type {object} */ args, /** @type {string | undefined} */ threadId = undefined) =>
+    new Promise((resolve, reject) => {
+      id += 1;
+      answers.set(id, (message) => {
+        const text = message.result?.content?.[0]?.text ?? JSON.stringify(message.error);
+        if (message.result === undefined || message.result.isError === true) reject(new Error(`${name}: ${text}`));
+        else resolve(text);
+      });
+      const _meta = {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": { name: "plexus-check", version: "1.0.0" },
+        "io.modelcontextprotocol/clientCapabilities": {},
+        ...(threadId === undefined ? {} : { threadId }),
+      };
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args, _meta } })}\n`);
+    });
+  const recorded = () => fs.readFileSync(record, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+  return { child, call, recorded, exited };
+}
+
+/** The directories of the store whose image has this name, whatever its scope. */
+function directoriesOf(/** @type {string} */ image) {
+  const store = path.join(home, "profiles", "images");
+  return (fs.existsSync(store) ? fs.readdirSync(store) : [])
+    .filter((entry) => entry.endsWith(`-${image}`))
+    .map((entry) => path.join(store, entry));
+}
+
+/** The VM an image's own start wrote down, once it did. */
+async function vmOf(/** @type {string} */ image) {
+  for (let tries = 0; tries < 1200; tries += 1) {
+    for (const directory of directoriesOf(image)) {
+      try {
+        const written = /^pid=(\d+)/m.exec(fs.readFileSync(path.join(directory, "plexus", "endpoint.properties"), "utf8"));
+        if (written !== null && isAlive(Number(written[1]))) return Number(written[1]);
+      } catch {
+        // Not started yet.
+      }
+    }
+    await sleep(50);
+  }
+  throw new Error(`${image} did not start.`);
+}
+
+/** The VM of an image that is starting, as the system lists it, before it answers. */
+async function launchedVm(/** @type {string} */ image) {
+  for (let tries = 0; tries < 6000; tries += 1) {
+    const table = execFileSync("ps", ["-axww", "-o", "pid=,args="], { encoding: "utf8" });
+    const line = table.split("\n").find((each) => each.includes(home) && each.includes(`-${image}.image`) && !each.includes("cli.js"));
+    if (line !== undefined) return Number(/^\s*(\d+)/.exec(line)?.[1]);
+    await sleep(5);
+  }
+  throw new Error(`${image} was not launched.`);
+}
+
+const create = { ...(options.template === undefined ? {} : { template: options.template }), display: "headless" };
+
+/** The images another server runs beside: their processes and what they hold must stay. */
+async function protect() {
+  const other = serve(["--scope", scope], undefined, checkoutCli);
+  await other.call("image_create", { ...create, image: "kept" });
+  await other.call("image_create", { ...create, image: "theirs", disposable: true });
+  const images = [];
+  for (const image of ["kept", "theirs"]) {
+    const mark = `${image} ${process.pid}`;
+    await other.call("evaluate", { image, code: `Smalltalk globals at: #PlexusCheck put: '${mark}'` });
+    images.push({ image, mark, vm: family(await vmOf(image))[0] });
+  }
+  return {
+    other,
+    /** What became of them since: nothing, when each runs in the same VM and answers with its mark. */
+    harmed: async () => {
+      const wrong = [];
+      for (const { image, mark, vm } of images) {
+        const answer = await other.call("evaluate", { image, code: "Smalltalk globals at: #PlexusCheck" }).catch(String);
+        if (stillRunning([vm]).length === 0 || !answer.includes(mark)) wrong.push(image);
+      }
+      return wrong;
+    },
+    end: async () => {
+      await other.call("image_delete", { image: ["kept", "theirs"], stop: true });
+      other.child.stdin.end();
+      await other.exited;
+    },
+  };
+}
+
+/** Closes the server as `--close` says, and answers when it began. */
+async function close(/** @type {ReturnType<typeof serve>} */ server, /** @type {number} */ pid) {
+  const leader = /** @type {number} */ (server.child.pid);
+  const at = Date.now();
+  switch (options.close) {
+    case "group":
+      server.child.stdin.end();
+      process.kill(-leader, "SIGTERM");
+      break;
+    case "eof":
+      server.child.stdin.end();
+      break;
+    case "term":
+      process.kill(pid, "SIGTERM");
+      break;
+    case "eof-term":
+      server.child.stdin.end();
+      await sleep(Number(options.gap));
+      killQuietly(pid, "SIGTERM");
+      break;
+    case "two":
+    case "escalate":
+    case "quit":
+      process.kill(pid, options.close === "escalate" ? "SIGINT" : "SIGTERM");
+      await sleep(Number(options.gap));
+      killQuietly(pid, options.close === "quit" ? "SIGQUIT" : "SIGTERM");
+      break;
+    case "kill":
+      process.kill(-leader, "SIGKILL");
+      break;
+    default:
+      throw new Error(`Unknown --close ${options.close}.`);
+  }
+  return at;
+}
+
+/** One run, whose server and VMs go with it should it fail. */
+async function run(/** @type {number} */ index, /** @type {Awaited<ReturnType<typeof protect>>} */ beside) {
+  const server = serve(options.projects ? [] : ["--scope", scope], options.npx);
+  /** @type {Array<{pid: number, started: string}>} */
+  const owned = [];
+  try {
+    return await closeAndLook(index, beside, server, owned);
+  } catch (error) {
+    if (server.child.exitCode === null) killQuietly(-/** @type {number} */ (server.child.pid));
+    for (const each of stillRunning(owned)) killQuietly(each.pid);
+    throw error;
+  }
+}
+
+async function closeAndLook(
+  /** @type {number} */ index,
+  /** @type {Awaited<ReturnType<typeof protect>>} */ beside,
+  /** @type {ReturnType<typeof serve>} */ server,
+  /** @type {Array<{pid: number, started: string}>} */ owned,
+) {
+  const images = options.projects ? [`probe${index}a`, `probe${index}b`] : [`probe${index}`];
+  for (const [each, image] of images.entries()) {
+    const session = options.projects ? `session-${each}` : undefined;
+    const project = path.join(work, `project-${each}`);
+    fs.mkdirSync(project, { recursive: true });
+    const where = options.projects ? { project } : {};
+    if (options.image === "starting") {
+      await server.call("image_create", { ...create, ...where, image, disposable: true, start: false }, session);
+      void server.call("image_start", { ...where, image }, session).catch(() => undefined);
+      owned.push(...family(await launchedVm(image)));
+      continue;
+    }
+    await server.call("image_create", { ...create, ...where, image, disposable: true }, session);
+    const vm = await vmOf(image);
+    if (options.image === "child") {
+      // It ignores the request to stop, so only a kill of the group ends it.
+      const code = `LibC runCommand: '(trap "" TERM; while :; do sleep 1; done) >/dev/null 2>&1 &'`;
+      await server.call("evaluate", { ...where, image, code }, session);
+    }
+    owned.push(...family(vm));
+    if (options.image === "child" && family(vm).length < 2) throw new Error("The VM's child was not seen.");
+    if (options.image === "stuck") process.kill(vm, "SIGSTOP");
+  }
+  const pid = server.recorded().find((each) => each.what === "start")?.pid;
+  if (pid === undefined || !isAlive(pid)) throw new Error("The server's pid was not recorded.");
+
+  /** @type {{pid: number, started: string} | undefined} */
+  let replacement;
+  if (options.replaced) {
+    await beside.other.call("image_stop", { image: images[0] });
+    await beside.other.call("image_create", { ...create, image: images[0], disposable: true });
+    replacement = family(await vmOf(images[0]))[0];
+  }
+
+  const at = await close(server, pid);
+  while (isAlive(pid) && Date.now() - at < 60_000) await sleep(2);
+  const exitMs = Date.now() - at;
+  await server.exited;
+  // What was killed may take a moment to go.
+  for (const until = Date.now() + 1_000; stillRunning(owned).length > 0 && Date.now() < until; ) await sleep(50);
+
+  const left = stillRunning(owned);
+  const directories = images.flatMap(directoriesOf);
+  const replaced = replacement === undefined ? {} : { replacementRuns: stillRunning([replacement]).length === 1 };
+  const received = server.recorded().filter((each) => each.what !== "start").map((each) => `${each.what}@${each.at - at}`);
+  const harmed = await beside.harmed();
+  const result = {
+    run: index, launch: options.npx ?? cli, close: options.close, image: options.image, server: pid, leader: server.child.pid, received, exitMs,
+    owned: owned.length, left: left.length, directories: directories.length - (replacement === undefined ? 0 : 1), harmed, ...replaced,
+  };
+
+  for (const each of left) killQuietly(each.pid);
+  if (replacement !== undefined) await beside.other.call("image_stop", { image: images[0] });
+  for (const directory of images.flatMap(directoriesOf)) fs.rmSync(directory, { recursive: true, force: true });
+  if (stillRunning(owned).length > 0) await sleep(500);
+  if (stillRunning(owned).length > 0) throw new Error("A process of the run could not be ended.");
+  return result;
+}
+
+const beside = await protect();
+const results = [];
+try {
+  for (let index = 1; index <= Number(options.runs); index += 1) {
+    const result = await run(index, beside);
+    results.push(result);
+    if (options.json !== undefined) fs.appendFileSync(options.json, `${JSON.stringify(result)}\n`);
+  }
+} finally {
+  await beside.end();
+  fs.rmSync(work, { recursive: true, force: true });
+}
+const count = (/** @type {(result: any) => boolean} */ test) => results.filter(test).length;
+const signals = results.map((each) => each.received.filter((/** @type {string} */ what) => what.startsWith("SIG")).length);
+const summary = {
+  runs: results.length,
+  processesLeft: count((each) => each.left > 0),
+  directoriesLeft: count((each) => each.directories > 0),
+  othersHarmed: count((each) => each.harmed.length > 0 || each.replacementRuns === false),
+  signalsReceived: [...new Set(signals)].sort(),
+  worstExitMs: Math.max(...results.map((each) => each.exitMs)),
+};
+console.log(JSON.stringify(summary));
+process.exitCode = summary.processesLeft + summary.directoriesLeft + summary.othersHarmed > 0 ? 1 : 0;
