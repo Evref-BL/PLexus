@@ -154,7 +154,7 @@ A second signal changes nothing: the close goes on, in the same time. One
 action of a host often sends two. A host that signals the process group of
 `npx` reaches the server directly and through npm, which passes the signal
 on, and Claude Code sends SIGTERM shortly after SIGINT. To end the server at
-once, send SIGQUIT after another signal: it then kills the VMs outright and
+once, send SIGQUIT after a signal of another kind: it then kills the VMs outright and
 exits, and may leave their images, stopped.
 
 Some things no close can do:
