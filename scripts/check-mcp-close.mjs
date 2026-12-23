@@ -9,7 +9,7 @@
  *   node scripts/check-mcp-close.mjs --home <dir> [--runs 20]
  *     [--cli <cli.js> | --npx <package or tarball>]   what to start: this checkout's build unless given
  *     [--close group|eof|term|eof-term|two|escalate|quit|kill]   what the host does, below
- *     [--gap <ms>]          between the two signals of `two` and `escalate` (100)
+ *     [--gap <ms>]          from what reaches the server first to the second signal (100)
  *     [--image ready|starting|stuck|child]   the image's state then (ready)
  *     [--template <name>]   what the image is created from
  *     [--projects]          one server for two sessions, each with a project and an image
@@ -26,10 +26,16 @@
  * - `kill`: SIGKILL to the group. Nothing can clean up after it, so what is
  *   left shows that the check sees it.
  *
+ * A run in which the server ended before all of that reached it is counted as
+ * `notTried`, and fails the check: a second signal needs a gap shorter than
+ * the close. A `group` close with `--replaced` is not: with no VM left to end,
+ * the server may end on the end of its input alone.
+ *
  * Another server runs beside, with an image to keep and a disposable one of
  * its own: each must keep its VM and what it holds. It signals only processes
- * it started, by pid, and kills what a run left before the next. Give it a
- * home of its own; the first run of a template there downloads it.
+ * it started, by pid. What a run left of the images it made is ended and
+ * deleted before the next; nothing else in the home is touched. Give it a home
+ * of its own; the first run of a template there downloads it.
  */
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -181,39 +187,45 @@ function serve(/** @type {string[]} */ args, /** @type {string | undefined} */ n
   return { child, call, recorded, exited };
 }
 
-/** The directories of the store whose image has this name, whatever its scope. */
-function directoriesOf(/** @type {string} */ image) {
+/** The store's directories: one for each image. */
+function stored() {
   const store = path.join(home, "profiles", "images");
-  return (fs.existsSync(store) ? fs.readdirSync(store) : [])
-    .filter((entry) => entry.endsWith(`-${image}`))
-    .map((entry) => path.join(store, entry));
+  return (fs.existsSync(store) ? fs.readdirSync(store) : []).map((entry) => path.join(store, entry));
 }
 
-/** The VM an image's own start wrote down, once it did. */
-async function vmOf(/** @type {string} */ image) {
+/** Has a server create an image, and answers the one directory that came with it: the check touches no other. */
+async function created(/** @type {string} */ image, /** @type {() => Promise<unknown>} */ make) {
+  const before = new Set(stored());
+  await make();
+  const made = stored().filter((directory) => !before.has(directory) && directory.endsWith(`-${image}`));
+  if (made.length !== 1) throw new Error(`${made.length} directories came with ${image}, not one.`);
+  return made[0];
+}
+
+/** The VM the start of the image in this directory wrote down, once it did. */
+async function vmOf(/** @type {string} */ directory) {
   for (let tries = 0; tries < 1200; tries += 1) {
-    for (const directory of directoriesOf(image)) {
-      try {
-        const written = /^pid=(\d+)/m.exec(fs.readFileSync(path.join(directory, "plexus", "endpoint.properties"), "utf8"));
-        if (written !== null && isAlive(Number(written[1]))) return Number(written[1]);
-      } catch {
-        // Not started yet.
-      }
+    try {
+      const written = /^pid=(\d+)/m.exec(fs.readFileSync(path.join(directory, "plexus", "endpoint.properties"), "utf8"));
+      if (written !== null && isAlive(Number(written[1]))) return Number(written[1]);
+    } catch {
+      // Not started yet.
     }
     await sleep(50);
   }
-  throw new Error(`${image} did not start.`);
+  throw new Error(`${path.basename(directory)} did not start.`);
 }
 
 /** The VM of an image that is starting, as the system lists it, before it answers. */
-async function launchedVm(/** @type {string} */ image) {
+async function launchedVm(/** @type {string} */ directory) {
+  const imagePath = path.join(directory, `${path.basename(directory)}.image`);
   for (let tries = 0; tries < 6000; tries += 1) {
     const table = execFileSync("ps", ["-axww", "-o", "pid=,args="], { encoding: "utf8" });
-    const line = table.split("\n").find((each) => each.includes(home) && each.includes(`-${image}.image`) && !each.includes("cli.js"));
+    const line = table.split("\n").find((each) => each.includes(imagePath));
     if (line !== undefined) return Number(/^\s*(\d+)/.exec(line)?.[1]);
     await sleep(5);
   }
-  throw new Error(`${image} was not launched.`);
+  throw new Error(`${path.basename(directory)} was not launched.`);
 }
 
 const create = { ...(options.template === undefined ? {} : { template: options.template }), display: "headless" };
@@ -221,13 +233,12 @@ const create = { ...(options.template === undefined ? {} : { template: options.t
 /** The images another server runs beside: their processes and what they hold must stay. */
 async function protect() {
   const other = serve(["--scope", scope], undefined, checkoutCli);
-  await other.call("image_create", { ...create, image: "kept" });
-  await other.call("image_create", { ...create, image: "theirs", disposable: true });
   const images = [];
   for (const image of ["kept", "theirs"]) {
+    const directory = await created(image, () => other.call("image_create", { ...create, image, disposable: image === "theirs" }));
     const mark = `${image} ${process.pid}`;
     await other.call("evaluate", { image, code: `Smalltalk globals at: #PlexusCheck put: '${mark}'` });
-    images.push({ image, mark, vm: family(await vmOf(image))[0] });
+    images.push({ image, mark, vm: family(await vmOf(directory))[0] });
   }
   return {
     other,
@@ -248,10 +259,23 @@ async function protect() {
   };
 }
 
-/** Closes the server as `--close` says, and answers when it began. */
+/** What must reach the server for a run to have tried its `--close`: how many signals, or the end of its input. */
+const awaited = { group: options.replaced ? 0 : 1, eof: 0, term: 1, "eof-term": 1, two: 2, escalate: 2, quit: 2, kill: 0 };
+
+/** Closes the server as `--close` says, and answers when it began, and how long the server then took to end. */
 async function close(/** @type {ReturnType<typeof serve>} */ server, /** @type {number} */ pid) {
   const leader = /** @type {number} */ (server.child.pid);
   const at = Date.now();
+  // Watched from the start: the gap before a second signal is none of the server's time.
+  const ended = (async () => {
+    while (isAlive(pid) && Date.now() - at < 60_000) await sleep(2);
+    return Date.now() - at;
+  })();
+  /** The gap from what the server got first, or its end: two of a signal sent together may reach it as one. */
+  const gap = async (/** @type {string} */ first) => {
+    while (isAlive(pid) && !server.recorded().some((each) => each.what === first)) await sleep(1);
+    await sleep(Number(options.gap));
+  };
   switch (options.close) {
     case "group":
       server.child.stdin.end();
@@ -265,23 +289,25 @@ async function close(/** @type {ReturnType<typeof serve>} */ server, /** @type {
       break;
     case "eof-term":
       server.child.stdin.end();
-      await sleep(Number(options.gap));
+      await gap("EOF");
       killQuietly(pid, "SIGTERM");
       break;
     case "two":
     case "escalate":
-    case "quit":
-      process.kill(pid, options.close === "escalate" ? "SIGINT" : "SIGTERM");
-      await sleep(Number(options.gap));
+    case "quit": {
+      const first = options.close === "escalate" ? "SIGINT" : "SIGTERM";
+      process.kill(pid, first);
+      await gap(first);
       killQuietly(pid, options.close === "quit" ? "SIGQUIT" : "SIGTERM");
       break;
+    }
     case "kill":
       process.kill(-leader, "SIGKILL");
       break;
     default:
       throw new Error(`Unknown --close ${options.close}.`);
   }
-  return at;
+  return { at, exitMs: await ended };
 }
 
 /** One run, whose server and VMs go with it should it fail. */
@@ -289,11 +315,14 @@ async function run(/** @type {number} */ index, /** @type {Awaited<ReturnType<ty
   const server = serve(options.projects ? [] : ["--scope", scope], options.npx);
   /** @type {Array<{pid: number, started: string}>} */
   const owned = [];
+  /** @type {string[]} */
+  const directories = [];
   try {
-    return await closeAndLook(index, beside, server, owned);
+    return await closeAndLook(index, beside, server, owned, directories);
   } catch (error) {
     if (server.child.exitCode === null) killQuietly(-/** @type {number} */ (server.child.pid));
     for (const each of stillRunning(owned)) killQuietly(each.pid);
+    for (const directory of directories) fs.rmSync(directory, { recursive: true, force: true });
     throw error;
   }
 }
@@ -303,6 +332,7 @@ async function closeAndLook(
   /** @type {Awaited<ReturnType<typeof protect>>} */ beside,
   /** @type {ReturnType<typeof serve>} */ server,
   /** @type {Array<{pid: number, started: string}>} */ owned,
+  /** @type {string[]} */ made,
 ) {
   const images = options.projects ? [`probe${index}a`, `probe${index}b`] : [`probe${index}`];
   for (const [each, image] of images.entries()) {
@@ -311,13 +341,13 @@ async function closeAndLook(
     fs.mkdirSync(project, { recursive: true });
     const where = options.projects ? { project } : {};
     if (options.image === "starting") {
-      await server.call("image_create", { ...create, ...where, image, disposable: true, start: false }, session);
+      made.push(await created(image, () => server.call("image_create", { ...create, ...where, image, disposable: true, start: false }, session)));
       void server.call("image_start", { ...where, image }, session).catch(() => undefined);
-      owned.push(...family(await launchedVm(image)));
+      owned.push(...family(await launchedVm(made[each])));
       continue;
     }
-    await server.call("image_create", { ...create, ...where, image, disposable: true }, session);
-    const vm = await vmOf(image);
+    made.push(await created(image, () => server.call("image_create", { ...create, ...where, image, disposable: true }, session)));
+    const vm = await vmOf(made[each]);
     if (options.image === "child") {
       // It ignores the request to stop, so only a kill of the group ends it.
       const code = `LibC runCommand: '(trap "" TERM; while :; do sleep 1; done) >/dev/null 2>&1 &'`;
@@ -335,29 +365,30 @@ async function closeAndLook(
   if (options.replaced) {
     await beside.other.call("image_stop", { image: images[0] });
     await beside.other.call("image_create", { ...create, image: images[0], disposable: true });
-    replacement = family(await vmOf(images[0]))[0];
+    replacement = family(await vmOf(made[0]))[0];
   }
 
-  const at = await close(server, pid);
-  while (isAlive(pid) && Date.now() - at < 60_000) await sleep(2);
-  const exitMs = Date.now() - at;
+  const { at, exitMs } = await close(server, pid);
   await server.exited;
   // What was killed may take a moment to go.
   for (const until = Date.now() + 1_000; stillRunning(owned).length > 0 && Date.now() < until; ) await sleep(50);
 
   const left = stillRunning(owned);
-  const directories = images.flatMap(directoriesOf);
+  const directories = made.filter((directory) => fs.existsSync(directory));
   const replaced = replacement === undefined ? {} : { replacementRuns: stillRunning([replacement]).length === 1 };
-  const received = server.recorded().filter((each) => each.what !== "start").map((each) => `${each.what}@${each.at - at}`);
+  const recorded = server.recorded().filter((each) => each.what !== "start");
+  const received = recorded.map((each) => `${each.what}@${each.at - at}`);
+  const signals = recorded.filter((each) => each.what.startsWith("SIG")).length;
+  const tried = signals >= awaited[/** @type {keyof typeof awaited} */ (options.close)] && (!options.close.startsWith("eof") || recorded.some((each) => each.what === "EOF"));
   const harmed = await beside.harmed();
   const result = {
-    run: index, launch: options.npx ?? cli, close: options.close, image: options.image, server: pid, leader: server.child.pid, received, exitMs,
+    run: index, launch: options.npx ?? cli, close: options.close, image: options.image, server: pid, leader: server.child.pid, received, signals, tried, exitMs,
     owned: owned.length, left: left.length, directories: directories.length - (replacement === undefined ? 0 : 1), harmed, ...replaced,
   };
 
   for (const each of left) killQuietly(each.pid);
   if (replacement !== undefined) await beside.other.call("image_stop", { image: images[0] });
-  for (const directory of images.flatMap(directoriesOf)) fs.rmSync(directory, { recursive: true, force: true });
+  for (const directory of made) fs.rmSync(directory, { recursive: true, force: true });
   if (stillRunning(owned).length > 0) await sleep(500);
   if (stillRunning(owned).length > 0) throw new Error("A process of the run could not be ended.");
   return result;
@@ -376,14 +407,18 @@ try {
   fs.rmSync(work, { recursive: true, force: true });
 }
 const count = (/** @type {(result: any) => boolean} */ test) => results.filter(test).length;
-const signals = results.map((each) => each.received.filter((/** @type {string} */ what) => what.startsWith("SIG")).length);
 const summary = {
   runs: results.length,
   processesLeft: count((each) => each.left > 0),
   directoriesLeft: count((each) => each.directories > 0),
   othersHarmed: count((each) => each.harmed.length > 0 || each.replacementRuns === false),
-  signalsReceived: [...new Set(signals)].sort(),
+  signalsReceived: [...new Set(results.map((each) => each.signals))].sort(),
+  // The server had ended before all of the close reached it: the run says nothing of it.
+  notTried: count((each) => !each.tried),
   worstExitMs: Math.max(...results.map((each) => each.exitMs)),
 };
 console.log(JSON.stringify(summary));
-process.exitCode = summary.processesLeft + summary.directoriesLeft + summary.othersHarmed > 0 ? 1 : 0;
+if (summary.notTried > 0) {
+  console.error(`In ${summary.notTried} of ${summary.runs} runs the server ended before all of --close ${options.close} reached it.${["eof-term", "two", "escalate", "quit"].includes(options.close) ? " Give a shorter --gap." : ""}`);
+}
+process.exitCode = summary.processesLeft + summary.directoriesLeft + summary.othersHarmed + summary.notTried > 0 ? 1 : 0;
