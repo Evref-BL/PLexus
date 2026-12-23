@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { plexusVersion } from "../src/version.js";
 
-const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+const start = fileURLToPath(new URL("../dist/start.cjs", import.meta.url));
 const directories: string[] = [];
 afterEach(() => {
   for (const directory of directories.splice(0)) fs.rmSync(directory, { recursive: true, force: true });
@@ -14,7 +14,7 @@ afterEach(() => {
 
 /** `plexus` on this Node, which says it is `version`, with `npmNode` as the Node npm runs on. */
 function plexus(version: string, npmNode: string | undefined, args: string[]) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "plexus-cli-"));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "plexus-start-"));
   directories.push(home);
   const says = path.join(home, "says.cjs");
   fs.writeFileSync(says, `Object.defineProperty(process, "version", { value: ${JSON.stringify(version)} });`);
@@ -22,7 +22,7 @@ function plexus(version: string, npmNode: string | undefined, args: string[]) {
     Object.entries(process.env).filter(([key]) => !/^(OTEL_|PLEXUS_|npm_node_execpath$)/i.test(key)),
   );
   // Only the first process loads `says.cjs`: one it starts has its true version.
-  const child = spawn(process.execPath, ["--require", says, cli, ...args], {
+  const child = spawn(process.execPath, ["--require", says, start, ...args], {
     env: { ...env, PLEXUS_HOME: home, XDG_CONFIG_HOME: home, ...(npmNode && { npm_node_execpath: npmNode }) },
     stdio: "pipe",
   });
@@ -83,5 +83,12 @@ describe("plexus started on a Node it supports", () => {
   it("stays on it, whatever npm names", async () => {
     const { code, stdout, stderr } = await plexus(process.version, path.join(os.tmpdir(), "no-such-node"), ["--version"]).ended;
     expect({ code, stdout: stdout.trim(), stderr }).toEqual({ code: 0, stdout: plexusVersion, stderr: "" });
+  });
+});
+
+describe("the file plexus starts with", () => {
+  it("holds nothing that a Node far too old cannot read", () => {
+    const text = fs.readFileSync(start, "utf8").replace(/^ *\/\/.*$/gm, "");
+    expect(text).not.toMatch(/node:|\bimport\b|\bawait\b|\?\?|\?\.|\.\.\./);
   });
 });

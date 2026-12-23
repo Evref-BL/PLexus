@@ -20,7 +20,7 @@
   },
   "types": "./dist/index.d.ts",
   "bin": {
-    "plexus": "dist/cli.js"
+    "plexus": "dist/start.cjs"
   },
   "files": [
     "README.md",

@@ -10,7 +10,7 @@
   },
   "type": "module",
   "bin": {
-    "plexus": "./packages/plexus/dist/cli.js"
+    "plexus": "./packages/plexus/dist/start.cjs"
   },
   "workspaces": [
     "packages/plexus"
