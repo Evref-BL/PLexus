@@ -95,42 +95,73 @@ export async function endTree(pid: number, grace: Partial<KillGrace> = {}): Prom
  * is killed here is what was started here, whatever took a pid since.
  */
 export class StartedVms {
-  private readonly pids = new Map<number, "runs" | "left its group">();
+  /** The latest VM started with each pid. */
+  private readonly latest = new Map<number, StartedVm>();
 
   started(pid: number): void {
-    this.pids.set(pid, "runs");
+    // The system gave the pid again: nothing of the VM that had it is left.
+    this.latest.get(pid)?.gone();
+    this.latest.set(pid, new StartedVm(pid));
   }
 
   /** The VM ended, as the system just told this process. */
   ended(pid: number): void {
-    if (process.platform !== "win32" && groupRuns(pid)) {
-      this.pids.set(pid, "left its group");
-    } else {
-      this.pids.delete(pid);
+    if (this.latest.get(pid)?.ended() === "gone") {
+      this.latest.delete(pid);
     }
   }
 
   runs(pid: number): boolean {
-    return this.pids.get(pid) === "runs";
+    return this.latest.get(pid)?.runs() === true;
+  }
+
+  /** The VM that has the pid now, and stays that one should a later VM get its pid. */
+  vm(pid: number): StartedVm {
+    return this.latest.get(pid) ?? new StartedVm(pid, "gone");
+  }
+}
+
+/** One VM this process started, with what it started: never another process that got its pid since. */
+export class StartedVm {
+  constructor(
+    private readonly pid: number,
+    private state: "runs" | "left its group" | "gone" = "runs",
+  ) {}
+
+  /** Records that it ended, and answers whether something it started is left. */
+  ended(): "left its group" | "gone" {
+    return (this.state = process.platform !== "win32" && groupRuns(this.pid) ? "left its group" : "gone");
+  }
+
+  gone(): void {
+    this.state = "gone";
+  }
+
+  /** Whether the VM runs: what it started may outlive it. */
+  runs(): boolean {
+    return this.state === "runs";
   }
 
   /** Whether the VM, or what it started, still runs. */
-  private isLeft(pid: number): boolean {
+  private isLeft(): boolean {
     // Alive again, the pid is another process's: the group had ended.
-    return this.runs(pid) || (this.pids.has(pid) && !isPidAlive(pid) && groupRuns(pid));
+    if (this.state === "left its group" && (isPidAlive(this.pid) || !groupRuns(this.pid))) {
+      this.state = "gone";
+    }
+    return this.state !== "gone";
   }
 
-  /** Ends what is left of the VM as `endTree` does. */
-  async end(pid: number, grace: Partial<KillGrace>): Promise<void> {
-    if (this.isLeft(pid)) {
-      await endTree(pid, grace);
+  /** Ends what is left as `endTree` does, without a look at the process list. */
+  async end(grace: Partial<KillGrace>): Promise<void> {
+    if (this.isLeft()) {
+      await endTree(this.pid, grace);
     }
   }
 
-  /** Kills what is left of the VM outright, at once and synchronously. */
-  killNow(pid: number): void {
-    if (this.isLeft(pid)) {
-      killTreeNow(pid);
+  /** Kills what is left outright, before it returns. */
+  killNow(): void {
+    if (this.isLeft()) {
+      killTreeNow(this.pid);
     }
   }
 }

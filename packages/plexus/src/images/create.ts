@@ -22,6 +22,7 @@ import { resolveTemplate } from "./templates.js";
 import {
   exists,
   imageFiles,
+  imageIdentity,
   isFile,
   removeAfterFailure,
   writeCreated,
@@ -66,6 +67,7 @@ export async function create(
       disposable: options.disposable === true,
       ...(given(options.attaches) === undefined ? {} : { attaches: options.attaches! }),
     });
+    options.onCreated?.(copied.imageIdentity);
     return {
       ...describe(context, files, []),
       ...(copied.sourceRunning ? { sourceRunning: true as const } : {}),
@@ -80,16 +82,20 @@ export async function create(
   const disposable = options.disposable === true;
   let fromBase = false;
   let olderBuild: string | undefined;
+  // Read before others may take the image, delete it and make another.
+  let identity = "";
   if (script === undefined) {
     const base = await ensureBase(context, template, defaultPharoMcpVersion, { fresh: options.fresh === true });
     fromBase = !base.built;
     olderBuild = base.older;
-    await copyBase(context, base.dir, files, (assembled) =>
-      recordCreation(assembled, template, { source: "pin", version: defaultPharoMcpVersion }, base.telemetry, disposable),
-    );
+    await copyBase(context, base.dir, files, (assembled) => {
+      recordCreation(assembled, template, { source: "pin", version: defaultPharoMcpVersion }, base.telemetry, disposable);
+      identity = imageIdentity(assembled) ?? "";
+    });
   } else {
-    await buildWithScript(context, files, template, script, options.everyStart === true, disposable);
+    identity = await buildWithScript(context, files, template, script, options.everyStart === true, disposable);
   }
+  options.onCreated?.(identity);
 
   return {
     ...describe(context, files, []),
@@ -124,6 +130,7 @@ function checkedScript(options: CreateOptions): string | undefined {
 // Made under a build name and renamed in with its building marker before the
 // script runs: the image is never in the store unmarked, and a create that
 // finds its name taken meanwhile removes its own build and nothing else.
+// Answers the image's identity.
 // Iceberg repositories the script registers name the directory it stays in.
 async function buildWithScript(
   context: ImagesContext,
@@ -132,7 +139,7 @@ async function buildWithScript(
   script: string,
   everyStart: boolean,
   disposable: boolean,
-): Promise<void> {
+): Promise<string> {
   const build = newBuild(context, files.name);
   try {
     const created = await createFromTemplate(context, build, template);
@@ -166,7 +173,9 @@ async function buildWithScript(
     if (everyStart) {
       fs.writeFileSync(files.onStart, `${script}\n`, "utf8");
     }
+    const identity = imageIdentity(files) ?? "";
     fs.rmSync(files.building, { force: true });
+    return identity;
   } catch (error) {
     await removeAfterFailure(context.home, files);
     throw error;

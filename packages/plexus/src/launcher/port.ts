@@ -201,11 +201,10 @@ export function openLauncherPort(
           : failed(`Could not kill pid ${pid}: ${message(error)}`);
       }
     },
-    startedVm: (pid) => ({
-      runs: () => started.runs(pid),
-      end: (grace) => started.end(pid, grace),
-      killNow: () => started.killNow(pid),
-    }),
+    startedVm: (pid) => {
+      const vm = started.vm(pid);
+      return { runs: () => vm.runs(), end: (grace) => vm.end(grace), killNow: () => vm.killNow() };
+    },
   };
 }
 

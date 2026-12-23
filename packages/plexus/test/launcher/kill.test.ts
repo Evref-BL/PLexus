@@ -78,13 +78,14 @@ describe("the VMs a process started", () => {
     expect(vms.runs(pid)).toBe(false);
     expect(isAlive(child)).toBe(true);
 
-    vms.killNow(pid);
+    vms.vm(pid).killNow();
     await vi.waitFor(() => expect(isAlive(child)).toBe(false), { timeout: 2_000, interval: 20 });
   });
 
   it("are never taken for another process that got a pid since", async () => {
     const vms = new StartedVms();
     const { pid } = await startedVm(vms);
+    const vm = vms.vm(pid);
     const kill = vi.spyOn(process, "kill");
     try {
       // Told it ended, with nothing left: whatever has the pid now is another's.
@@ -92,12 +93,45 @@ describe("the VMs a process started", () => {
         throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
       });
       vms.ended(pid);
-      vms.killNow(pid);
-      await vms.end(pid, {});
+      vm.killNow();
+      await vm.end({});
     } finally {
       kill.mockRestore();
     }
     expect(isAlive(pid)).toBe(true);
     await endTree(pid, { killGraceMs: 500, groupGraceMs: 100 });
+  });
+
+  it("are each known apart from a later one that got the same pid", async () => {
+    const vms = new StartedVms();
+    const pid = 45_678;
+    const signalled: Array<[number, unknown]> = [];
+    let groupLeft = false;
+    const kill = vi.spyOn(process, "kill").mockImplementation((target: number, signal?: string | number) => {
+      if (signal !== 0) signalled.push([target, signal]);
+      if (signal === 0 && target === -pid && groupLeft) return true;
+      throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+    });
+    try {
+      vms.started(pid);
+      const first = vms.vm(pid);
+      vms.ended(pid);
+      vms.started(pid);
+      const second = vms.vm(pid);
+      expect([first.runs(), second.runs()]).toEqual([false, true]);
+      await first.end({ killGraceMs: 1, groupGraceMs: 1 });
+      first.killNow();
+      expect(signalled).toEqual([]);
+
+      // Nor is a group the second left the first's.
+      groupLeft = true;
+      vms.ended(pid);
+      first.killNow();
+      expect(signalled).toEqual([]);
+      second.killNow();
+      expect(signalled).toContainEqual([process.platform === "win32" ? pid : -pid, "SIGKILL"]);
+    } finally {
+      kill.mockRestore();
+    }
   });
 });

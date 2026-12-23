@@ -144,8 +144,15 @@ export class Images {
     );
   }
 
-  delete(name: string): Promise<DeleteResult> {
-    return inSpan("plexus.image.delete", SpanKind.INTERNAL, {}, () => deleteImage(this.context, name));
+  delete(name: string): Promise<DeleteResult>;
+  /**
+   * Deletes the image only if it is still the one with this identity.
+   *
+   * @internal `plexus mcp`'s, as it closes.
+   */
+  delete(name: string, options: { imageIdentity?: string }): Promise<DeleteResult>;
+  delete(name: string, options: { imageIdentity?: string } = {}): Promise<DeleteResult> {
+    return inSpan("plexus.image.delete", SpanKind.INTERNAL, {}, () => deleteImage(this.context, name, options.imageIdentity));
   }
 
   /** Where a call to the image goes, or a refusal saying why none can and what to do. */

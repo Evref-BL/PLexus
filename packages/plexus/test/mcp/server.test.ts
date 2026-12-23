@@ -100,8 +100,10 @@ class FakeImages implements ImagesApi {
     return found;
   }
 
-  async create(name: string, options: CreateOptions) {
+  async create(name: string, given: CreateOptions) {
+    const { onCreated, ...options } = given;
     this.calls.push(["create", name, options]);
+    onCreated?.(`made ${name}`);
     // As the library does: no template is the current stable Pharo.
     return {
       ...row(name, {
@@ -176,8 +178,8 @@ class FakeImages implements ImagesApi {
     return options?.save ? { name, killed: [], saved: true as const } : { name, killed: [100] };
   }
 
-  async delete(name: string) {
-    this.calls.push(["delete", name]);
+  async delete(name: string, options?: { imageIdentity?: string }) {
+    this.calls.push(["delete", name, ...(options === undefined ? [] : [options])]);
     if (name.startsWith("busy")) {
       throw new PlexusError("image-running", `Image ${name} is running.`);
     }
@@ -1380,7 +1382,8 @@ describe("plexus mcp", () => {
     created();
     await serving;
     expect(images.calls.some(([method]) => method === "start")).toBe(false);
-    expect(images.calls).toContainEqual(["delete", "probe"]);
+    // Another server may have made one of its own under the name since.
+    expect(images.calls).toContainEqual(["delete", "probe", { imageIdentity: "made probe" }]);
   });
 
   it("waits, as it closes, for the stop of a disposable image under way", async () => {

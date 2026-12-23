@@ -10,7 +10,7 @@ import { list } from "../../src/images/list.js";
 import { buildPrefix } from "../../src/images/names.js";
 import { start } from "../../src/images/start.js";
 import { stop } from "../../src/images/stop.js";
-import { ownerOf, removeDirectory } from "../../src/images/store.js";
+import { imageFiles, imageIdentity, ownerOf, removeDirectory } from "../../src/images/store.js";
 import type { ImageToolResult, LaunchedVm } from "../../src/types.js";
 import {
   failed,
@@ -156,14 +156,54 @@ describe("stop", () => {
       expect(fs.existsSync(imagePath)).toBe(true);
     });
 
+    it("holds off the start of another while it looks, which would run an image it then deletes", async () => {
+      const { launcher, dir, context, launched } = await started();
+      const listProcesses = launcher.listProcesses.bind(launcher);
+      let theirs: Promise<unknown> | undefined;
+      launcher.listProcesses = async () => {
+        launcher.listProcesses = listProcesses;
+        const answer = await listProcesses();
+        // It starts on what the list no longer says, and has all the time to answer.
+        const waiting = testContext(context.home, launcher, { sleep: () => new Promise((resolve) => setTimeout(resolve, 5)) });
+        theirs = start(waiting, "dev").catch((error: unknown) => error);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return answer;
+      };
+
+      expect(await stop(context, "dev", { launched })).toMatchObject({ deleted: true });
+      expect(await theirs).toMatchObject({ code: "no-such-image" });
+      expect(launcher.processes).toEqual([]);
+      expect(fs.existsSync(dir)).toBe(false);
+    });
+
+    it("leaves an image whose hold another took over while it looked", async () => {
+      const { launcher, dir, imagePath, context, launched } = await started();
+      const lock = path.join(dir, "plexus", "launch.lock");
+      const listProcesses = launcher.listProcesses.bind(launcher);
+      const theirHold = JSON.stringify({ pid: process.pid, at: new Date(context.now()).toISOString(), another: true });
+      launcher.listProcesses = async () => {
+        const answer = await listProcesses();
+        fs.rmSync(lock);
+        fs.writeFileSync(lock, theirHold);
+        return answer;
+      };
+
+      await expect(stop(context, "dev", { launched })).rejects.toMatchObject({ code: "being-started" });
+      expect(fs.existsSync(imagePath)).toBe(true);
+      expect(fs.readFileSync(lock, "utf8")).toBe(theirHold);
+    });
+
     it("leaves the image to another VM that runs it since", async () => {
-      const { launcher, imagePath, context, launched } = await started();
+      const { launcher, dir, imagePath, context, launched } = await started();
       launched.killNow();
       const theirs = launcher.run(imagePath);
 
       await expect(stop(context, "dev", { launched })).rejects.toMatchObject({ code: "image-running" });
       expect(launcher.processes).toEqual([theirs]);
       expect(fs.existsSync(imagePath)).toBe(true);
+      // And lets go of it.
+      writeEndpoint(dir, { port: 7001, pid: theirs.pid });
+      expect(await start(context, "dev")).toMatchObject({ alreadyRunning: true });
     });
   });
 
@@ -899,6 +939,18 @@ describe("delete", () => {
     });
     expect(fs.existsSync(dir)).toBe(true);
     expect(launcher.called("deleteLaunchLogs")).toEqual([]);
+  });
+
+  it("deletes only the image whose identity it is given", async () => {
+    const { dir, imagePath, context } = setup();
+    fs.mkdirSync(path.join(dir, "plexus"), { recursive: true });
+    const identity = imageIdentity(imageFiles(context, "dev"));
+    fs.writeFileSync(path.join(dir, "plexus", "created.properties"), "created=since\n");
+
+    await expect(deleteImage(context, "dev", identity)).rejects.toMatchObject({ code: "no-such-image" });
+    expect(fs.existsSync(imagePath)).toBe(true);
+    await deleteImage(context, "dev", imageIdentity(imageFiles(context, "dev")));
+    expect(fs.existsSync(dir)).toBe(false);
   });
 
   it("refuses while a start is launching it", async () => {

@@ -1555,6 +1555,7 @@ async function createImage(
   project: ProjectCheckout,
 ): Promise<answers.ToolAnswer> {
   const checkout = args.from === undefined || args.start === false ? undefined : project.checkout();
+  let imageIdentity: string | undefined;
   const result = await images.create(image, {
     ...(args.template === undefined ? {} : { template: args.template as string }),
     ...(args.category === undefined ? {} : { category: args.category as string }),
@@ -1562,6 +1563,7 @@ async function createImage(
     ...(checkout === undefined ? {} : { attaches: checkout }),
     ...(args.disposable === true ? { disposable: true } : {}),
     ...(args.fresh === true ? { fresh: true } : {}),
+    onCreated: (identity) => (imageIdentity = identity),
   });
   use(image, { created: true });
   const created = answers.created(result, asker, {
@@ -1575,10 +1577,10 @@ async function createImage(
   try {
     started = await startImage(images, image, display === undefined ? {} : { display }, asker, use, launches);
   } catch (error) {
-    if (launches.closed && args.disposable === true) {
+    if (launches.closed && args.disposable === true && imageIdentity !== undefined) {
       // Made for the session that ended, and never launched: the close knows
-      // nothing of it. A delete leaves an image another runs.
-      await images.delete(image).catch(() => undefined);
+      // nothing of it. A delete leaves an image another runs, or made since.
+      await images.delete(image, { imageIdentity }).catch(() => undefined);
     }
     const reason = error instanceof Error ? error.message : String(error);
     throw new PlexusError(
