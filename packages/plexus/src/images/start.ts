@@ -105,9 +105,10 @@ export async function start(
     // image (a path it cannot read back), and which a failed start must not
     // leave running unseen.
     const launched = launchedPid(launch);
-    if (launched !== undefined) {
+    const vm = launched === undefined ? undefined : context.launcher().startedVm(launched);
+    if (launched !== undefined && vm !== undefined) {
       options.onLaunch?.({
-        ...context.launcher().startedVm(launched),
+        ...vm,
         pid: launched,
         disposable: readProperties(files.created)?.disposable === "true",
         imageIdentity: imageIdentity(files) ?? "",
@@ -128,6 +129,7 @@ export async function start(
         startedAt,
         launch,
         logs: launchLogPaths(launch),
+        ended: () => options.givenUp?.() === true && vm?.runs() === false,
       });
     } catch (error) {
       await killOnFailure([]);
@@ -174,7 +176,7 @@ type WaitOutcome =
 async function waitForEndpoint(
   context: ImagesContext,
   files: ImageFiles,
-  launch: { timeoutMs: number; startedAt: number; launch: StartImageResult; logs: string[] },
+  launch: { timeoutMs: number; startedAt: number; launch: StartImageResult; logs: string[]; ended: () => boolean },
 ): Promise<WaitOutcome> {
   const logLine = launch.logs.length > 0 ? `\nVM logs: ${launch.logs.join(", ")}` : "";
   let sawVm = false;
@@ -200,7 +202,7 @@ async function waitForEndpoint(
       if ("endpoint" in observed && (await context.ping(observed.endpoint))) {
         return { ...observed, pids };
       }
-    } else if (sawVm || elapsed >= context.vmAppearMs) {
+    } else if (sawVm || elapsed >= context.vmAppearMs || launch.ended()) {
       const hint = exitedLaunchHint(launch.launch, launch.logs);
       return {
         failure: `Image ${files.name} exited during start.${logLine}${hint ? `\n${hint}` : ""}`,

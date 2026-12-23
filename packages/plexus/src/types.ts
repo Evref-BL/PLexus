@@ -296,6 +296,13 @@ export interface StartOptions {
    * @internal `plexus mcp`'s, which stops what it launched as it closes.
    */
   onLaunch?: (vm: LaunchedVm) => void;
+  /**
+   * Whether the VM is being ended by who was told of it: the start then
+   * fails once it is gone, though no process list ever showed it.
+   *
+   * @internal `plexus mcp`'s, as it closes.
+   */
+  givenUp?: () => boolean;
 }
 
 /**

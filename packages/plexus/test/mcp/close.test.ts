@@ -121,13 +121,26 @@ function servingVm(directory: string): number {
   return Number(/pid=(\d+)/.exec(fs.readFileSync(path.join(directory, "plexus", "endpoint.properties"), "utf8"))![1]);
 }
 
-/** A `ps` that waits while `slow` holds a number of seconds, and the environment that puts it before the system's. */
-function slowProcessList(home: string): { env: NodeJS.ProcessEnv; slow: string } {
+/**
+ * A `ps` that waits while `slow` holds a number of seconds, and lists no VM
+ * while `blind` is there, and the environment that puts it before the
+ * system's.
+ */
+function ownProcessList(home: string): { env: NodeJS.ProcessEnv; slow: string; blind: string } {
   const directory = path.join(home, "bin");
   const slow = path.join(home, "slow");
+  const blind = path.join(home, "blind");
   fs.mkdirSync(directory);
-  fs.writeFileSync(path.join(directory, "ps"), `#!/bin/sh\n[ -e '${slow}' ] && sleep "$(cat '${slow}')"\nexec /bin/ps "$@"\n`, { mode: 0o755 });
-  return { env: { PATH: `${directory}${path.delimiter}${process.env.PATH}` }, slow };
+  fs.writeFileSync(
+    path.join(directory, "ps"),
+    `#!/bin/sh
+[ -e '${slow}' ] && sleep "$(cat '${slow}')"
+[ -e '${blind}' ] && { /bin/ps "$@" | grep -v '[.]image'; exit; }
+exec /bin/ps "$@"
+`,
+    { mode: 0o755 },
+  );
+  return { env: { PATH: `${directory}${path.delimiter}${process.env.PATH}` }, slow, blind };
 }
 
 /** The processes on the images of this home, as the system lists them. */
@@ -253,12 +266,15 @@ describe.skipIf(process.platform === "win32")("plexus mcp closing", () => {
 
   it("closes once when one signal to a launcher's group reaches it twice", async () => {
     const { home, directory, imagePath } = homeWithImage("parent");
-    // As npm runs a package's command: in its own group, passing its signals on.
+    // As npm runs a package's command: in its own group, passing its signals
+    // on. It waits until the server took the group's: the system delivers two
+    // of a kind that wait together as one.
     const launcher = path.join(home, "launcher.cjs");
     fs.writeFileSync(
       launcher,
       `const child = require("node:child_process").spawn(process.execPath, process.argv.slice(2), { stdio: "inherit" });
-for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => child.kill(signal));
+const took = () => require("node:fs").readFileSync(process.env.PLEXUS_CHECK_RECORD, "utf8").includes("SIGTERM");
+process.on("SIGTERM", function pass() { took() ? child.kill("SIGTERM") : setTimeout(pass, 1); });
 child.on("exit", (code) => process.exit(code ?? 1));
 `,
     );
@@ -286,9 +302,24 @@ child.on("exit", (code) => process.exit(code ?? 1));
     expect(fs.existsSync(directory)).toBe(false);
   }, 30_000);
 
+  it("deletes the image of a VM ended before any process list showed it", async () => {
+    const { home, directory, imagePath } = homeWithImage("hang");
+    const { env, blind } = ownProcessList(home);
+    fs.writeFileSync(blind, "");
+    const server = serving(home, { env });
+    void server.call("image_start", { image: "probe", display: "interactive" });
+    await vi.waitFor(() => expect(childPid(imagePath)).toBeDefined(), { timeout: 10_000, interval: 20 });
+    const launched = [vmPid(imagePath)!, childPid(imagePath)!];
+    vms.push(...launched);
+
+    expect(await closeWith(server, ["SIGTERM", 0])).toMatchObject({ end: 143 });
+    expect(launched.map(isAlive)).toEqual([false, false]);
+    expect(fs.existsSync(directory)).toBe(false);
+  }, 30_000);
+
   it("ends a VM launched after the signal, and deletes its image", async () => {
     const { home, directory } = homeWithImage("hang");
-    const { env, slow } = slowProcessList(home);
+    const { env, slow } = ownProcessList(home);
     const server = serving(home, { env });
     fs.writeFileSync(slow, "0.3");
     void server.call("image_start", { image: "probe", display: "interactive" });
@@ -303,7 +334,7 @@ child.on("exit", (code) => process.exit(code ?? 1));
 
   it("ends in time, its VMs gone, when neither the process list, its host nor a collector answers", async () => {
     const { home, directory, imagePath } = homeWithImage("immovable");
-    const { env, slow } = slowProcessList(home);
+    const { env, slow } = ownProcessList(home);
     const collector = net.createServer(() => undefined);
     servers.push(collector);
     await new Promise<void>((resolve) => collector.listen(0, "127.0.0.1", resolve));
@@ -317,7 +348,10 @@ child.on("exit", (code) => process.exit(code ?? 1));
     void server.ask("subscriptions/listen", { notifications: { toolsListChanged: true } });
     const launched = await startProbe(server.call, directory, imagePath, true);
     server.child.stdout!.pause();
-    for (let count = 0; count < 200; count += 1) void server.ask("tools/list", {});
+    // An answer that names the tool: more than the pipe holds, which a socket
+    // is on Linux. Once some of it came, the server waits to write the rest.
+    void server.call("x".repeat(1_000_000), {});
+    await vi.waitFor(() => expect(server.child.stdout!.readableLength).toBeGreaterThan(0), { timeout: 10_000, interval: 20 });
     fs.writeFileSync(slow, "3");
 
     // `close` comes once the pipes ended too, which a paused one never does.
@@ -335,10 +369,10 @@ child.on("exit", (code) => process.exit(code ?? 1));
     const server = serving(home);
     const launched = await startProbe(server.call, directory, imagePath, true);
 
-    const { end, tookMs } = await closeWith(server, ["SIGTERM", 0], ["SIGQUIT", 50]);
-    expect(end).toBe(143);
-    // Sooner than the VM, asked to stop, is killed.
-    expect(tookMs).toBeLessThan(350);
+    expect(await closeWith(server, ["SIGTERM", 0], ["SIGQUIT", 50])).toMatchObject({ end: 143 });
+    expect(server.received()).toEqual(["SIGTERM", "SIGQUIT", "exit 143"]);
+    // The close, which was waiting for the VM to stop, went no further.
+    expect(fs.existsSync(directory)).toBe(true);
     await vi.waitFor(() => expect(launched.map(isAlive)).toEqual([false, false]), { timeout: 2_000, interval: 20 });
   }, 30_000);
 

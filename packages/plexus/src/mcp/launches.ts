@@ -50,6 +50,7 @@ export class Launches {
         launch.holding,
         images.start(image, {
           ...options,
+          givenUp: () => this.closing,
           onLaunch: (vm) => {
             launch.vm = vm;
             if (this.closing) {

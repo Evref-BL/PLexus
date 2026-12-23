@@ -142,7 +142,7 @@ class FakeImages implements ImagesApi {
   }
 
   async start(name: string, options?: StartOptions) {
-    const { onLaunch, ...given } = options ?? {};
+    const { onLaunch, givenUp: _givenUp, ...given } = options ?? {};
     this.calls.push(["start", name, options === undefined ? undefined : given]);
     if (name === "broken") {
       throw new PlexusError("start-failed", "Image broken exited during start.");

@@ -41,7 +41,7 @@ function end(code: number): void {
  * for: its close keeps a bound of its own, and what is left is for its spans.
  * Hosts kill it two seconds after their signal.
  */
-const signalledExitMs = 1_800;
+const signalledExitMs = 1_700;
 
 // A signal ends a command at once, through `end`, so that the VM a start
 // waits for, which leads a process group of its own and so gets no signal
