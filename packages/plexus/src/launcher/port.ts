@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { tmpRoot } from "../home.js";
-import { ownedName } from "../images/store.js";
+import { isPidAlive, ownedName } from "../images/store.js";
 import { findTemplate, hasCatalog, readCatalog, updateCatalog } from "./catalog.js";
 import { createImageFromTemplate } from "./create.js";
 import { currentBuild } from "./download.js";
@@ -120,7 +120,8 @@ export function openLauncherPort(
     try {
       const images = scanImages(profile.imagesDir);
       const processes = images.length === 0 ? [] : processesOfImages(images, await listNativeProcesses());
-      return { ok: true, data: { processes } };
+      // One that ended since the system listed it runs nothing.
+      return { ok: true, data: { processes: processes.filter(({ pid }) => isPidAlive(pid)) } };
     } catch (error) {
       return failed(`Could not list the processes: ${message(error)}`);
     }

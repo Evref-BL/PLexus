@@ -143,8 +143,12 @@ class FakeImages implements ImagesApi {
     };
   }
 
+  /** The one image each start was told to start, by its identity. */
+  readonly startedOnly: Array<string | undefined> = [];
+
   async start(name: string, options?: StartOptions) {
-    const { onLaunch, givenUp: _givenUp, ...given } = options ?? {};
+    const { onLaunch, givenUp: _givenUp, imageIdentity, ...given } = options ?? {};
+    this.startedOnly.push(imageIdentity);
     this.calls.push(["start", name, options === undefined ? undefined : given]);
     if (name === "broken") {
       throw new PlexusError("start-failed", "Image broken exited during start.");
@@ -1195,6 +1199,8 @@ describe("plexus mcp", () => {
       ["start", "quiet", { display: "headless" }],
       ["start", "dev", { display: "interactive" }],
     ]);
+    // A create starts the image it made, and no other of that name.
+    expect(images.startedOnly).toEqual(["made new", "made quiet", undefined]);
     // An image already running headless stays so: only a restart opens its window.
     expect(textOf(await call("image_start", { image: "old" }))).toBe(
       "Image old was already running. This session did not start it, so it may be another session's. It runs without its window, which only a restart opens: image_stop with save: true, then image_start with display: interactive.",

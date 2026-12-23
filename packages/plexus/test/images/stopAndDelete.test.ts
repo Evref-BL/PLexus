@@ -176,6 +176,24 @@ describe("stop", () => {
       expect(fs.existsSync(dir)).toBe(false);
     });
 
+    it("tries again once another process that saw its VM lets go of the image, for a second at most", async () => {
+      const { dir, context, launched } = await started();
+      const lock = path.join(dir, "plexus", "launch.lock");
+      const theirHold = JSON.stringify({ pid: process.pid, at: new Date(context.now()).toISOString() });
+      fs.writeFileSync(lock, theirHold);
+      const heldFrom = context.now();
+      await expect(stop(context, "dev", { launched })).rejects.toMatchObject({ code: "being-started" });
+      expect(context.now() - heldFrom).toBe(1_000);
+
+      const sleep = context.sleep;
+      context.sleep = async (ms) => {
+        fs.rmSync(lock, { force: true });
+        await sleep(ms);
+      };
+      expect(await stop(context, "dev", { launched })).toMatchObject({ deleted: true });
+      expect(fs.existsSync(dir)).toBe(false);
+    });
+
     it("leaves an image whose hold another took over while it looked", async () => {
       const { launcher, dir, imagePath, context, launched } = await started();
       const lock = path.join(dir, "plexus", "launch.lock");
@@ -205,6 +223,43 @@ describe("stop", () => {
       writeEndpoint(dir, { port: 7001, pid: theirs.pid });
       expect(await start(context, "dev")).toMatchObject({ alreadyRunning: true });
     });
+  });
+
+  it("leaves an image another made under the name while it looked, or while the one it stops quit", async () => {
+    for (const quits of [false, true]) {
+      const { launcher, dir, imagePath, context } = setup();
+      const created = path.join(dir, "plexus", "created.properties");
+      fs.mkdirSync(path.dirname(created), { recursive: true });
+      fs.writeFileSync(created, "disposable=true\ncreated=before\n");
+      const vm = launcher.run(imagePath);
+      writeEndpoint(dir, { port: 7001, pid: vm.pid });
+      let theirs: { pid: number } | undefined;
+      const replace = () => {
+        fs.rmSync(dir, { recursive: true });
+        writeLauncherImage(dir, "dev");
+        launcher.processes = [];
+        theirs = launcher.run(imagePath);
+        writeEndpoint(dir, { port: 7002, pid: theirs.pid });
+        fs.writeFileSync(created, "created=since\n");
+      };
+      if (quits) {
+        context.callTool = async () => {
+          replace();
+          return { content: [] };
+        };
+      } else {
+        const listProcesses = launcher.listProcesses.bind(launcher);
+        launcher.listProcesses = async () => {
+          if (theirs === undefined) replace();
+          return listProcesses();
+        };
+      }
+
+      await expect(stop(context, "dev"), String(quits)).rejects.toMatchObject({ code: "no-such-image" });
+      expect(launcher.processes, String(quits)).toEqual([theirs]);
+      expect(launcher.called("killProcess")).toEqual([]);
+      expect(fs.readFileSync(path.join(dir, "plexus", "endpoint.properties"), "utf8")).toContain("port=7002");
+    }
   });
 
   it("refuses to save a disposable image, and leaves it as it was", async () => {

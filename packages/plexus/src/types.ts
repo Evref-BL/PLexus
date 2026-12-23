@@ -297,6 +297,12 @@ export interface StartOptions {
   /** How long the image has to answer: 300000 unless given. */
   timeoutMs?: number;
   /**
+   * Start the image only if it is still the one with this identity.
+   *
+   * @internal `plexus mcp`'s, which starts what it just created.
+   */
+  imageIdentity?: string;
+  /**
    * Told of the VM as soon as it is launched, before the image answers. The
    * start fails with what it throws, and leaves the VM to it.
    *

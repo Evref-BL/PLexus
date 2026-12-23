@@ -49,7 +49,7 @@ import {
   withSession,
   withTraceContext,
 } from "../telemetry/trace.js";
-import type { Display, Endpoint, ImageCall, ImageInfo, ImageMcp, ImageTelemetry } from "../types.js";
+import type { Display, Endpoint, ImageCall, ImageInfo, ImageMcp, ImageTelemetry, StartOptions } from "../types.js";
 import type { CallEnd, SessionUse } from "../images/sessions.js";
 import { plexusVersion } from "../version.js";
 import { checkoutHolding } from "./checkout.js";
@@ -1575,7 +1575,8 @@ async function createImage(
   }
   let started: Started;
   try {
-    started = await startImage(images, image, display === undefined ? {} : { display }, asker, use, launches);
+    const same = imageIdentity === undefined ? {} : { imageIdentity };
+    started = await startImage(images, image, { ...(display === undefined ? {} : { display }), ...same }, asker, use, launches);
   } catch (error) {
     if (launches.closed && args.disposable === true && imageIdentity !== undefined) {
       // Made for the session that ended, and never launched: the close knows
@@ -1610,7 +1611,7 @@ interface Started {
 async function startImage(
   images: ImagesApi,
   image: string,
-  options: { display?: Display },
+  options: Pick<StartOptions, "display" | "imageIdentity">,
   asker: answers.Asker,
   use: RecordUse,
   launches: Launches,

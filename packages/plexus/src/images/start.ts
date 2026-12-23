@@ -63,8 +63,13 @@ export async function start(
     throw new PlexusError("building", texts.neverFinished(name));
   }
 
+  const identity = options.imageIdentity ?? imageIdentity(files);
   const release = await takeLaunchLock(context, files, timeoutMs, startedAt);
   try {
+    // Deleted while the lock was waited for, and made again: another image.
+    if (imageIdentity(files) !== identity) {
+      throw noSuchImage(files);
+    }
     // Under the lock: a start that looked before another released it would
     // find no VM yet, and launch a second one on the same file.
     const running = vmsOn(files.imagePath, await hostProcesses(context));

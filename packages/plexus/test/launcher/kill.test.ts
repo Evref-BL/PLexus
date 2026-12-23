@@ -102,6 +102,30 @@ describe("the VMs a process started", () => {
     await endTree(pid, { killGraceMs: 500, groupGraceMs: 100 });
   });
 
+  it.skipIf(process.platform === "win32")("are ended without a signal to a process that got the pid within the grace", async () => {
+    const vms = new StartedVms();
+    const pid = 45_678;
+    const signalled: Array<[number, unknown]> = [];
+    let groupLeft = true;
+    const kill = vi.spyOn(process, "kill").mockImplementation((target: number, signal?: string | number) => {
+      if (signal !== 0) signalled.push([target, signal]);
+      if (target === -pid && !groupLeft) throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+      return true;
+    });
+    try {
+      vms.started(pid);
+      const ending = vms.vm(pid).end({ killGraceMs: 100, groupGraceMs: 100 });
+      groupLeft = false;
+      vms.ended(pid);
+      // Another process has the pid by now, and leads a group.
+      groupLeft = true;
+      await ending;
+    } finally {
+      kill.mockRestore();
+    }
+    expect(signalled).toEqual([[pid, "SIGTERM"]]);
+  });
+
   it("are each known apart from a later one that got the same pid", async () => {
     const vms = new StartedVms();
     const pid = 45_678;
