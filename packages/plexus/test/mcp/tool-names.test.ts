@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 // on, parses TypeScript into an ESTree.
 import { parseAst } from "rolldown/parseAst";
 import { describe, expect, it } from "vitest";
+import { imageCallTool } from "../../src/mcp/imageCall.js";
 import { imageTools } from "../../src/mcp/server.js";
 
 const sources = path.join(path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url)))), "src");
@@ -31,7 +32,7 @@ function stringsOf(file: string): string[] {
 
 describe("the tools the texts name", () => {
   it("are the image tools the server serves", () => {
-    const served = new Set(imageTools.map((tool) => tool.name));
+    const served = new Set([...imageTools, imageCallTool].map((tool) => tool.name));
     const named = new Map<string, string>();
     for (const directory of ["images", "answers", "mcp"]) {
       for (const entry of fs.readdirSync(path.join(sources, directory))) {

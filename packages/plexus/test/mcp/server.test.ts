@@ -295,20 +295,23 @@ async function connect(
 }
 
 /** `plexus mcp` served over streams as over stdio, and a 2026-07-28 host calling its tools there. */
-function servedOverStreams(images: FakeImages, connection: Connection) {
+function servedOverStreams(images: FakeImages, connection: Connection = {}, extra: Partial<PlexusMcpServerOptions> = {}) {
   // The VMs the close killed outright: none of the fake pids is to be signalled.
   const killed: number[] = [];
   const input = new PassThrough();
   const output = new PassThrough();
-  const answered = new Map<number, (message: { result?: CallToolResult }) => void>();
+  const answered = new Map<number, (message: { result?: any }) => void>();
+  // The notifications sent to the host, by method.
+  const told: string[] = [];
   let buffer = "";
   output.setEncoding("utf8").on("data", (chunk: string) => {
     buffer += chunk;
     let end: number;
     while ((end = buffer.indexOf("\n")) >= 0) {
-      const message = JSON.parse(buffer.slice(0, end)) as { id?: number; result?: CallToolResult };
+      const message = JSON.parse(buffer.slice(0, end)) as { id?: number; method?: string; result?: unknown };
       buffer = buffer.slice(end + 1);
       if (message.id !== undefined) answered.get(message.id)?.(message);
+      else if (message.method !== undefined) told.push(message.method);
     }
   });
   const serving = runPlexusMcpServer(
@@ -317,22 +320,28 @@ function servedOverStreams(images: FakeImages, connection: Connection) {
       imagesIn: () => images,
       listTools: async () => [],
       listen: () => ({ closed: new Promise(() => undefined), close: () => undefined }),
+      ...extra,
     },
     { input, output, killNow: (pid) => killed.push(pid), ...connection },
   );
   let id = 0;
-  const call = (name: string, args: Record<string, unknown>) =>
-    new Promise<{ result?: CallToolResult }>((resolve) => {
+  const _meta = {
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+    "io.modelcontextprotocol/clientInfo": { name: "test", version: "1.0.0" },
+    "io.modelcontextprotocol/clientCapabilities": {},
+  };
+  const tell = (message: object) => input.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+  /** Sends a request, whose id is the count of those sent, and answers its response. */
+  const ask = (method: string, params: object = {}) =>
+    new Promise<{ result?: any }>((resolve) => {
       id += 1;
       answered.set(id, resolve);
-      const meta = {
-        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-        "io.modelcontextprotocol/clientInfo": { name: "test", version: "1.0.0" },
-        "io.modelcontextprotocol/clientCapabilities": {},
-      };
-      input.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args, _meta: meta } })}\n`);
+      tell({ id, method, params: { ...params, _meta } });
     });
-  return { serving, call, input, killed };
+  const call = (name: string, args: Record<string, unknown>): Promise<{ result?: CallToolResult }> =>
+    ask("tools/call", { name, arguments: args });
+  const listed = async (): Promise<string[]> => (await ask("tools/list")).result.tools.map((each: Tool) => each.name);
+  return { serving, ask, tell, call, listed, told, input, killed };
 }
 
 /** An error as callTool rejects with: its message, and its kind with what that carries. */
@@ -1828,6 +1837,133 @@ describe("plexus mcp", () => {
     expect(await listChanged()).toBe(6);
     // Without an SDK there is no trace context to pass.
     expect(changes).toEqual(Array(6).fill(undefined));
+  });
+});
+
+describe("plexus mcp for a host that is not told when its tools change", () => {
+  /** A server whose image `probe` runs from its start on, and the calls the image was forwarded. */
+  function serving(extra: Partial<PlexusMcpServerOptions> = {}) {
+    const images = new FakeImages();
+    const start = images.start.bind(images);
+    images.start = async (name, options) => {
+      images.rows = [row(name, { port: 7001 })];
+      return start(name, options);
+    };
+    const forwarded: Forwarded[] = [];
+    const evaluate: Tool = {
+      ...tool("evaluate", { timeoutSeconds: { type: "integer" }, code: { type: "string" } }, ["code"]),
+      description: "Run Smalltalk code. Returns its result.",
+    };
+    const served = servedOverStreams(images, {}, {
+      listTools: async () => [evaluate, tool("save")],
+      callTool: async (endpoint, name, args, options) => {
+        forwarded.push({ endpoint, name, args, options });
+        return { content: [{ type: "text", text: "42" }] };
+      },
+      ...extra,
+    });
+    return { ...served, images, forwarded, evaluate };
+  }
+  const said = async (answer: Promise<{ result?: CallToolResult }>) => textOf((await answer).result!);
+
+  // The exchange recorded with Codex 0.180.0: it lists the tools once, opens
+  // no subscriptions/listen stream, and lists them no more.
+  it("lists image_call to it from the start, which reaches the tools of an image created since", async () => {
+    const { ask, call, listed, told, forwarded, images, input, serving: closed } = serving();
+    expect((await ask("server/discover")).result.supportedVersions).toEqual(["2026-07-28"]);
+    expect(await listed()).toEqual([...imageToolNames, "image_call"]);
+
+    expect(await said(call("image_list", {}))).toBe(texts.noImages());
+    expect(await said(call("image_create", { image: "probe", disposable: true }))).toContain(texts.toolsNotListed("probe"));
+    expect(told).toEqual([]);
+
+    const tools = await said(call("image_call", { image: "probe" }));
+    expect(tools).toBe(
+      [
+        texts.imageToolsListed("probe", 2),
+        "Tools:",
+        "  evaluate(code, timeoutSeconds?): Run Smalltalk code.",
+        "  save(): save in the image",
+      ].join("\n"),
+    );
+    const answer = await call("image_call", { image: "probe", tool: "evaluate", arguments: { code: "6 * 7" } });
+    expect(answer.result).toMatchObject({ content: [{ type: "text", text: "42" }] });
+    expect(forwarded.map(({ name, args }) => [name, args])).toEqual([["evaluate", { code: "6 * 7" }]]);
+    // Recorded as a call of the tool itself.
+    expect(images.callsRecorded.slice(-2)).toEqual(["evaluate on probe starts", "evaluate on probe answered"]);
+    input.end();
+    await closed;
+  });
+
+  it("says what a tool takes when image_call gives no arguments, and calls none", async () => {
+    const { call, forwarded, evaluate } = serving();
+    await call("image_create", { image: "probe" });
+
+    const taken = await said(call("image_call", { image: "probe", tool: "evaluate" }));
+    expect(taken).toContain(texts.imageToolTaken("probe", "evaluate"));
+    expect(taken).toContain("Run Smalltalk code. Returns its result.");
+    expect(taken).toContain(JSON.stringify(evaluate.inputSchema));
+    expect(forwarded).toEqual([]);
+    // Arguments written as JSON text are taken too.
+    expect(await said(call("image_call", { image: "probe", tool: "save", arguments: "{}" }))).toBe("42");
+    expect(forwarded.map(({ name, args }) => [name, args])).toEqual([["save", {}]]);
+  });
+
+  it("refuses an image_call that names no image, none there is, no tool the image lists, or a tool of the server's own", async () => {
+    const { call, forwarded, images } = serving();
+    await call("image_create", { image: "probe" });
+
+    const refusals: Array<[Record<string, unknown>, string]> = [
+      [{ tool: "save", arguments: {} }, texts.invalidArguments("image_call", [texts.argumentRequired("image")])],
+      [{ image: "probe", tool: "save", arguments: 7 }, texts.invalidArguments("image_call", [texts.argumentType("arguments", ["object"], "integer")])],
+      [{ image: "gone" }, texts.noSuchImage("gone")],
+      [{ image: "gone", tool: "save", arguments: {} }, texts.noSuchImage("gone")],
+      [{ image: "probe", tool: "nope" }, texts.toolNotListed("probe", "nope")],
+      [{ image: "probe", tool: "image_save" }, texts.toolNotListed("probe", "image_save", "save")],
+      [{ image: "probe", tool: "image_stop", arguments: {} }, texts.callDirectly("image_stop")],
+    ];
+    for (const [args, refusal] of refusals) {
+      const { result } = await call("image_call", args);
+      expect(result).toMatchObject({ content: [{ type: "text", text: refusal }], isError: true });
+    }
+    expect(forwarded).toEqual([]);
+    expect(images.calls.filter(([method]) => method === "stop")).toEqual([]);
+  });
+
+  it("takes the project from an image_call while it learns it", async () => {
+    const project = projectDirectory("HelloWorld");
+    fs.mkdirSync(project);
+    const running = new FakeImages([row("probe", { port: 7001 })]);
+    const { ask, call, forwarded } = serving({ images: undefined, imagesIn: () => running });
+
+    const { tools } = (await ask("tools/list")).result as { tools: Tool[] };
+    expect(tools.find((each) => each.name === "image_call")?.inputSchema.required).toEqual(["image", "project"]);
+    const args = { image: "probe", tool: "save", arguments: {} };
+    expect(await said(call("image_call", args))).toBe(texts.noProject());
+    expect(await said(call("image_call", { ...args, project }))).toBe("42");
+    expect(forwarded.map(({ name, args: given }) => [name, given])).toEqual([["save", {}]]);
+    const other = projectDirectory("Other");
+    fs.mkdirSync(other);
+    expect(await said(call("image_call", { ...args, project: other }))).toBe(texts.servesAnotherProject(project));
+  });
+
+  it("leaves image_call out for a 2026-07-28 host while it listens for tool changes", async () => {
+    const { ask, tell, call, listed, told } = serving();
+    // The stream's own request is answered only as it ends.
+    void ask("subscriptions/listen", { notifications: { toolsListChanged: true } });
+    expect(await listed()).toEqual(imageToolNames);
+    expect(await said(call("image_create", { image: "probe" }))).not.toContain("image_call");
+    expect(told).toContain("notifications/tools/list_changed");
+    expect(await listed()).toEqual([...imageToolNames, "evaluate", "save"]);
+
+    tell({ method: "notifications/cancelled", params: { requestId: 1 } });
+    expect(await listed()).toEqual([...imageToolNames, "image_call", "evaluate", "save"]);
+  });
+
+  it("leaves image_call out for a host of the 2025 era, which is always told", async () => {
+    const { client, call } = await connect(new FakeImages());
+    expect((await client.listTools()).tools.map((each) => each.name)).toEqual(imageToolNames);
+    expect(textOf(await call("image_create", { image: "probe" }))).not.toContain("image_call");
   });
 });
 

@@ -451,6 +451,34 @@ export function passImage(name: string): string {
   return `Pass image: "${name}" to its tools while another image runs.`;
 }
 
+/** What `plexus mcp` adds to a start for a host that is not told when its tools change. */
+export function toolsNotListed(name: string): string {
+  return `This session does not list its tools: image_call with image: "${name}" lists them and calls them.`;
+}
+
+// `image_call`, when it calls no tool.
+
+export function imageToolsListed(name: string, count: number): string {
+  return count === 0
+    ? `Image ${name} lists no tool.`
+    : `Image ${name} lists ${plural(count, "tool")}. image_call with one as tool says what it takes, and calls it when given its arguments too.`;
+}
+
+export function imageToolTaken(name: string, tool: string): string {
+  return `Not called yet: image_call with arguments, {} for none, calls ${tool} of image ${name}.`;
+}
+
+export function toolNotListed(name: string, tool: string, meant?: string): string {
+  return meant === undefined
+    ? `Image ${name} lists no tool ${tool}: image_call without tool lists those it has.`
+    : `Image ${name} lists no tool ${tool}, but it lists ${meant}: call that instead.`;
+}
+
+/** A tool of the server's own, given to `image_call`. */
+export function callDirectly(tool: string): string {
+  return `${tool} is a tool of this server, not of an image: call it directly.`;
+}
+
 export function stopped(name: string): string {
   return `Stopped image ${name}; what it had not saved is lost.`;
 }

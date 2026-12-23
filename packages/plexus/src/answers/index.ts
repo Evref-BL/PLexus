@@ -527,6 +527,42 @@ function known(key: string, value: string | undefined): Pair[] {
   return value === undefined ? [] : [[key, value]];
 }
 
+/** A start's answer to a host that lists no tool of the image it started. */
+export function calledThrough(answer: ToolAnswer, image: string): ToolAnswer {
+  return { ...answer, summary: `${answer.summary} ${texts.toolsNotListed(image)}` };
+}
+
+/**
+ * What `image_call` says of an image's tools: each with its arguments' names,
+ * those it can do without last and marked `?`, and what it does.
+ */
+export function imageToolsListed(image: string, tools: ReadonlyArray<Pick<ImageTool, "name" | "description" | "inputSchema">>): ToolAnswer {
+  return {
+    ...said(texts.imageToolsListed(image, tools.length)),
+    ...(tools.length === 0 ? {} : { groups: [{ label: "Tools", lines: tools.map(toolLine) }] }),
+  };
+}
+
+function toolLine({ name, description, inputSchema }: Pick<ImageTool, "name" | "description" | "inputSchema">): string {
+  const required = inputSchema.required ?? [];
+  const optional = Object.keys(inputSchema.properties ?? {}).filter((each) => !required.includes(each));
+  const args = [...required, ...optional.map((each) => `${each}?`)];
+  // Its first sentence: image_call with the tool gives the whole.
+  const does = (description ?? "").trim().split(/(?<=[.!?])\s|\n/)[0];
+  return `${name}(${args.join(", ")})${does === "" ? "" : `: ${does}`}`;
+}
+
+/** What `image_call` says of one tool: all its description, and its schema as the image lists it. */
+export function imageToolTaken(image: string, tool: Pick<ImageTool, "name" | "description" | "inputSchema">): ToolAnswer {
+  return {
+    ...said(texts.imageToolTaken(image, tool.name)),
+    groups: [
+      ...(tool.description === undefined ? [] : [{ label: "Description", lines: tool.description.split("\n") }]),
+      { label: "Input schema", lines: [JSON.stringify(tool.inputSchema)] },
+    ],
+  };
+}
+
 function said(summary: string, warnings: string[] = []): ToolAnswer {
   return { summary, warnings, fields: [] };
 }
@@ -679,8 +715,9 @@ interface PropertySchema {
 /**
  * The arguments as the schema spells them, from the variations a model
  * sends for them: a value of an enum in another case, a boolean written as
- * `"true"` or `"false"`, a list of one where a string is taken. Anything
- * else is left as it is, for `checkArguments` to refuse.
+ * `"true"` or `"false"`, an object written as JSON text, a list of one where
+ * a string is taken. Anything else is left as it is, for `checkArguments` to
+ * refuse.
  */
 export function lenientArguments(
   tool: Pick<ImageTool, "inputSchema">,
@@ -701,6 +738,8 @@ export function lenientArguments(
       if (spelled !== undefined) {
         lenient[name] = spelled;
       }
+    } else if (typeof value === "string" && types.includes("object")) {
+      lenient[name] = objectIn(value) ?? value;
     } else if (typeof value === "string" && types.includes("boolean") && /^\s*(true|false)\s*$/i.test(value)) {
       lenient[name] = value.trim().toLowerCase() === "true";
     } else if (
@@ -714,6 +753,15 @@ export function lenientArguments(
     }
   }
   return lenient;
+}
+
+function objectIn(json: string): object | undefined {
+  try {
+    const value: unknown = JSON.parse(json);
+    return jsonType(value) === "object" ? (value as object) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

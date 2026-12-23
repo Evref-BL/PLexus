@@ -114,6 +114,33 @@ process it happens, and first writes the error to its `PharoDebug.log`, then
 the stacks of all its processes. When the image quit so while the call ran,
 the answer gives that error and the first frames of its stack.
 
+## Hosts not told of tool changes
+
+An agent can only call the tools its host lists. An image's tools come after
+the session started, so the host must hear that the list changed and list
+again. A host of the 2026-07-28 revision hears it only on a
+`subscriptions/listen` stream that asks for `toolsListChanged`. Codex opens
+none, and lists the tools once.
+
+To such a host, the server lists one more tool, `image_call`:
+
+- given `image`, it lists the image's tools: their arguments' names and what
+  each does;
+- given `tool` too, it says all that tool does and its input schema, and does
+  not call it;
+- given `arguments` too, `{}` for a tool that needs none, it calls it. The
+  call is then the same as a direct one: the same time limit, the same
+  refusals, the same records and spans under the tool's own name.
+
+The answers of `image_create` and `image_start` then say to use it.
+`image_call` can call any tool of an image, so it tells the host it can lose
+what an image holds, and a host may ask before each call.
+
+The server decides at each listing, from the protocol and not from the host's
+name: `image_call` goes away once the host opens such a stream. A host of an
+earlier revision is always sent the notice, so it is not listed `image_call`,
+whether or not it follows the notice.
+
 ## Whose session uses an image
 
 The server records, with each image, the sessions that create it, start it or
