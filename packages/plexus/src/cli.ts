@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { text as readAll } from "node:stream/consumers";
 import { runCli } from "./commandLine.js";
+import { leaveOutNpxOptions } from "./npxOptions.js";
 import { startTelemetry } from "./telemetry/sdk.js";
 import { applySettingsFile, quietImageDiagnostics } from "./telemetry/settings.js";
 
@@ -11,6 +12,7 @@ if (Object.keys(applySettingsFile(process.env)).length > 0 && process.env.PLEXUS
   process.env.PLEXUS_TELEMETRY = "1";
 }
 quietImageDiagnostics(process.env);
+leaveOutNpxOptions(process.env);
 const telemetry = await startTelemetry(process.env, { longLived: argv[0] === "mcp" });
 
 /**
