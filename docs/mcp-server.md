@@ -32,10 +32,14 @@ project from the host at the first call to a tool:
 
 The session keeps the project it learned, and refuses a `project` naming
 another directory. A host may share one server between sessions, as Codex does
-between the chats of one process. When such a host names the session in each
-call and is [not told of tool changes](#hosts-not-told-of-tool-changes), each
-session has a project of its own, and the server's list goes on requiring
-`project`, since a listing names no session. Until it knows one, the server lists only its own tools.
+between the chats of one process. When the project comes from the calls, and a
+host of the 2026-07-28 revision names the session in each, each session has a
+project of its own, and its calls reach the images of that project only. A
+listing names no session, so the server's own tools go on requiring `project`,
+and a host [told of tool changes](#hosts-not-told-of-tool-changes) is listed
+the tools of the images running in every session's project.
+
+Until it knows a project, the server lists only its own tools.
 They require `project` while the host declares no roots, or once its roots
 named no directory, and the host is told when that changes: a host whose roots
 answer never sees the argument.
@@ -142,8 +146,9 @@ The answers of `image_create` and `image_start` then say to use it.
 what an image holds, and a host may ask before each call.
 
 The server decides at each listing, from the protocol and not from the host's
-name: `image_call` goes away once the host opens such a stream. A host of an
-earlier revision is always sent the notice, so it is not listed `image_call`,
+name: `image_call` goes away while the host has such a stream open, which it
+has from the server's acknowledgement until it cancels it. A host of an earlier
+revision is always sent the notice, so it is not listed `image_call`,
 whether or not it follows the notice.
 
 ## Whose session uses an image

@@ -3,7 +3,7 @@
  * uses an image's. Such a host lists the tools once, before any image runs,
  * so an image's own never reach its agent.
  */
-import type { JSONRPCMessage, ServerContext, Tool } from "@modelcontextprotocol/server";
+import { SUBSCRIPTION_ID_META_KEY, type JSONRPCMessage, type ServerContext, type Tool } from "@modelcontextprotocol/server";
 
 /** Calls a tool of a running image, or says which it has and what one takes. */
 export const imageCallTool: Tool = {
@@ -28,11 +28,13 @@ export const imageCallTool: Tool = {
 /**
  * Whether the host is told when the tools change. Before the 2026-07-28
  * revision every host is. Since then, only one that holds a
- * `subscriptions/listen` stream asking for it, which the SDK does not tell a
- * server of: this reads it in the messages the transport receives.
+ * `subscriptions/listen` stream for it, which the SDK does not tell a server
+ * of: this reads it in the messages the transport carries. A stream is open
+ * from the server's acknowledgement on, since the SDK may refuse one.
  */
 export class ToolChangeSubscriptions {
-  private readonly open = new Set<string | number>();
+  private readonly asked = new Set<unknown>();
+  private readonly open = new Set<unknown>();
 
   /** Takes note of a message the host sent. */
   received(message: JSONRPCMessage): void {
@@ -40,12 +42,27 @@ export class ToolChangeSubscriptions {
       return;
     }
     if (message.method === "subscriptions/listen" && "id" in message) {
-      const asked = message.params?.notifications as { toolsListChanged?: unknown } | undefined;
-      if (asked?.toolsListChanged === true) {
-        this.open.add(message.id);
-      }
+      this.asked.add(message.id);
     } else if (message.method === "notifications/cancelled") {
-      this.open.delete(message.params?.requestId as string | number);
+      // It may come before the stream it cancels is acknowledged.
+      this.asked.delete(message.params?.requestId);
+      this.open.delete(message.params?.requestId);
+    }
+  }
+
+  /** Takes note of a message sent to the host. */
+  sent(message: JSONRPCMessage): void {
+    if (!("method" in message)) {
+      this.asked.delete(message.id);
+      return;
+    }
+    if (message.method !== "notifications/subscriptions/acknowledged") {
+      return;
+    }
+    const id = message.params?._meta?.[SUBSCRIPTION_ID_META_KEY];
+    const honored = message.params?.notifications as { toolsListChanged?: unknown } | undefined;
+    if (this.asked.delete(id) && honored?.toolsListChanged === true) {
+      this.open.add(id);
     }
   }
 

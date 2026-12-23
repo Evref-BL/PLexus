@@ -1951,51 +1951,104 @@ describe("plexus mcp for a host that is not told when its tools change", () => {
     expect(await said(call("image_call", { ...args, project: other }))).toBe(texts.servesAnotherProject(project));
   });
 
-  // Codex shares one connection between the chats of a process, whose calls
-  // name the chat they come from, and whose listings do not.
-  it("serves each session that shares the connection its own project, and stops the disposable images of each", async () => {
-    const [shop, blog] = ["Shop", "Blog"].map((name) => {
+  /** A server that learns its project, and two sessions of its host, each in a project of its own. */
+  function servingTwoSessions() {
+    const sessions = ["Shop", "Blog"].map((name, index) => {
       const directory = projectDirectory(name);
       fs.mkdirSync(directory);
-      return { directory, images: new FakeImages(), session: { "x-codex-turn-metadata": { session_id: name } } };
-    });
-    // Both name their image alike.
-    for (const [index, { images }] of [shop, blog].entries()) {
+      const images = new FakeImages();
       const start = images.start.bind(images);
-      images.start = async (name, options) => {
-        const started = await start(name, options);
-        images.rows = [row(name, { port: 7001 + index, fields: { disposable: true } })];
+      images.start = async (image, options) => {
+        const started = await start(image, options);
+        images.rows = [row(image, { port: 7001 + index, fields: { disposable: true } })];
         return started;
       };
-    }
-    const { ask, call, input, forwarded, serving: closed } = serving({
+      return { directory, images, meta: { "x-codex-turn-metadata": { session_id: name } } };
+    });
+    const [shop, blog] = sessions;
+    const served = serving({
       images: undefined,
       imagesIn: (scope) => (scope === scopeOfProject(shop.directory) ? shop : blog).images,
     });
-    const listed = async () => (await ask("tools/list")).result.tools as Tool[];
-    const unknown = await listed();
+    const tools = async () => (await served.ask("tools/list")).result.tools as Tool[];
+    return { ...served, sessions, shop, blog, tools };
+  }
 
-    for (const { directory, session } of [shop, blog]) {
-      const created = call("image_create", { image: "probe", disposable: true, project: directory }, session);
+  // Codex shares one connection between the chats of a process, whose calls
+  // name the chat they come from, and whose listings do not.
+  it("serves each session that shares the connection its own project, and stops the disposable images of each", async () => {
+    const { sessions, shop, blog, tools, call, input, forwarded, serving: closed } = servingTwoSessions();
+    const unknown = await tools();
+
+    // Both name their image alike.
+    for (const { directory, meta } of sessions) {
+      const created = call("image_create", { image: "probe", disposable: true, project: directory }, meta);
       expect(await said(created)).toContain(texts.toolsNotListed("probe"));
       // The next session to list the tools is asked for its project too.
-      expect(await listed()).toEqual(unknown);
+      expect(await tools()).toEqual(unknown);
     }
-    for (const { session } of [shop, blog]) {
-      await call("image_call", { image: "probe", tool: "save", arguments: {} }, session);
+    for (const { meta } of sessions) {
+      await call("image_call", { image: "probe", tool: "save", arguments: {} }, meta);
     }
     expect(forwarded.map(({ endpoint }) => endpoint.url)).toEqual(["http://127.0.0.1:7001/", "http://127.0.0.1:7002/"]);
     // A session still has one project, and one that gave none is asked for it.
-    expect(await said(call("image_list", { project: blog.directory }, shop.session))).toBe(
+    expect(await said(call("image_list", { project: blog.directory }, shop.meta))).toBe(
       texts.servesAnotherProject(shop.directory),
     );
     expect(await said(call("image_list", {}, { threadId: "third" }))).toBe(texts.noProject());
 
     input.end();
     await closed;
-    for (const { images } of [shop, blog]) {
+    for (const { images } of sessions) {
       expect(images.calls.filter(([method]) => method === "stop").map(([, name]) => name)).toEqual(["probe"]);
     }
+  });
+
+  it("lists the tools of the sessions' images to a host that listens for tool changes once they have a project", async () => {
+    const { sessions, tools, call, ask, told, forwarded } = servingTwoSessions();
+    const [shop, blog] = sessions;
+    await call("image_list", { project: shop.directory }, shop.meta);
+    void ask("subscriptions/listen", { notifications: { toolsListChanged: true } });
+
+    await call("image_create", { image: "probe" }, shop.meta);
+    expect(told).toContain("notifications/tools/list_changed");
+    const listed = await tools();
+    expect(listed.map((each) => each.name)).toEqual([...imageToolNames, "evaluate", "save"]);
+    // A session still to come reads this listing too.
+    expect(listed[0].inputSchema.required).toEqual(["project"]);
+    expect(listed.at(-1)?.inputSchema.required).toEqual([]);
+
+    await call("image_create", { image: "probe", project: blog.directory }, blog.meta);
+    expect((await tools()).at(-1)?.inputSchema.required).toEqual(["image"]);
+    await call("save", { image: "probe" }, shop.meta);
+    await call("save", { image: "probe" }, blog.meta);
+    expect(forwarded.map(({ endpoint }) => endpoint.url)).toEqual(["http://127.0.0.1:7001/", "http://127.0.0.1:7002/"]);
+  });
+
+  it("keeps the sessions' projects apart when the host stops listening for tool changes", async () => {
+    const { shop, blog, tools, call, ask, tell } = servingTwoSessions();
+    void ask("subscriptions/listen", { notifications: { toolsListChanged: true } });
+    await call("image_create", { image: "probe", project: shop.directory }, shop.meta);
+    tell({ method: "notifications/cancelled", params: { requestId: 1 } });
+
+    const listed = await tools();
+    expect(listed.map((each) => each.name)).toEqual([...imageToolNames, "image_call"]);
+    expect(listed.at(-1)?.inputSchema.required).toEqual(["image", "project"]);
+    expect(await said(call("image_list", {}, blog.meta))).toBe(texts.noProject());
+    expect(await said(call("image_list", { project: blog.directory }, blog.meta))).toBe(texts.noImages());
+  });
+
+  it("lists image_call while no stream for tool changes is open: one refused, cancelled at once or for something else", async () => {
+    const { ask, tell, call, listed, told } = serving();
+    const refused = await ask("subscriptions/listen", { notifications: { toolsListChanged: true, resourcesListChanged: "bad" } });
+    expect(refused).toMatchObject({ error: { code: -32602 } });
+    void ask("subscriptions/listen", { notifications: { toolsListChanged: true } });
+    tell({ method: "notifications/cancelled", params: { requestId: 2 } });
+    void ask("subscriptions/listen", { notifications: { promptsListChanged: true } });
+
+    expect(await listed()).toEqual([...imageToolNames, "image_call"]);
+    expect(await said(call("image_create", { image: "probe" }))).toContain(texts.toolsNotListed("probe"));
+    expect(told).not.toContain("notifications/tools/list_changed");
   });
 
   it("leaves image_call out for a 2026-07-28 host while it listens for tool changes", async () => {

@@ -746,11 +746,12 @@ class ProjectLearning {
    * whose roots answer never sees the argument.
    */
   asksForProject(ctx: ServerContext): boolean {
-    return (
-      this.learning &&
-      this.served.current === undefined &&
-      (this.rootsGaveNone || requestCapabilities(this.server, ctx)?.roots === undefined)
-    );
+    return this.served.current === undefined && this.takesItFromCalls(ctx);
+  }
+
+  /** Whether the host leaves the project to its calls to say, known already or not. */
+  takesItFromCalls(ctx: ServerContext): boolean {
+    return this.learning && (this.rootsGaveNone || requestCapabilities(this.server, ctx)?.roots === undefined);
   }
 
   /**
@@ -940,20 +941,17 @@ export function createPlexusMcpServer(
    * A host of the 2026-07-28 revision may share one connection between
    * sessions that work in several projects: Codex does, between the chats of
    * one process. A project learned from the calls is then the calling
-   * session's. A host told of the tools that change keeps one project, whose
-   * images its listing shows.
+   * session's, whether or not the host listens for tool changes, which it
+   * may start or stop doing at any time.
    */
   const forCall = (ctx: ServerContext, meta: unknown): ServerParts => {
     const session = calledSessionId(meta);
-    if (session === undefined) {
+    if (session === undefined || ctx.mcpReq.envelope === undefined || !parts.project.takesItFromCalls(ctx)) {
       return parts;
     }
     const known = partsBySession.get(session);
     if (known !== undefined) {
       return known;
-    }
-    if (subscriptions.reach(ctx) || !parts.project.asksForProject(ctx)) {
-      return parts;
     }
     const own: SessionProject = { served: {}, launches: new Launches(launches.killNow) };
     sessionProjects.push(own);
@@ -976,12 +974,18 @@ export function createPlexusMcpServer(
   };
 
   // A listing is no call: it takes the session as it is, and leaves its
-  // calls and its idle time as they were.
+  // calls and its idle time as they were. It names no session either: a host
+  // told of tool changes is listed the tools of every session's images, and
+  // its own tools go on asking for the project, which each session gives.
   server.setRequestHandler("tools/list", (request, ctx) => {
     host.current = clientIdentity(requestClient(server, ctx)) ?? host.current;
     return context.with(contextFromMeta(request.params?._meta), () =>
       context.with(withSession(context.active(), parts.sessions.current().id), () =>
-        listAll(parts, parts.project.asksForProject(ctx), subscriptions.reach(ctx)),
+        listAll(
+          subscriptions.reach(ctx) ? [parts, ...partsBySession.values()] : [parts],
+          partsBySession.size > 0 || parts.project.asksForProject(ctx),
+          subscriptions.reach(ctx),
+        ),
       ),
     );
   });
@@ -1012,7 +1016,9 @@ export function createPlexusMcpServer(
 
   const closing = server.onclose;
   server.onclose = () => {
-    parts.streams.close();
+    for (const { streams } of [parts, ...partsBySession.values()]) {
+      streams.close();
+    }
     parts.uses.end();
     closing?.();
   };
@@ -1184,34 +1190,51 @@ async function listedOnceSaved(parts: ServerParts, endpoint: Endpoint): Promise<
   }
 }
 
-/** The tools the host is listed: `image_call` too when it is not `told` that an image's come and go. */
-async function listAll(parts: ServerParts, asksProject: boolean, told: boolean): Promise<{ tools: Tool[] }> {
-  const ownTools = told ? parts.ownTools : [...parts.ownTools, imageCallTool];
+/**
+ * The tools the host is listed: the server's own, with `image_call` when it
+ * is not `told` that an image's come and go, and those of the images running
+ * in each project given.
+ */
+async function listAll(projects: ServerParts[], asksProject: boolean, told: boolean): Promise<{ tools: Tool[] }> {
+  const ownTools = told ? projects[0].ownTools : [...projects[0].ownTools, imageCallTool];
+  const listed = (await Promise.all(projects.map(listImages))).flat();
+  const forwarded = new Map<string, Tool>();
+  // Two sessions in one project find the same images.
+  const running = new Set(listed.map(({ url }) => url)).size;
+  for (const tool of listed.flatMap(({ tools }) => tools)) {
+    if (!ownToolNames.has(tool.name) && !forwarded.has(tool.name)) {
+      forwarded.set(tool.name, withImageArgument(tool, running));
+    }
+  }
+  return { tools: [...(asksProject ? askingForProject(ownTools) : ownTools), ...forwarded.values()] };
+}
+
+/**
+ * The tools each running image of the project lists, none for one that cannot
+ * list them now, kept as its listings; and a stream opened to each that did.
+ */
+async function listImages(parts: ServerParts): Promise<Array<{ url: string; tools: Tool[] }>> {
   // Until the server knows its project, no image is its own.
   const images = parts.served.current?.images;
   if (images === undefined) {
-    return { tools: asksProject ? askingForProject(ownTools) : ownTools };
+    return [];
   }
   const running = answering(await images.list().catch(() => []));
   const listings = await Promise.allSettled(running.map((image) => listedOnceSaved(parts, image.endpoint)));
-  const forwarded = new Map<string, Tool>();
   const schemas: ListedSchemas = new Map();
   parts.streams.stopHearing(new Set(running.map((image) => image.name)));
-  listings.forEach((listing, index) => {
+  const listed = running.map(({ name, endpoint }, index) => {
+    const listing = listings[index];
     // An image that cannot list its tools now leaves the others listed.
     if (listing.status !== "fulfilled") {
-      return;
+      return { url: endpoint.url, tools: [] };
     }
-    parts.streams.hear(running[index].name, running[index].endpoint);
-    schemas.set(running[index].name, new Map(listing.value.map((tool) => [tool.name, tool.inputSchema])));
-    for (const tool of listing.value) {
-      if (!ownToolNames.has(tool.name) && !forwarded.has(tool.name)) {
-        forwarded.set(tool.name, withImageArgument(tool, running.length));
-      }
-    }
+    parts.streams.hear(name, endpoint);
+    schemas.set(name, new Map(listing.value.map((tool) => [tool.name, tool.inputSchema])));
+    return { url: endpoint.url, tools: listing.value };
   });
   parts.listings.schemas = schemas;
-  return { tools: [...ownTools, ...forwarded.values()] };
+  return listed;
 }
 
 /**
@@ -1461,12 +1484,17 @@ function ignoreRootsChanges(transport: StdioServerTransport): void {
   };
 }
 
-/** Has `subscriptions` read each message a served transport receives, before the server does. */
+/** Has `subscriptions` read each message a served transport receives, before the server does, and each it sends. */
 function readSubscriptions(transport: StdioServerTransport, subscriptions: ToolChangeSubscriptions): void {
   const receive = transport.onmessage;
   transport.onmessage = (message) => {
     subscriptions.received(message);
     receive?.(message);
+  };
+  const send = transport.send.bind(transport);
+  transport.send = (message) => {
+    subscriptions.sent(message);
+    return send(message);
   };
 }
 
