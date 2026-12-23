@@ -12,6 +12,7 @@ import { isRecord } from "./json.js";
 import { Images } from "./images/index.js";
 import type { InternalImagesOptions } from "./images/context.js";
 import { earlierScopeOfProject, scopeOfProject } from "./images/names.js";
+import { imageCallTool } from "./mcp/imageCall.js";
 import { imageTools, runPlexusMcpServer, type ImagesApi, type PlexusMcpServerOptions } from "./mcp/server.js";
 import { tracesExport } from "./telemetry/sdk.js";
 import type { Display, Endpoint, ImageInfo, ImageToolResult, StartOptions } from "./types.js";
@@ -476,7 +477,7 @@ export async function runCli(
     }
 
     // A refusal names the MCP tool that resolves it, which is a command here.
-    if (imageTools.some((tool) => tool.name === noun)) {
+    if ([...imageTools, imageCallTool].some((tool) => tool.name === noun)) {
       const command = noun.slice("image_".length) as Verb;
       throw new UsageError(`${noun} is plexus image ${command} here.`, imageCommands[command].usage);
     }

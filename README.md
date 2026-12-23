@@ -37,7 +37,8 @@ from the host (see [MCP server](docs/mcp-server.md)).
 It offers `image_templates`, `image_create`, `image_start`, `image_stop`,
 `image_delete` and `image_list`, followed by the tools of every running image
 in its scope, each of which takes an `image` argument naming the image to
-call.
+call. A host that does not list the tools again when they change, such as
+Codex, is also offered `image_call`, which reaches the same tools.
 
 The same work is a command, `plexus image templates`, `create`, `start`,
 `stop`, `delete` and `list`, whose results are JSON; `plexus --help` says what

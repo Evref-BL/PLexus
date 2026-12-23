@@ -31,7 +31,15 @@ project from the host at the first call to a tool:
   agent works in. A call without it is refused, saying so.
 
 The session keeps the project it learned, and refuses a `project` naming
-another directory. Until it knows one, the server lists only its own tools.
+another directory. A host may share one server between sessions, as Codex does
+between the chats of one process. When the project comes from the calls, and a
+host of the 2026-07-28 revision names the session in each, each session has a
+project of its own, and its calls reach the images of that project only. A
+listing names no session, so the server's own tools go on requiring `project`,
+and a host [told of tool changes](#hosts-not-told-of-tool-changes) is listed
+the tools of the images running in every session's project.
+
+Until it knows a project, the server lists only its own tools.
 They require `project` while the host declares no roots, or once its roots
 named no directory, and the host is told when that changes: a host whose roots
 answer never sees the argument.
@@ -47,11 +55,23 @@ changed; an image started or stopped elsewhere is seen at the next listing.
 The server also listens to each running image its listing finds, on a
 `subscriptions/listen` stream, and tells the host its tool list changed when
 the image says its own tools did, as a load into the image can make them.
+Sessions that work in one project share what the server knows of its images:
+an image is asked for its tools once at each listing, and has one stream.
+
+A listing holds one tool for each name. When the running images define a tool
+differently, it is listed as it is true of each of them: it takes the
+arguments any of them takes, requires those all of them require, and is marked
+read-only only if all of them are, and destructive if one of them is. Its
+description says so, and the server lists
+[`image_call`](#hosts-not-told-of-tool-changes) too, which says what the tool
+of one image does and takes.
+
 The server names the host to the images in its own place, as the host's
 `clientInfo` gives it, so that an image lists the tools and gives the
 instructions it would give that host connected directly.
 Its instructions, which the host reads when a session starts, say how to work
-with images.
+with images. Codex shows its agent their first line alone, so that line says
+what the tools do and when to use them.
 
 Its own tools name the image with an `image` argument too. `image_create`
 starts the image it made unless given `start: false`, and creates from the
@@ -113,6 +133,35 @@ the image. A headless Pharo quits when no handler takes an error, in whatever
 process it happens, and first writes the error to its `PharoDebug.log`, then
 the stacks of all its processes. When the image quit so while the call ran,
 the answer gives that error and the first frames of its stack.
+
+## Hosts not told of tool changes
+
+An agent can only call the tools its host lists. An image's tools come after
+the session started, so the host must hear that the list changed and list
+again. A host of the 2026-07-28 revision hears it only on a
+`subscriptions/listen` stream that asks for `toolsListChanged`. Codex opens
+none, and lists the tools once.
+
+To such a host, the server lists one more tool, `image_call`, which other
+hosts are listed only while the running images define a tool differently:
+
+- given `image`, it lists the image's tools: their arguments' names and what
+  each does;
+- given `tool` too, it says all that tool does and its input schema, and does
+  not call it;
+- given `arguments` too, `{}` for a tool that needs none, it calls it. The
+  call is then the same as a direct one: the same time limit, the same
+  refusals, the same records and spans under the tool's own name.
+
+The answers of `image_create` and `image_start` then say to use it.
+`image_call` can call any tool of an image, so it tells the host it can lose
+what an image holds, and a host may ask before each call.
+
+The server decides at each listing, from the protocol and not from the host's
+name: `image_call` goes away while the host has such a stream open, which it
+has from the server's acknowledgement until it cancels it. A host of an earlier
+revision is always sent the notice, so it counts as told, whether or not it
+follows the notice.
 
 ## Whose session uses an image
 

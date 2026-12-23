@@ -53,8 +53,10 @@ import type { Display, Endpoint, ImageCall, ImageInfo, ImageMcp, ImageTelemetry 
 import type { CallEnd, SessionUse } from "../images/sessions.js";
 import { plexusVersion } from "../version.js";
 import { checkoutHolding } from "./checkout.js";
-import { SessionUses, type SessionCall } from "./hostSession.js";
+import { calledSessionId, SessionUses, type SessionCall } from "./hostSession.js";
+import { imageCallBesideTools, imageCallTool, ToolChangeSubscriptions } from "./imageCall.js";
 import type { refusalCodes } from "./refusalCodes.js";
+import { definedDifferently, sharedTool } from "./sharedTools.js";
 
 /**
  * What the server asks of `Images`. The methods it alone uses are internal,
@@ -142,18 +144,18 @@ export interface PlexusMcpServerOptions {
 
 /**
  * What a host reads at session start, beside the tool names, before it defers
- * the rest: it decides whether these tools are searched for at all. It names
- * only PLexus's own tools, since an image's come from the MCP it holds.
+ * the rest: it decides whether these tools are searched for at all. Codex
+ * shows its agent the first line alone, 250 characters of it at most, so that
+ * line says what the tools do and when to use them. It names only PLexus's
+ * own tools, since an image's come from the MCP it holds.
  */
-const serverInstructions = `Live Pharo images for this project: reading and changing code, running tests,
-searching and critiquing it.
+const serverInstructions = `Live Pharo images: create and run them, and read, change, evaluate, test and critique code in them. Search these tools for any Pharo, Smalltalk, Tonel or .st work.
 
-Search these tools for any Pharo, Smalltalk, Tonel or .st work. Write Pharo
-code in an image, not in .st files: compile, test and critique it there, then
-export it. Call image_list first: it says which images this project has and
-which run. image_start starts one; image_create makes one and starts it. A
-running image lists its tools here; when tool_search is among them, it finds
-the rest.
+Write Pharo code in an image, not in .st files: compile, test and critique it
+there, then export it. Call image_list first: it says which images this
+project has and which run. image_start starts one; image_create makes one and
+starts it. A running image lists its tools here; when tool_search is among
+them, it finds the rest.
 
 An image takes one writer. image_list marks session=this an image this session
 or its subagents used, and session=another one that another live session uses.
@@ -369,7 +371,8 @@ export const imageTools: Tool[] = [
   },
 ];
 
-const imageToolNames = new Set(imageTools.map((tool) => tool.name));
+/** The names of the server's own tools, `image_call` included, which only some hosts are listed. */
+const ownToolNames = new Set([...imageTools, imageCallTool].map((tool) => tool.name));
 
 /** The input schemas each image listed, by image, then by tool. */
 type ListedSchemas = Map<string, Map<string, Tool["inputSchema"]>>;
@@ -490,6 +493,16 @@ interface Serving {
 
 /** What a server serves, once it knows: from the start, or once it learned its project. */
 type Served = { current?: Serving };
+
+/**
+ * The project of one session, of those that share a connection: what it
+ * serves, and what its creates and starts launched. It is apart from the
+ * others', since two projects may name an image alike.
+ */
+export interface SessionProject {
+  served: Served;
+  launches: Launches;
+}
 
 /**
  * The capabilities the client that sent a request declares: in the
@@ -664,6 +677,16 @@ class ToolChangeStreams {
   }
 }
 
+/**
+ * What a server knows of the images of one project, and the streams it hears
+ * them on: one for all the sessions that work there, so that an image is
+ * asked once, and heard once, however many they are.
+ */
+interface ProjectImages {
+  listings: Listings;
+  streams: ToolChangeStreams;
+}
+
 /** A working session, and the calls it holds. */
 interface WorkingSession {
   id: string;
@@ -734,11 +757,12 @@ class ProjectLearning {
    * whose roots answer never sees the argument.
    */
   asksForProject(ctx: ServerContext): boolean {
-    return (
-      this.learning &&
-      this.served.current === undefined &&
-      (this.rootsGaveNone || requestCapabilities(this.server, ctx)?.roots === undefined)
-    );
+    return this.served.current === undefined && this.takesItFromCalls(ctx);
+  }
+
+  /** Whether the host leaves the project to its calls to say, known already or not. */
+  takesItFromCalls(ctx: ServerContext): boolean {
+    return this.learning && (this.rootsGaveNone || requestCapabilities(this.server, ctx)?.roots === undefined);
   }
 
   /**
@@ -756,7 +780,7 @@ class ProjectLearning {
     if (!this.learning || this.served.current !== undefined) {
       return undefined;
     }
-    if (imageToolNames.has(params.name) && params.arguments?.project !== undefined) {
+    if (ownToolNames.has(params.name) && params.arguments?.project !== undefined) {
       return undefined;
     }
     if (requestCapabilities(this.server, ctx)?.roots === undefined) {
@@ -859,23 +883,28 @@ interface ServerParts {
   host: Host;
   listToolsOf: ListToolsOf;
   callToolOn: NonNullable<PlexusMcpServerOptions["callTool"]>;
-  listings: Listings;
-  streams: ToolChangeStreams;
+  /** What is known of the images of the project served, as it is now. */
+  known: () => ProjectImages;
   sessions: WorkingSessions;
   project: ProjectLearning;
   uses: SessionUses;
+  subscriptions: ToolChangeSubscriptions;
   /** Tells the host its tools changed. */
   toolListChanged: () => Promise<void>;
 }
 
 /**
  * A server; the images its creates and starts launch go in `launches`, and
- * what it serves, once it knows, in `served`.
+ * what it serves, once it knows, in `served`. Those of the sessions that
+ * share the connection are added to `sessionProjects`. `subscriptions` says
+ * whether the host is told when the tools change.
  */
 export function createPlexusMcpServer(
   options: PlexusMcpServerOptions,
   launches: Launches = new Launches(),
   served: Served = {},
+  subscriptions: ToolChangeSubscriptions = new ToolChangeSubscriptions(),
+  sessionProjects: SessionProject[] = [],
 ): Server {
   const learning = options.images === undefined;
   if (!learning) {
@@ -902,36 +931,75 @@ export function createPlexusMcpServer(
   // The forwarding answers what the image sent, which is what the protocol says.
   const listToolsOf: ListToolsOf =
     options.listTools ?? ((endpoint, listing) => listTools(endpoint, listing) as Promise<Tool[]>);
-  const listings = new Listings(listToolsOf, host);
+  // By scope, under none until a project is known.
+  const knownByScope = new Map<string | undefined, ProjectImages>();
+  const knownIn = (scope: string | undefined): ProjectImages => {
+    let known = knownByScope.get(scope);
+    if (known === undefined) {
+      const listings = new Listings(listToolsOf, host);
+      const listen = options.listen ?? ((endpoint, changed, listening) => listenForToolChanges(endpoint.url, changed, listening));
+      known = { listings, streams: new ToolChangeStreams(listen, host, listings, toolListChanged) };
+      knownByScope.set(scope, known);
+    }
+    return known;
+  };
+  /** The parts that are one session's own. */
+  const projectParts = (served: Served, launches: Launches) => ({
+    served,
+    launches,
+    known: () => knownIn(served.current?.scope),
+    project: new ProjectLearning(learning, served, options.imagesIn, server, toolListChanged),
+  });
+  const partsBySession = new Map<string, ServerParts>();
+  /**
+   * A host of the 2026-07-28 revision may share one connection between
+   * sessions that work in several projects: Codex does, between the chats of
+   * one process. A project learned from the calls is then the calling
+   * session's, whether or not the host listens for tool changes, which it
+   * may start or stop doing at any time.
+   */
+  const forCall = (ctx: ServerContext, meta: unknown): ServerParts => {
+    const session = calledSessionId(meta);
+    if (session === undefined || ctx.mcpReq.envelope === undefined || !parts.project.takesItFromCalls(ctx)) {
+      return parts;
+    }
+    const known = partsBySession.get(session);
+    if (known !== undefined) {
+      return known;
+    }
+    const own: SessionProject = { served: {}, launches: new Launches(launches.killNow) };
+    sessionProjects.push(own);
+    const added = { ...parts, ...projectParts(own.served, own.launches) };
+    partsBySession.set(session, added);
+    return added;
+  };
   const parts: ServerParts = {
     options,
     server,
-    served,
-    launches,
+    ...projectParts(served, launches),
     ownTools: imageToolsStarting(options.display ?? "headless"),
     host,
     listToolsOf,
     callToolOn: options.callTool ?? (callTool as NonNullable<PlexusMcpServerOptions["callTool"]>),
-    listings,
-    streams: new ToolChangeStreams(
-      options.listen ?? ((endpoint, changed, listening) => listenForToolChanges(endpoint.url, changed, listening)),
-      host,
-      listings,
-      toolListChanged,
-    ),
     sessions: new WorkingSessions(options.now ?? Date.now),
-    project: new ProjectLearning(learning, served, options.imagesIn, server, toolListChanged),
     uses: new SessionUses(options.env ?? process.env),
+    subscriptions,
     toolListChanged,
   };
 
   // A listing is no call: it takes the session as it is, and leaves its
-  // calls and its idle time as they were.
+  // calls and its idle time as they were. It names no session either: a host
+  // told of tool changes is listed the tools of every session's images, and
+  // its own tools go on asking for the project, which each session gives.
   server.setRequestHandler("tools/list", (request, ctx) => {
     host.current = clientIdentity(requestClient(server, ctx)) ?? host.current;
     return context.with(contextFromMeta(request.params?._meta), () =>
       context.with(withSession(context.active(), parts.sessions.current().id), () =>
-        listAll(parts, parts.project.asksForProject(ctx)),
+        listAll(
+          subscriptions.reach(ctx) ? [parts, ...partsBySession.values()] : [parts],
+          partsBySession.size > 0 || parts.project.asksForProject(ctx),
+          subscriptions.reach(ctx),
+        ),
       ),
     );
   });
@@ -941,31 +1009,63 @@ export function createPlexusMcpServer(
     if (asked !== undefined) {
       return asked;
     }
-    return context.with(contextFromMeta(request.params._meta), () =>
-      servedCall(parts, request.params, ctx, async () => {
-        const call = parts.uses.call(request.params.name);
+    const called = forCall(ctx, request.params._meta);
+    return context.with(contextFromMeta(request.params._meta), () => {
+      const params = imageToolCall(called, request.params);
+      return servedCall(called, params, ctx, async () => {
+        const call = parts.uses.call(params.name);
         const session = parts.uses.idOf(host.current, request.params._meta);
         const { signal } = ctx.mcpReq;
         let end: CallEnd = "failed";
         try {
-          const answered = await answerCall(parts, request.params, signal, session, call);
+          const answered = await answerCall(called, params, signal, session, call, subscriptions.reach(ctx));
           end = signal.aborted ? "cancelled" : answered.result.isError === true ? "failed" : "answered";
           return answered;
         } finally {
           call.ended(end);
         }
-      }),
-    );
+      });
+    });
   });
 
   const closing = server.onclose;
   server.onclose = () => {
-    parts.streams.close();
+    for (const { streams } of knownByScope.values()) {
+      streams.close();
+    }
     parts.uses.end();
     closing?.();
   };
 
   return server;
+}
+
+/**
+ * The call `image_call` makes: the same as the host's own call to the image's
+ * tool, so that it is served, recorded and refused alike. A call to any other
+ * tool is itself, and so is an `image_call` that calls none, for lack of a
+ * tool, of arguments or of a project, which `answerCall` answers.
+ */
+function imageToolCall(
+  parts: ServerParts,
+  params: { name: string; arguments?: Record<string, unknown> },
+): { name: string; arguments?: Record<string, unknown> } {
+  if (params.name !== imageCallTool.name) {
+    return params;
+  }
+  const { project, ...given } = params.arguments ?? {};
+  const args = answers.lenientArguments(imageCallTool, parts.project.learning ? given : (params.arguments ?? {}));
+  if (
+    args.tool === undefined ||
+    args.arguments === undefined ||
+    answers.checkArguments(imageCallTool, args) !== undefined ||
+    ownToolNames.has(args.tool as string) ||
+    (parts.project.learning && project !== undefined && parts.project.projectGiven(project) !== undefined) ||
+    parts.served.current === undefined
+  ) {
+    return params;
+  }
+  return { name: args.tool as string, arguments: { ...(args.arguments as Record<string, unknown>), image: args.image } };
 }
 
 /**
@@ -976,12 +1076,12 @@ export function createPlexusMcpServer(
  * while no listing it could be in is known.
  */
 function declaredArguments(parts: ServerParts, name: string, image: string | undefined): Set<string> | undefined {
-  const own = imageTools.find((each) => each.name === name);
+  const own = [...imageTools, imageCallTool].find((each) => each.name === name);
   if (own !== undefined) {
     // A server learning its project takes it from any image tool's call.
     return new Set([...Object.keys(own.inputSchema.properties ?? {}), ...(parts.project.learning ? ["project"] : [])]);
   }
-  const schemas = parts.listings.schemas;
+  const { schemas } = parts.known().listings;
   const listing = image === undefined ? undefined : schemas.get(image);
   const listed = image === undefined ? [...schemas.values()] : listing === undefined ? [] : [listing];
   if (listed.length === 0) {
@@ -1028,7 +1128,7 @@ function servedCall(
           ...(protocolVersion === undefined ? {} : { "mcp.protocol.version": protocolVersion }),
           "network.transport": "pipe",
           "plexus.call.index": call.index,
-          "plexus.call.forwarded": !imageToolNames.has(params.name),
+          "plexus.call.forwarded": !ownToolNames.has(params.name),
           ...clientAttributes(requestClient(parts.server, ctx) as { name?: unknown; version?: unknown } | undefined),
           ...contentAttributes(params.arguments),
         },
@@ -1104,32 +1204,61 @@ async function listedOnceSaved(parts: ServerParts, endpoint: Endpoint): Promise<
   }
 }
 
-async function listAll(parts: ServerParts, asksProject: boolean): Promise<{ tools: Tool[] }> {
+/**
+ * The tools the host is listed: the server's own, and those of the images
+ * running in the project of each session given. `image_call` is with them
+ * when the host is not `told` that an image's come and go, or when the images
+ * define one differently, since a listing holds one definition for a name.
+ */
+async function listAll(sessions: ServerParts[], asksProject: boolean, told: boolean): Promise<{ tools: Tool[] }> {
+  const projects = new Map(sessions.map((parts) => [parts.known(), parts])).values();
+  const listed = (await Promise.all([...projects].map(listImages))).flat();
+  const byName = new Map<string, Tool[]>();
+  for (const tool of listed.flat()) {
+    if (!ownToolNames.has(tool.name)) {
+      byName.set(tool.name, [...(byName.get(tool.name) ?? []), tool]);
+    }
+  }
+  const forwarded = [...byName.values()];
+  const ownTools = [
+    ...sessions[0].ownTools,
+    ...(!told ? [imageCallTool] : forwarded.some(definedDifferently) ? [imageCallBesideTools] : []),
+  ];
+  return {
+    tools: [
+      ...(asksProject ? askingForProject(ownTools) : ownTools),
+      ...forwarded.map((tools) => withImageArgument(sharedTool(tools), listed.length)),
+    ],
+  };
+}
+
+/**
+ * The tools each running image of the project lists, none for one that cannot
+ * list them now, kept as its listings; and a stream opened to each that did.
+ */
+async function listImages(parts: ServerParts): Promise<Tool[][]> {
   // Until the server knows its project, no image is its own.
   const images = parts.served.current?.images;
   if (images === undefined) {
-    return { tools: asksProject ? askingForProject(parts.ownTools) : parts.ownTools };
+    return [];
   }
+  const { listings, streams } = parts.known();
   const running = answering(await images.list().catch(() => []));
-  const listings = await Promise.allSettled(running.map((image) => listedOnceSaved(parts, image.endpoint)));
-  const forwarded = new Map<string, Tool>();
+  const answered = await Promise.allSettled(running.map((image) => listedOnceSaved(parts, image.endpoint)));
   const schemas: ListedSchemas = new Map();
-  parts.streams.stopHearing(new Set(running.map((image) => image.name)));
-  listings.forEach((listing, index) => {
+  streams.stopHearing(new Set(running.map((image) => image.name)));
+  const listed = running.map(({ name, endpoint }, index) => {
+    const answer = answered[index];
     // An image that cannot list its tools now leaves the others listed.
-    if (listing.status !== "fulfilled") {
-      return;
+    if (answer.status !== "fulfilled") {
+      return [];
     }
-    parts.streams.hear(running[index].name, running[index].endpoint);
-    schemas.set(running[index].name, new Map(listing.value.map((tool) => [tool.name, tool.inputSchema])));
-    for (const tool of listing.value) {
-      if (!imageToolNames.has(tool.name) && !forwarded.has(tool.name)) {
-        forwarded.set(tool.name, withImageArgument(tool, running.length));
-      }
-    }
+    streams.hear(name, endpoint);
+    schemas.set(name, new Map(answer.value.map((tool) => [tool.name, tool.inputSchema])));
+    return answer.value;
   });
-  parts.listings.schemas = schemas;
-  return { tools: [...parts.ownTools, ...forwarded.values()] };
+  listings.schemas = schemas;
+  return listed;
 }
 
 /**
@@ -1159,16 +1288,18 @@ async function attachProject(parts: ServerParts, endpoint: Endpoint, mcp?: Image
   }
 }
 
+/** Answers a call; a host not `told` that the tools change learns from a start how to call the image's. */
 async function answerCall(
   parts: ServerParts,
   params: { name: string; arguments?: Record<string, unknown> },
   signal: AbortSignal,
   session: string,
   call: SessionCall,
+  told: boolean,
 ): Promise<Answered> {
   const name = params.name;
   let args = (params.arguments ?? {}) as Record<string, unknown>;
-  const imageTool = parts.ownTools.find((tool) => tool.name === name);
+  const imageTool = [...parts.ownTools, imageCallTool].find((tool) => tool.name === name);
   if (parts.project.learning && imageTool !== undefined && Object.hasOwn(args, "project")) {
     const { project: given, ...rest } = args;
     args = rest;
@@ -1191,9 +1322,10 @@ async function answerCall(
       ...did,
     });
   if (imageTool === undefined) {
+    const { listings } = parts.known();
     const callOn = async (endpoint: Endpoint, image: string, forwarded: Record<string, unknown>) => {
-      const listing = parts.listings.learn(image, endpoint);
-      const inputSchema = parts.listings.schemas.get(image)?.get(name);
+      const listing = listings.learn(image, endpoint);
+      const inputSchema = listings.schemas.get(image)?.get(name);
       try {
         const taken = parts.project.forImageTool(forwarded, inputSchema);
         if ("refusal" in taken) {
@@ -1217,12 +1349,15 @@ async function answerCall(
     const listToolsAt =
       parts.options.listTools ??
       ((endpoint: Endpoint) => listTools(endpoint, { timeoutMs: answers.listingWaitMs, ...forHost(parts.host) }) as Promise<Tool[]>);
-    return forward(images, callOn, listToolsAt, name, args, (image) => parts.listings.toolsOf(image));
+    return forward(images, callOn, listToolsAt, name, args, (image) => listings.toolsOf(image));
   }
   const given = answers.lenientArguments(imageTool, args);
   const refusal = answers.checkArguments(imageTool, given);
   if (refusal !== undefined) {
     return { result: text(refusal, true), refusal: "invalid-arguments" };
+  }
+  if (name === imageCallTool.name) {
+    return describeImageTools(parts, images, given as { image: string; tool?: string });
   }
   try {
     const args = name === "image_delete" ? await withDeleteScope(given, serving, parts.options.imagesIn) : given;
@@ -1238,15 +1373,11 @@ async function answerCall(
       checkout: () => projectCheckout(parts.served),
       attach: (endpoint, mcp) => attachProject(parts, endpoint, mcp),
     });
-    if (
-      name === "image_start" ||
-      name === "image_stop" ||
-      (name === "image_delete" && args.scope === undefined) ||
-      (name === "image_create" && given.start !== false)
-    ) {
+    const starts = name === "image_start" || (name === "image_create" && given.start !== false);
+    if (starts || name === "image_stop" || (name === "image_delete" && args.scope === undefined)) {
       await parts.toolListChanged();
     }
-    return { result: text(answers.render(answer)) };
+    return { result: text(answers.render(starts && !told ? answers.calledThrough(answer, given.image as string) : answer)) };
   } catch (error) {
     // An image that stopped without saving has gone all the same.
     if (error instanceof PlexusError && error.code === "stopped-unsaved") {
@@ -1254,6 +1385,41 @@ async function answerCall(
     }
     return refused(error);
   }
+}
+
+/** An `image_call` that calls no tool: the tools the image lists, or what the one named takes. */
+async function describeImageTools(
+  parts: ServerParts,
+  images: ImagesApi,
+  { image, tool }: { image: string; tool?: string },
+): Promise<Answered> {
+  if (tool !== undefined && ownToolNames.has(tool)) {
+    return { result: text(answers.texts.callDirectly(tool), true), refusal: "invalid-arguments" };
+  }
+  let target: Reachable;
+  try {
+    target = images.answering(image) ?? (await named(images, image));
+  } catch (error) {
+    return refused(error);
+  }
+  let tools: Tool[];
+  try {
+    tools = await listedOnceSaved(parts, target.endpoint);
+  } catch (error) {
+    const answer = await answers.callFailed(target.name, "tools/list", error, async () => (await images.list(target.name))[0]);
+    return { result: answer === undefined ? failure(error) : text(answers.render(answer), true), image: target.name };
+  }
+  parts.known().listings.schemas.set(target.name, new Map(tools.map((each) => [each.name, each.inputSchema])));
+  if (tool === undefined) {
+    return { result: text(answers.render(answers.imageToolsListed(target.name, tools))), image: target.name };
+  }
+  const found = tools.find((each) => each.name === tool);
+  return found === undefined
+    ? {
+        result: text(answers.texts.toolNotListed(target.name, tool, answers.meantTool(tool, tools.map((each) => each.name))), true),
+        image: target.name,
+      }
+    : { result: text(answers.render(answers.imageToolTaken(target.name, found))), image: target.name };
 }
 
 /**
@@ -1303,16 +1469,23 @@ export async function runPlexusMcpServer(options: PlexusMcpServerOptions, connec
   const served: Served = {};
   const transport = new StdioServerTransport(input, connection.output ?? process.stdout);
   // The opening message pins the connection to its era, and to one server.
-  const handle = serveStdio(() => createPlexusMcpServer(options, launches, served), { transport });
+  const subscriptions = new ToolChangeSubscriptions();
+  const sessionProjects: SessionProject[] = [];
+  const handle = serveStdio(() => createPlexusMcpServer(options, launches, served, subscriptions, sessionProjects), { transport });
   ignoreRootsChanges(transport);
+  readSubscriptions(transport, subscriptions);
   await closed;
-  launches.close();
+  const projects = [{ served, launches }, ...sessionProjects];
+  projects.forEach((project) => project.launches.close());
   await handle.close().catch(() => undefined);
-  if (served.current === undefined) {
-    return;
-  }
   const doomed = new Set<number>();
-  const stopping = stopDisposables(served.current.images, launches, closeKillGrace, doomed);
+  const stopping = Promise.all(
+    projects.map(async (project) => {
+      if (project.served.current !== undefined) {
+        await stopDisposables(project.served.current.images, project.launches, closeKillGrace, doomed);
+      }
+    }),
+  );
   if (!(await settledInTime(stopping, closing, connection.closeWaitMs ?? closeWaitMs))) {
     for (const pid of doomed) {
       launches.killNow(pid);
@@ -1333,6 +1506,20 @@ function ignoreRootsChanges(transport: StdioServerTransport): void {
     if (!("method" in message && message.method === "notifications/roots/list_changed")) {
       receive?.(message);
     }
+  };
+}
+
+/** Has `subscriptions` read each message a served transport receives, before the server does, and each it sends. */
+function readSubscriptions(transport: StdioServerTransport, subscriptions: ToolChangeSubscriptions): void {
+  const receive = transport.onmessage;
+  transport.onmessage = (message) => {
+    subscriptions.received(message);
+    receive?.(message);
+  };
+  const send = transport.send.bind(transport);
+  transport.send = (message) => {
+    subscriptions.sent(message);
+    return send(message);
   };
 }
 
