@@ -365,8 +365,12 @@ describe("plexus mcp", () => {
     expect(client.getInstructions()).toContain("Search these tools for any Pharo, Smalltalk, Tonel or .st work.");
     // Some hosts read no more than this of them.
     const start = client.getInstructions()?.slice(0, 512);
-    expect(start).toContain("Write Pharo\ncode in an image, not in .st files");
-    expect(start).toContain("when tool_search is among them, it finds\nthe rest.");
+    expect(start).toContain("Write Pharo code in an image, not in .st files");
+    expect(start).toContain("when tool_search is among\nthem, it finds the rest.");
+    // Codex shows its agent the first line only, cut after 250 characters.
+    const [firstLine] = client.getInstructions()!.split("\n");
+    expect(firstLine).toContain("Search these tools for any Pharo, Smalltalk, Tonel or .st work.");
+    expect(firstLine.length).toBeLessThanOrEqual(250);
     expect(client.getInstructions()).toContain("name the image in every call to its tools");
     expect(client.getInstructions()).toContain("do\nnot call, stop or delete it unless the user says so");
     expect(client.getInstructions()).toContain("session=another one that another live session uses");

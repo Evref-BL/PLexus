@@ -143,18 +143,18 @@ export interface PlexusMcpServerOptions {
 
 /**
  * What a host reads at session start, beside the tool names, before it defers
- * the rest: it decides whether these tools are searched for at all. It names
- * only PLexus's own tools, since an image's come from the MCP it holds.
+ * the rest: it decides whether these tools are searched for at all. Codex
+ * shows its agent the first line alone, 250 characters of it at most, so that
+ * line says what the tools do and when to use them. It names only PLexus's
+ * own tools, since an image's come from the MCP it holds.
  */
-const serverInstructions = `Live Pharo images for this project: reading and changing code, running tests,
-searching and critiquing it.
+const serverInstructions = `Live Pharo images: create and run them, and read, change, evaluate, test and critique code in them. Search these tools for any Pharo, Smalltalk, Tonel or .st work.
 
-Search these tools for any Pharo, Smalltalk, Tonel or .st work. Write Pharo
-code in an image, not in .st files: compile, test and critique it there, then
-export it. Call image_list first: it says which images this project has and
-which run. image_start starts one; image_create makes one and starts it. A
-running image lists its tools here; when tool_search is among them, it finds
-the rest.
+Write Pharo code in an image, not in .st files: compile, test and critique it
+there, then export it. Call image_list first: it says which images this
+project has and which run. image_start starts one; image_create makes one and
+starts it. A running image lists its tools here; when tool_search is among
+them, it finds the rest.
 
 An image takes one writer. image_list marks session=this an image this session
 or its subagents used, and session=another one that another live session uses.

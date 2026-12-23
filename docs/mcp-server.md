@@ -51,7 +51,8 @@ The server names the host to the images in its own place, as the host's
 `clientInfo` gives it, so that an image lists the tools and gives the
 instructions it would give that host connected directly.
 Its instructions, which the host reads when a session starts, say how to work
-with images.
+with images. Codex shows its agent their first line alone, so that line says
+what the tools do and when to use them.
 
 Its own tools name the image with an `image` argument too. `image_create`
 starts the image it made unless given `start: false`, and creates from the
