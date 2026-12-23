@@ -9,6 +9,13 @@ import { isRecord } from "../json.js";
 import type { ImageCall } from "../types.js";
 import type { ImagesApi } from "./server.js";
 
+/** The id a call's `_meta` gives the session it comes from: Codex's way. */
+export function calledSessionId(meta: unknown): string | undefined {
+  const said = isRecord(meta) ? meta : {};
+  const turn = said["x-codex-turn-metadata"];
+  return firstId([isRecord(turn) ? turn.session_id : undefined, said.threadId]);
+}
+
 /**
  * The id the host gives the session a call comes from, when it gives one:
  *
@@ -23,15 +30,11 @@ export function hostSessionId(
   meta: unknown,
   env: NodeJS.ProcessEnv,
 ): string | undefined {
-  const said = isRecord(meta) ? meta : {};
-  const turn = said["x-codex-turn-metadata"];
-  return [
-    isRecord(turn) ? turn.session_id : undefined,
-    said.threadId,
-    host?.name === "claude-code" ? env.CLAUDE_CODE_SESSION_ID : undefined,
-  ]
-    .map((id) => (typeof id === "string" ? id.trim() : ""))
-    .find((id) => id !== "");
+  return calledSessionId(meta) ?? firstId([host?.name === "claude-code" ? env.CLAUDE_CODE_SESSION_ID : undefined]);
+}
+
+function firstId(given: unknown[]): string | undefined {
+  return given.map((id) => (typeof id === "string" ? id.trim() : "")).find((id) => id !== "");
 }
 
 /** A call of a session, recorded with the images it uses. */

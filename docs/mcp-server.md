@@ -31,7 +31,11 @@ project from the host at the first call to a tool:
   agent works in. A call without it is refused, saying so.
 
 The session keeps the project it learned, and refuses a `project` naming
-another directory. Until it knows one, the server lists only its own tools.
+another directory. A host may share one server between sessions, as Codex does
+between the chats of one process. When such a host names the session in each
+call and is [not told of tool changes](#hosts-not-told-of-tool-changes), each
+session has a project of its own, and the server's list goes on requiring
+`project`, since a listing names no session. Until it knows one, the server lists only its own tools.
 They require `project` while the host declares no roots, or once its roots
 named no directory, and the host is told when that changes: a host whose roots
 answer never sees the argument.

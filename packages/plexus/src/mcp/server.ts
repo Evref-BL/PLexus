@@ -53,7 +53,7 @@ import type { Display, Endpoint, ImageCall, ImageInfo, ImageMcp, ImageTelemetry 
 import type { CallEnd, SessionUse } from "../images/sessions.js";
 import { plexusVersion } from "../version.js";
 import { checkoutHolding } from "./checkout.js";
-import { SessionUses, type SessionCall } from "./hostSession.js";
+import { calledSessionId, SessionUses, type SessionCall } from "./hostSession.js";
 import { imageCallTool, ToolChangeSubscriptions } from "./imageCall.js";
 import type { refusalCodes } from "./refusalCodes.js";
 
@@ -494,6 +494,16 @@ interface Serving {
 type Served = { current?: Serving };
 
 /**
+ * The project of one session, of those that share a connection: what it
+ * serves, and what its creates and starts launched. It is apart from the
+ * others', since two projects may name an image alike.
+ */
+export interface SessionProject {
+  served: Served;
+  launches: Launches;
+}
+
+/**
  * The capabilities the client that sent a request declares: in the
  * 2026-07-28 revision, its own `_meta`'s; before it, those it declared at
  * initialize.
@@ -873,14 +883,16 @@ interface ServerParts {
 
 /**
  * A server; the images its creates and starts launch go in `launches`, and
- * what it serves, once it knows, in `served`. `subscriptions` says whether
- * the host is told when the tools change.
+ * what it serves, once it knows, in `served`. Those of the sessions that
+ * share the connection are added to `sessionProjects`. `subscriptions` says
+ * whether the host is told when the tools change.
  */
 export function createPlexusMcpServer(
   options: PlexusMcpServerOptions,
   launches: Launches = new Launches(),
   served: Served = {},
   subscriptions: ToolChangeSubscriptions = new ToolChangeSubscriptions(),
+  sessionProjects: SessionProject[] = [],
 ): Server {
   const learning = options.images === undefined;
   if (!learning) {
@@ -907,25 +919,57 @@ export function createPlexusMcpServer(
   // The forwarding answers what the image sent, which is what the protocol says.
   const listToolsOf: ListToolsOf =
     options.listTools ?? ((endpoint, listing) => listTools(endpoint, listing) as Promise<Tool[]>);
-  const listings = new Listings(listToolsOf, host);
+  /** The parts that are one project's own. */
+  const projectParts = (served: Served, launches: Launches) => {
+    const listings = new Listings(listToolsOf, host);
+    return {
+      served,
+      launches,
+      listings,
+      streams: new ToolChangeStreams(
+        options.listen ?? ((endpoint, changed, listening) => listenForToolChanges(endpoint.url, changed, listening)),
+        host,
+        listings,
+        toolListChanged,
+      ),
+      project: new ProjectLearning(learning, served, options.imagesIn, server, toolListChanged),
+    };
+  };
+  const partsBySession = new Map<string, ServerParts>();
+  /**
+   * A host of the 2026-07-28 revision may share one connection between
+   * sessions that work in several projects: Codex does, between the chats of
+   * one process. A project learned from the calls is then the calling
+   * session's. A host told of the tools that change keeps one project, whose
+   * images its listing shows.
+   */
+  const forCall = (ctx: ServerContext, meta: unknown): ServerParts => {
+    const session = calledSessionId(meta);
+    if (session === undefined) {
+      return parts;
+    }
+    const known = partsBySession.get(session);
+    if (known !== undefined) {
+      return known;
+    }
+    if (subscriptions.reach(ctx) || !parts.project.asksForProject(ctx)) {
+      return parts;
+    }
+    const own: SessionProject = { served: {}, launches: new Launches(launches.killNow) };
+    sessionProjects.push(own);
+    const added = { ...parts, ...projectParts(own.served, own.launches) };
+    partsBySession.set(session, added);
+    return added;
+  };
   const parts: ServerParts = {
     options,
     server,
-    served,
-    launches,
+    ...projectParts(served, launches),
     ownTools: imageToolsStarting(options.display ?? "headless"),
     host,
     listToolsOf,
     callToolOn: options.callTool ?? (callTool as NonNullable<PlexusMcpServerOptions["callTool"]>),
-    listings,
-    streams: new ToolChangeStreams(
-      options.listen ?? ((endpoint, changed, listening) => listenForToolChanges(endpoint.url, changed, listening)),
-      host,
-      listings,
-      toolListChanged,
-    ),
     sessions: new WorkingSessions(options.now ?? Date.now),
-    project: new ProjectLearning(learning, served, options.imagesIn, server, toolListChanged),
     uses: new SessionUses(options.env ?? process.env),
     subscriptions,
     toolListChanged,
@@ -947,15 +991,16 @@ export function createPlexusMcpServer(
     if (asked !== undefined) {
       return asked;
     }
+    const called = forCall(ctx, request.params._meta);
     return context.with(contextFromMeta(request.params._meta), () => {
-      const params = imageToolCall(parts, request.params);
-      return servedCall(parts, params, ctx, async () => {
+      const params = imageToolCall(called, request.params);
+      return servedCall(called, params, ctx, async () => {
         const call = parts.uses.call(params.name);
         const session = parts.uses.idOf(host.current, request.params._meta);
         const { signal } = ctx.mcpReq;
         let end: CallEnd = "failed";
         try {
-          const answered = await answerCall(parts, params, signal, session, call, subscriptions.reach(ctx));
+          const answered = await answerCall(called, params, signal, session, call, subscriptions.reach(ctx));
           end = signal.aborted ? "cancelled" : answered.result.isError === true ? "failed" : "answered";
           return answered;
         } finally {
@@ -1377,17 +1422,22 @@ export async function runPlexusMcpServer(options: PlexusMcpServerOptions, connec
   const transport = new StdioServerTransport(input, connection.output ?? process.stdout);
   // The opening message pins the connection to its era, and to one server.
   const subscriptions = new ToolChangeSubscriptions();
-  const handle = serveStdio(() => createPlexusMcpServer(options, launches, served, subscriptions), { transport });
+  const sessionProjects: SessionProject[] = [];
+  const handle = serveStdio(() => createPlexusMcpServer(options, launches, served, subscriptions, sessionProjects), { transport });
   ignoreRootsChanges(transport);
   readSubscriptions(transport, subscriptions);
   await closed;
-  launches.close();
+  const projects = [{ served, launches }, ...sessionProjects];
+  projects.forEach((project) => project.launches.close());
   await handle.close().catch(() => undefined);
-  if (served.current === undefined) {
-    return;
-  }
   const doomed = new Set<number>();
-  const stopping = stopDisposables(served.current.images, launches, closeKillGrace, doomed);
+  const stopping = Promise.all(
+    projects.map(async (project) => {
+      if (project.served.current !== undefined) {
+        await stopDisposables(project.served.current.images, project.launches, closeKillGrace, doomed);
+      }
+    }),
+  );
   if (!(await settledInTime(stopping, closing, connection.closeWaitMs ?? closeWaitMs))) {
     for (const pid of doomed) {
       launches.killNow(pid);

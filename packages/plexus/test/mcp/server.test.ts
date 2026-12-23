@@ -331,15 +331,15 @@ function servedOverStreams(images: FakeImages, connection: Connection = {}, extr
     "io.modelcontextprotocol/clientCapabilities": {},
   };
   const tell = (message: object) => input.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
-  /** Sends a request, whose id is the count of those sent, and answers its response. */
-  const ask = (method: string, params: object = {}) =>
+  /** Sends a request, whose id is the count of those sent, with `more` in its `_meta`, and answers its response. */
+  const ask = (method: string, params: object = {}, more: object = {}) =>
     new Promise<{ result?: any }>((resolve) => {
       id += 1;
       answered.set(id, resolve);
-      tell({ id, method, params: { ...params, _meta } });
+      tell({ id, method, params: { ...params, _meta: { ..._meta, ...more } } });
     });
-  const call = (name: string, args: Record<string, unknown>): Promise<{ result?: CallToolResult }> =>
-    ask("tools/call", { name, arguments: args });
+  const call = (name: string, args: Record<string, unknown>, more?: object): Promise<{ result?: CallToolResult }> =>
+    ask("tools/call", { name, arguments: args }, more);
   const listed = async (): Promise<string[]> => (await ask("tools/list")).result.tools.map((each: Tool) => each.name);
   return { serving, ask, tell, call, listed, told, input, killed };
 }
@@ -1949,6 +1949,53 @@ describe("plexus mcp for a host that is not told when its tools change", () => {
     const other = projectDirectory("Other");
     fs.mkdirSync(other);
     expect(await said(call("image_call", { ...args, project: other }))).toBe(texts.servesAnotherProject(project));
+  });
+
+  // Codex shares one connection between the chats of a process, whose calls
+  // name the chat they come from, and whose listings do not.
+  it("serves each session that shares the connection its own project, and stops the disposable images of each", async () => {
+    const [shop, blog] = ["Shop", "Blog"].map((name) => {
+      const directory = projectDirectory(name);
+      fs.mkdirSync(directory);
+      return { directory, images: new FakeImages(), session: { "x-codex-turn-metadata": { session_id: name } } };
+    });
+    // Both name their image alike.
+    for (const [index, { images }] of [shop, blog].entries()) {
+      const start = images.start.bind(images);
+      images.start = async (name, options) => {
+        const started = await start(name, options);
+        images.rows = [row(name, { port: 7001 + index, fields: { disposable: true } })];
+        return started;
+      };
+    }
+    const { ask, call, input, forwarded, serving: closed } = serving({
+      images: undefined,
+      imagesIn: (scope) => (scope === scopeOfProject(shop.directory) ? shop : blog).images,
+    });
+    const listed = async () => (await ask("tools/list")).result.tools as Tool[];
+    const unknown = await listed();
+
+    for (const { directory, session } of [shop, blog]) {
+      const created = call("image_create", { image: "probe", disposable: true, project: directory }, session);
+      expect(await said(created)).toContain(texts.toolsNotListed("probe"));
+      // The next session to list the tools is asked for its project too.
+      expect(await listed()).toEqual(unknown);
+    }
+    for (const { session } of [shop, blog]) {
+      await call("image_call", { image: "probe", tool: "save", arguments: {} }, session);
+    }
+    expect(forwarded.map(({ endpoint }) => endpoint.url)).toEqual(["http://127.0.0.1:7001/", "http://127.0.0.1:7002/"]);
+    // A session still has one project, and one that gave none is asked for it.
+    expect(await said(call("image_list", { project: blog.directory }, shop.session))).toBe(
+      texts.servesAnotherProject(shop.directory),
+    );
+    expect(await said(call("image_list", {}, { threadId: "third" }))).toBe(texts.noProject());
+
+    input.end();
+    await closed;
+    for (const { images } of [shop, blog]) {
+      expect(images.calls.filter(([method]) => method === "stop").map(([, name]) => name)).toEqual(["probe"]);
+    }
   });
 
   it("leaves image_call out for a 2026-07-28 host while it listens for tool changes", async () => {
