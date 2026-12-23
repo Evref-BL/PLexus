@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 // itself in npm_node_execpath: PLexus moves to that one when it is new enough.
 //
 // This file loads on a Node that `main.js` does not: it imports nothing of
-// PLexus, and nothing that is new in Node.
+// PLexus, and uses nothing that is new in Node, syntax included.
 
 const { engines } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
   engines: { node: string };
@@ -28,7 +28,7 @@ function nodeOfNpm(): string | undefined {
   const node = process.env.npm_node_execpath;
   if (!node) return undefined;
   const { stdout } = spawnSync(node, ["-p", "process.version"], { encoding: "utf8", windowsHide: true });
-  return /^v\d+\.\d+/.test(stdout ?? "") && supported(stdout) ? node : undefined;
+  return /^v\d+\.\d+/.test(stdout || "") && supported(stdout) ? node : undefined;
 }
 
 /** Runs this command on another Node, and ends as it ends. */
@@ -48,7 +48,7 @@ function runOn(node: string): void {
     process.stderr.write(`${error.message}\n`);
     process.exit(1);
   });
-  child.on("exit", (code, signal) => process.exit(code ?? 128 + (signal ? constants.signals[signal] : 0)));
+  child.on("exit", (code, signal) => process.exit(signal ? 128 + constants.signals[signal] : (code as number)));
 }
 
 const node = supported(process.version) ? undefined : nodeOfNpm();
@@ -58,5 +58,8 @@ if (node) {
   if (!supported(process.version)) {
     process.stderr.write(`PLexus needs Node.js ${oldest} or later, and ${process.execPath} is ${process.version}.\n`);
   }
-  await import("./main.js");
+  import("./main.js").catch((error: unknown) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
 }
