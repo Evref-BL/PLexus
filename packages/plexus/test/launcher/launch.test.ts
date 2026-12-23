@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { startImage } from "../../src/launcher/launch.js";
+import type { StartImageResult } from "../../src/launcher/models.js";
 import { homeProfile, type Profile } from "../../src/launcher/profile.js";
 import { tempHome } from "../support/fakeLauncher.js";
 import { childPid, installFakeVm, isAlive, writeFakeImage } from "../support/fakeVm.js";
@@ -37,15 +38,12 @@ function setup(
   return { profile, staging: () => path.join(home, "tmp", `staging-${staged++}`), imagePath };
 }
 
+const realSetTimeout = setTimeout;
+/** Time that passes for the processes too, whatever clock the test keeps. */
+const realTime = (ms: number) => new Promise((resolve) => realSetTimeout(resolve, ms));
+
 /** Grace periods a test waits out in no time. */
 const grace = { outputGraceMs: 150, killGraceMs: 150, groupGraceMs: 150 };
-
-/** Whether the process the fake VM started is gone, as a kill of its VM must leave it. */
-async function expectNoOrphan(imagePath: string): Promise<void> {
-  const pid = childPid(imagePath);
-  expect(pid).toBeDefined();
-  await vi.waitFor(() => expect(isAlive(pid!)).toBe(false), { timeout: 2_000, interval: 20 });
-}
 
 describe("a start that waits", () => {
   it("runs the image's VM on it, from its directory, and answers what the VM wrote", async () => {
@@ -95,33 +93,43 @@ describe("a start that waits", () => {
     expect(result.launch?.output?.stderr).toBe("VM Error: it failed\n");
   });
 
-  it("stops a VM that runs past its time, with the process it started, which holds its output", async () => {
+  // The start's clock is moved on only once the VM and its process run, which
+  // a busy machine may take seconds to start.
+  it.each([
+    ["stops a VM that runs past its time, with the process it started, which holds its output", "hang"],
+    ["kills a VM that runs past its time and ignores the request to stop, with the process it started", "stubborn"],
+  ])("%s", async (_what, script) => {
     const { profile, staging, imagePath } = setup();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      let result: StartImageResult | undefined;
+      const starting = startImage(
+        profile,
+        { image: "dev", script, detached: false, displayMode: "interactive" },
+        { staging, timeoutMs: 60_000, ...grace },
+      ).then((answer) => (result = answer));
+      const deadline = performance.now() + 20_000;
+      while (childPid(imagePath) === undefined && performance.now() < deadline) {
+        await realTime(20);
+      }
+      expect(childPid(imagePath)).toBeDefined();
+      expect(result).toBeUndefined();
 
-    const result = await startImage(
-      profile,
-      { image: "dev", script: "hang", detached: false, displayMode: "interactive" },
-      { staging, timeoutMs: 1_000, ...grace },
-    );
-
-    expect(result).toMatchObject({ ok: false, diagnostic: "The VM was stopped after 1 s." });
-    expect(result.launch?.output?.stdout).toContain("args=");
-    await expectNoOrphan(imagePath);
-  });
-
-  it("kills a VM that runs past its time and ignores the request to stop, with the process it started", async () => {
-    const { profile, staging, imagePath } = setup();
-
-    const result = await startImage(
-      profile,
-      { image: "dev", script: "stubborn", detached: false, displayMode: "interactive" },
-      { staging, timeoutMs: 1_000, ...grace },
-    );
-
-    expect(result).toMatchObject({ ok: false, diagnostic: "The VM was stopped after 1 s." });
-    expect(result.launch?.output?.stdout).toContain("args=");
-    await expectNoOrphan(imagePath);
-  });
+      const child = childPid(imagePath)!;
+      await vi.advanceTimersByTimeAsync(60_000);
+      // The answer may come while what the VM started still has its time to stop.
+      while ((result === undefined || isAlive(child)) && performance.now() < deadline) {
+        await realTime(10);
+        await vi.advanceTimersByTimeAsync(10);
+      }
+      expect(isAlive(child)).toBe(false);
+      await starting;
+      expect(result).toMatchObject({ ok: false, diagnostic: "The VM was stopped after 1 minute." });
+      expect(result!.launch?.output?.stdout).toContain("args=");
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 30_000);
 });
 
 describe("a detached start", () => {
