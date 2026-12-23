@@ -199,8 +199,21 @@ async function created(/** @type {string} */ image, /** @type {() => Promise<unk
   await make();
   const made = stored().filter((directory) => !before.has(directory) && directory.endsWith(`-${image}`));
   if (made.length !== 1) throw new Error(`${made.length} directories came with ${image}, not one.`);
+  identities.set(made[0], identityOf(made[0]));
   return made[0];
 }
+
+/** What tells each directory created from another made at its path since. */
+const identities = new Map();
+function identityOf(/** @type {string} */ directory) {
+  try {
+    const { dev, ino } = fs.statSync(directory);
+    return `${dev}:${ino}:${fs.readFileSync(path.join(directory, "plexus", "created.properties"), "utf8")}`;
+  } catch {
+    return undefined;
+  }
+}
+const stillThere = (/** @type {string} */ directory) => identities.get(directory) !== undefined && identityOf(directory) === identities.get(directory);
 
 /** The VM the start of the image in this directory wrote down, once it did. */
 async function vmOf(/** @type {string} */ directory) {
@@ -267,13 +280,16 @@ async function close(/** @type {ReturnType<typeof serve>} */ server, /** @type {
   const leader = /** @type {number} */ (server.child.pid);
   const at = Date.now();
   // Watched from the start: the gap before a second signal is none of the server's time.
+  // Once it ended, its pid may be another process's: nothing more is sent.
+  let over = false;
   const ended = (async () => {
     while (isAlive(pid) && Date.now() - at < 60_000) await sleep(2);
+    over = true;
     return Date.now() - at;
   })();
   /** The gap from what the server got first, or its end: two of a signal sent together may reach it as one. */
   const gap = async (/** @type {string} */ first) => {
-    while (isAlive(pid) && !server.recorded().some((each) => each.what === first)) await sleep(1);
+    while (!over && !server.recorded().some((each) => each.what === first)) await sleep(1);
     await sleep(Number(options.gap));
   };
   switch (options.close) {
@@ -290,7 +306,7 @@ async function close(/** @type {ReturnType<typeof serve>} */ server, /** @type {
     case "eof-term":
       server.child.stdin.end();
       await gap("EOF");
-      killQuietly(pid, "SIGTERM");
+      if (!over) killQuietly(pid, "SIGTERM");
       break;
     case "two":
     case "escalate":
@@ -298,7 +314,7 @@ async function close(/** @type {ReturnType<typeof serve>} */ server, /** @type {
       const first = options.close === "escalate" ? "SIGINT" : "SIGTERM";
       process.kill(pid, first);
       await gap(first);
-      killQuietly(pid, options.close === "quit" ? "SIGQUIT" : "SIGTERM");
+      if (!over) killQuietly(pid, options.close === "quit" ? "SIGQUIT" : "SIGTERM");
       break;
     }
     case "kill":
@@ -320,9 +336,9 @@ async function run(/** @type {number} */ index, /** @type {Awaited<ReturnType<ty
   try {
     return await closeAndLook(index, beside, server, owned, directories);
   } catch (error) {
-    if (server.child.exitCode === null) killQuietly(-/** @type {number} */ (server.child.pid));
+    if (server.child.exitCode === null && server.child.signalCode === null) killQuietly(-/** @type {number} */ (server.child.pid));
     for (const each of stillRunning(owned)) killQuietly(each.pid);
-    for (const directory of directories) fs.rmSync(directory, { recursive: true, force: true });
+    for (const directory of directories.filter(stillThere)) fs.rmSync(directory, { recursive: true, force: true });
     throw error;
   }
 }
@@ -374,7 +390,7 @@ async function closeAndLook(
   for (const until = Date.now() + 1_000; stillRunning(owned).length > 0 && Date.now() < until; ) await sleep(50);
 
   const left = stillRunning(owned);
-  const directories = made.filter((directory) => fs.existsSync(directory));
+  const directories = made.filter(stillThere);
   const replaced = replacement === undefined ? {} : { replacementRuns: stillRunning([replacement]).length === 1 };
   const recorded = server.recorded().filter((each) => each.what !== "start");
   const received = recorded.map((each) => `${each.what}@${each.at - at}`);
@@ -383,12 +399,12 @@ async function closeAndLook(
   const harmed = await beside.harmed();
   const result = {
     run: index, launch: options.npx ?? cli, close: options.close, image: options.image, server: pid, leader: server.child.pid, received, signals, tried, exitMs,
-    owned: owned.length, left: left.length, directories: directories.length - (replacement === undefined ? 0 : 1), harmed, ...replaced,
+    owned: owned.length, left: left.length, directories: directories.length, harmed, ...replaced,
   };
 
   for (const each of left) killQuietly(each.pid);
   if (replacement !== undefined) await beside.other.call("image_stop", { image: images[0] });
-  for (const directory of made) fs.rmSync(directory, { recursive: true, force: true });
+  for (const directory of made.filter(stillThere)) fs.rmSync(directory, { recursive: true, force: true });
   if (stillRunning(owned).length > 0) await sleep(500);
   if (stillRunning(owned).length > 0) throw new Error("A process of the run could not be ended.");
   return result;
