@@ -80,3 +80,16 @@ The smoke runs a real image through create, start, a tool listing, a stop
 that saves, a start that finds what was saved, stop and delete, in a scratch
 scope of its own (`plexus_smoke_<run>`), so it never names
 an image anyone works in. It is not part of `npm run check`.
+
+On Linux and macOS, another check closes real servers as hosts do, and looks
+from outside at the processes and files that are left:
+
+```sh
+npm run build
+node scripts/check-mcp-close.mjs --home /tmp/plexus-check                       # this checkout's build
+node scripts/check-mcp-close.mjs --home /tmp/plexus-check --npx <package or tarball>   # through npx
+```
+
+Give it a home of its own. Its other options, at the top of the script, choose
+what the host sends, the state of the image, and its template. `--close kill`
+leaves VMs on purpose, to show that the check sees them, then ends them.

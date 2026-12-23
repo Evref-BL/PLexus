@@ -112,13 +112,8 @@ never offered.
 
 `image_create` given `disposable: true` makes an image for a check that will
 hold no work to keep: every stop deletes it, `image_stop` refuses to save it,
-and `image_list` marks it. When the host closes the server's input, or ends
-it with SIGTERM, SIGINT or SIGHUP, the server stops, and so deletes, the
-disposable images whose VM it launched, a start that had not answered
-included: their VMs are killed without being asked to quit. A second and a
-half after a signal, it kills outright those still running and ends; a
-second signal ends it at once. A host that kills it outright, a crash or a
-reboot leaves them stopped, still marked.
+and `image_list` marks it. So does the server, for those it launched,
+[when it closes](#when-the-server-closes).
 
 Its own tools answer in plain text, for a model: what happened first, then
 what it found. `image_list` gives each image one line under its state, running
@@ -133,6 +128,48 @@ the image. A headless Pharo quits when no handler takes an error, in whatever
 process it happens, and first writes the error to its `PharoDebug.log`, then
 the stacks of all its processes. When the image quit so while the call ran,
 the answer gives that error and the first frames of its stack.
+
+## When the server closes
+
+The server closes when its host closes its input, or sends it a signal:
+SIGTERM, SIGINT, SIGHUP or SIGQUIT. It then ends the disposable images it
+launched, and only those:
+
+- It stops the VMs it launched, with the processes they started. It does not
+  ask the images to quit. An image whose start has not answered yet is ended
+  too, and one whose start or create ends too late is not left running.
+- It deletes each of those images, once nothing else runs it. It waits for a
+  stop or a delete already under way.
+- It goes by the VM it launched, not by the image's name. An image that
+  another server started again, or created again under the same name, stays.
+  So do the images that are not disposable, and those of other servers.
+- A disposable image whose VM had already ended by itself stays, stopped.
+
+After a signal, all this has a second and a half. What still runs then is
+killed outright, and the server exits before the two seconds after which
+hosts usually kill it, even when the process list, the host or an
+OpenTelemetry collector does not answer.
+
+A second signal changes nothing: the close goes on, in the same time. One
+action of a host often sends two. A host that signals the process group of
+`npx` reaches the server directly and through npm, which passes the signal
+on, and Claude Code sends SIGTERM shortly after SIGINT. To end the server at
+once, send SIGQUIT after another signal: it then kills the VMs outright and
+exits, and may leave their images, stopped.
+
+Some things no close can do:
+
+- A server killed with SIGKILL, or that crashes with its machine, cleans up
+  nothing. Its VMs may go on running and its disposable images stay, marked
+  in `image_list`: `image_stop` stops and deletes them.
+- An image stays, stopped, when time runs out before its files are deleted,
+  as on a machine too busy to list its processes in time.
+- A create cut short leaves a partial image, which a later create removes.
+- A process that a VM started, and that moved to a process group of its own,
+  is not ended.
+- Windows has no such signals. A host there closes the server's input: the
+  server then ends the process tree of each VM. A host that ends the server's
+  process instead leaves the VMs running.
 
 ## Hosts not told of tool changes
 
