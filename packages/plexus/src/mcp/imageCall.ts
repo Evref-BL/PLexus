@@ -5,14 +5,16 @@
  */
 import { SUBSCRIPTION_ID_META_KEY, type JSONRPCMessage, type ServerContext, type Tool } from "@modelcontextprotocol/server";
 
+const howToCall =
+  "With image alone, lists the image's tools; with tool too, says what arguments that tool takes; with arguments too, calls it.";
+
 /** Calls a tool of a running image, or says which it has and what one takes. */
 export const imageCallTool: Tool = {
   name: "image_call",
   title: "Call Image Tool",
   // What the image's tool does is its own: the call can be to one that destroys.
   annotations: { destructiveHint: true },
-  description:
-    "Call a tool of a running image. This session's tool list does not change when an image starts, so its tools are listed and called here. With image alone, lists the image's tools; with tool too, says what arguments that tool takes; with arguments too, calls it.",
+  description: `Call a tool of a running image. This session's tool list does not change when an image starts, so its tools are listed and called here. ${howToCall}`,
   inputSchema: {
     type: "object",
     properties: {
@@ -23,6 +25,12 @@ export const imageCallTool: Tool = {
     required: ["image"],
     additionalProperties: false,
   },
+};
+
+/** The same, for a host listed the images' tools, while the images define one differently. */
+export const imageCallBesideTools: Tool = {
+  ...imageCallTool,
+  description: `Call a tool of a running image. The running images define some tools differently, so what a tool of one image does and takes is said here. ${howToCall}`,
 };
 
 /**

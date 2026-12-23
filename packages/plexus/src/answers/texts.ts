@@ -456,6 +456,11 @@ export function toolsNotListed(name: string): string {
   return `This session does not list its tools: image_call with image: "${name}" lists them and calls them.`;
 }
 
+/** What a listed tool says first when the running images do not all define it alike. */
+export function definedDifferently(): string {
+  return "The running images define this tool differently, and one of them describes it below: image_call, given image and tool only, says what another image's does and takes.";
+}
+
 // `image_call`, when it calls no tool.
 
 export function imageToolsListed(name: string, count: number): string {

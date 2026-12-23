@@ -416,9 +416,10 @@ describe("plexus mcp", () => {
     });
 
     const { tools } = await client.listTools();
-    expect(tools.map((each) => each.name)).toEqual([...imageToolNames, "eval", "class_search"]);
+    // The two define eval differently: image_call says what each takes.
+    expect(tools.map((each) => each.name)).toEqual([...imageToolNames, "image_call", "eval", "class_search"]);
     const evaluate = tools.find((each) => each.name === "eval")!;
-    expect(Object.keys(evaluate.inputSchema.properties ?? {})).toEqual(["code", "image"]);
+    expect(Object.keys(evaluate.inputSchema.properties ?? {})).toEqual(["code", "source", "image"]);
     expect(evaluate.inputSchema.required).toEqual(["image"]);
     expect(tools.find((each) => each.name === "image_list")?.description).not.toContain("in the image");
   });
@@ -1952,7 +1953,7 @@ describe("plexus mcp for a host that is not told when its tools change", () => {
   });
 
   /** A server that learns its project, and two sessions of its host, each in a project of its own. */
-  function servingTwoSessions() {
+  function servingTwoSessions(extra: Partial<PlexusMcpServerOptions> = {}) {
     const sessions = ["Shop", "Blog"].map((name, index) => {
       const directory = projectDirectory(name);
       fs.mkdirSync(directory);
@@ -1969,6 +1970,7 @@ describe("plexus mcp for a host that is not told when its tools change", () => {
     const served = serving({
       images: undefined,
       imagesIn: (scope) => (scope === scopeOfProject(shop.directory) ? shop : blog).images,
+      ...extra,
     });
     const tools = async () => (await served.ask("tools/list")).result.tools as Tool[];
     return { ...served, sessions, shop, blog, tools };
@@ -2023,6 +2025,71 @@ describe("plexus mcp for a host that is not told when its tools change", () => {
     await call("save", { image: "probe" }, shop.meta);
     await call("save", { image: "probe" }, blog.meta);
     expect(forwarded.map(({ endpoint }) => endpoint.url)).toEqual(["http://127.0.0.1:7001/", "http://127.0.0.1:7002/"]);
+  });
+
+  it("lists a tool the sessions' images define differently as it is true of each, with image_call to tell them apart", async () => {
+    const takes = (name: string, annotations: Tool["annotations"]): Tool => {
+      const sync = tool("sync", { [name]: { type: "string" } }, [name]);
+      return { ...sync, inputSchema: { ...sync.inputSchema, additionalProperties: false }, annotations };
+    };
+    const { sessions, blog, tools, call, ask } = servingTwoSessions({
+      listTools: async ({ url }) => [
+        url.includes("7001") ? takes("oldName", { readOnlyHint: true }) : takes("newName", { destructiveHint: true }),
+      ],
+    });
+    void ask("subscriptions/listen", { notifications: { toolsListChanged: true } });
+    for (const { directory, meta } of sessions) {
+      await call("image_create", { image: "probe", project: directory }, meta);
+    }
+
+    const listed = await tools();
+    expect(listed.map((each) => each.name)).toEqual([...imageToolNames, "image_call", "sync"]);
+    const sync = listed.at(-1)!;
+    expect(sync.description).toContain(texts.definedDifferently());
+    expect(Object.keys(sync.inputSchema.properties ?? {})).toEqual(["oldName", "newName", "image"]);
+    expect(sync.inputSchema.required).toEqual(["image"]);
+    expect(sync.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+    // Each session is told what its own image's takes.
+    const taken = await said(call("image_call", { image: "probe", tool: "sync" }, blog.meta));
+    expect(taken).toContain('"required":["newName"]');
+  });
+
+  it("asks an image for its tools once, and hears it once, however many sessions work in its project", async () => {
+    const heard: Array<() => void> = [];
+    const asked: string[] = [];
+    const { shop, blog, tools, call, ask, told } = servingTwoSessions({
+      listTools: async ({ url }) => {
+        asked.push(url);
+        return [tool("save")];
+      },
+      listen: (_endpoint, toolsChanged) => {
+        heard.push(toolsChanged);
+        return { closed: new Promise(() => undefined), close: () => undefined };
+      },
+    });
+    void ask("subscriptions/listen", { notifications: { toolsListChanged: true } });
+    await call("image_create", { image: "probe", project: shop.directory }, shop.meta);
+    for (const session of ["second", "third", "fourth"]) {
+      await call("image_list", { project: shop.directory }, { threadId: session });
+    }
+    await call("image_create", { image: "probe", project: blog.directory }, blog.meta);
+
+    asked.length = 0;
+    expect((await tools()).at(-1)?.inputSchema.required).toEqual(["image"]);
+    expect(asked).toEqual(["http://127.0.0.1:7001/", "http://127.0.0.1:7002/"]);
+    expect(heard).toHaveLength(2);
+
+    // What the image listed is known to every session there, until it says its tools changed.
+    await call("save", { image: "probe" }, { threadId: "second" });
+    expect(asked).toHaveLength(2);
+    told.length = 0;
+    heard[0]();
+    await vi.waitFor(() => expect(told).toEqual(["notifications/tools/list_changed"]));
+    await call("save", { image: "probe" }, { threadId: "third" });
+    expect(asked).toHaveLength(3);
+    // As long again as the server gathers changes: no other notice comes.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(told).toEqual(["notifications/tools/list_changed"]);
   });
 
   it("keeps the sessions' projects apart when the host stops listening for tool changes", async () => {

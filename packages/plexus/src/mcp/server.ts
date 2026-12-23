@@ -54,8 +54,9 @@ import type { CallEnd, SessionUse } from "../images/sessions.js";
 import { plexusVersion } from "../version.js";
 import { checkoutHolding } from "./checkout.js";
 import { calledSessionId, SessionUses, type SessionCall } from "./hostSession.js";
-import { imageCallTool, ToolChangeSubscriptions } from "./imageCall.js";
+import { imageCallBesideTools, imageCallTool, ToolChangeSubscriptions } from "./imageCall.js";
 import type { refusalCodes } from "./refusalCodes.js";
+import { definedDifferently, sharedTool } from "./sharedTools.js";
 
 /**
  * What the server asks of `Images`. The methods it alone uses are internal,
@@ -676,6 +677,16 @@ class ToolChangeStreams {
   }
 }
 
+/**
+ * What a server knows of the images of one project, and the streams it hears
+ * them on: one for all the sessions that work there, so that an image is
+ * asked once, and heard once, however many they are.
+ */
+interface ProjectImages {
+  listings: Listings;
+  streams: ToolChangeStreams;
+}
+
 /** A working session, and the calls it holds. */
 interface WorkingSession {
   id: string;
@@ -872,8 +883,8 @@ interface ServerParts {
   host: Host;
   listToolsOf: ListToolsOf;
   callToolOn: NonNullable<PlexusMcpServerOptions["callTool"]>;
-  listings: Listings;
-  streams: ToolChangeStreams;
+  /** What is known of the images of the project served, as it is now. */
+  known: () => ProjectImages;
   sessions: WorkingSessions;
   project: ProjectLearning;
   uses: SessionUses;
@@ -920,22 +931,25 @@ export function createPlexusMcpServer(
   // The forwarding answers what the image sent, which is what the protocol says.
   const listToolsOf: ListToolsOf =
     options.listTools ?? ((endpoint, listing) => listTools(endpoint, listing) as Promise<Tool[]>);
-  /** The parts that are one project's own. */
-  const projectParts = (served: Served, launches: Launches) => {
-    const listings = new Listings(listToolsOf, host);
-    return {
-      served,
-      launches,
-      listings,
-      streams: new ToolChangeStreams(
-        options.listen ?? ((endpoint, changed, listening) => listenForToolChanges(endpoint.url, changed, listening)),
-        host,
-        listings,
-        toolListChanged,
-      ),
-      project: new ProjectLearning(learning, served, options.imagesIn, server, toolListChanged),
-    };
+  // By scope, under none until a project is known.
+  const knownByScope = new Map<string | undefined, ProjectImages>();
+  const knownIn = (scope: string | undefined): ProjectImages => {
+    let known = knownByScope.get(scope);
+    if (known === undefined) {
+      const listings = new Listings(listToolsOf, host);
+      const listen = options.listen ?? ((endpoint, changed, listening) => listenForToolChanges(endpoint.url, changed, listening));
+      known = { listings, streams: new ToolChangeStreams(listen, host, listings, toolListChanged) };
+      knownByScope.set(scope, known);
+    }
+    return known;
   };
+  /** The parts that are one session's own. */
+  const projectParts = (served: Served, launches: Launches) => ({
+    served,
+    launches,
+    known: () => knownIn(served.current?.scope),
+    project: new ProjectLearning(learning, served, options.imagesIn, server, toolListChanged),
+  });
   const partsBySession = new Map<string, ServerParts>();
   /**
    * A host of the 2026-07-28 revision may share one connection between
@@ -1016,7 +1030,7 @@ export function createPlexusMcpServer(
 
   const closing = server.onclose;
   server.onclose = () => {
-    for (const { streams } of [parts, ...partsBySession.values()]) {
+    for (const { streams } of knownByScope.values()) {
       streams.close();
     }
     parts.uses.end();
@@ -1067,7 +1081,7 @@ function declaredArguments(parts: ServerParts, name: string, image: string | und
     // A server learning its project takes it from any image tool's call.
     return new Set([...Object.keys(own.inputSchema.properties ?? {}), ...(parts.project.learning ? ["project"] : [])]);
   }
-  const schemas = parts.listings.schemas;
+  const { schemas } = parts.known().listings;
   const listing = image === undefined ? undefined : schemas.get(image);
   const listed = image === undefined ? [...schemas.values()] : listing === undefined ? [] : [listing];
   if (listed.length === 0) {
@@ -1191,49 +1205,59 @@ async function listedOnceSaved(parts: ServerParts, endpoint: Endpoint): Promise<
 }
 
 /**
- * The tools the host is listed: the server's own, with `image_call` when it
- * is not `told` that an image's come and go, and those of the images running
- * in each project given.
+ * The tools the host is listed: the server's own, and those of the images
+ * running in the project of each session given. `image_call` is with them
+ * when the host is not `told` that an image's come and go, or when the images
+ * define one differently, since a listing holds one definition for a name.
  */
-async function listAll(projects: ServerParts[], asksProject: boolean, told: boolean): Promise<{ tools: Tool[] }> {
-  const ownTools = told ? projects[0].ownTools : [...projects[0].ownTools, imageCallTool];
-  const listed = (await Promise.all(projects.map(listImages))).flat();
-  const forwarded = new Map<string, Tool>();
-  // Two sessions in one project find the same images.
-  const running = new Set(listed.map(({ url }) => url)).size;
-  for (const tool of listed.flatMap(({ tools }) => tools)) {
-    if (!ownToolNames.has(tool.name) && !forwarded.has(tool.name)) {
-      forwarded.set(tool.name, withImageArgument(tool, running));
+async function listAll(sessions: ServerParts[], asksProject: boolean, told: boolean): Promise<{ tools: Tool[] }> {
+  const projects = new Map(sessions.map((parts) => [parts.known(), parts])).values();
+  const listed = (await Promise.all([...projects].map(listImages))).flat();
+  const byName = new Map<string, Tool[]>();
+  for (const tool of listed.flat()) {
+    if (!ownToolNames.has(tool.name)) {
+      byName.set(tool.name, [...(byName.get(tool.name) ?? []), tool]);
     }
   }
-  return { tools: [...(asksProject ? askingForProject(ownTools) : ownTools), ...forwarded.values()] };
+  const forwarded = [...byName.values()];
+  const ownTools = [
+    ...sessions[0].ownTools,
+    ...(!told ? [imageCallTool] : forwarded.some(definedDifferently) ? [imageCallBesideTools] : []),
+  ];
+  return {
+    tools: [
+      ...(asksProject ? askingForProject(ownTools) : ownTools),
+      ...forwarded.map((tools) => withImageArgument(sharedTool(tools), listed.length)),
+    ],
+  };
 }
 
 /**
  * The tools each running image of the project lists, none for one that cannot
  * list them now, kept as its listings; and a stream opened to each that did.
  */
-async function listImages(parts: ServerParts): Promise<Array<{ url: string; tools: Tool[] }>> {
+async function listImages(parts: ServerParts): Promise<Tool[][]> {
   // Until the server knows its project, no image is its own.
   const images = parts.served.current?.images;
   if (images === undefined) {
     return [];
   }
+  const { listings, streams } = parts.known();
   const running = answering(await images.list().catch(() => []));
-  const listings = await Promise.allSettled(running.map((image) => listedOnceSaved(parts, image.endpoint)));
+  const answered = await Promise.allSettled(running.map((image) => listedOnceSaved(parts, image.endpoint)));
   const schemas: ListedSchemas = new Map();
-  parts.streams.stopHearing(new Set(running.map((image) => image.name)));
+  streams.stopHearing(new Set(running.map((image) => image.name)));
   const listed = running.map(({ name, endpoint }, index) => {
-    const listing = listings[index];
+    const answer = answered[index];
     // An image that cannot list its tools now leaves the others listed.
-    if (listing.status !== "fulfilled") {
-      return { url: endpoint.url, tools: [] };
+    if (answer.status !== "fulfilled") {
+      return [];
     }
-    parts.streams.hear(name, endpoint);
-    schemas.set(name, new Map(listing.value.map((tool) => [tool.name, tool.inputSchema])));
-    return { url: endpoint.url, tools: listing.value };
+    streams.hear(name, endpoint);
+    schemas.set(name, new Map(answer.value.map((tool) => [tool.name, tool.inputSchema])));
+    return answer.value;
   });
-  parts.listings.schemas = schemas;
+  listings.schemas = schemas;
   return listed;
 }
 
@@ -1298,9 +1322,10 @@ async function answerCall(
       ...did,
     });
   if (imageTool === undefined) {
+    const { listings } = parts.known();
     const callOn = async (endpoint: Endpoint, image: string, forwarded: Record<string, unknown>) => {
-      const listing = parts.listings.learn(image, endpoint);
-      const inputSchema = parts.listings.schemas.get(image)?.get(name);
+      const listing = listings.learn(image, endpoint);
+      const inputSchema = listings.schemas.get(image)?.get(name);
       try {
         const taken = parts.project.forImageTool(forwarded, inputSchema);
         if ("refusal" in taken) {
@@ -1324,7 +1349,7 @@ async function answerCall(
     const listToolsAt =
       parts.options.listTools ??
       ((endpoint: Endpoint) => listTools(endpoint, { timeoutMs: answers.listingWaitMs, ...forHost(parts.host) }) as Promise<Tool[]>);
-    return forward(images, callOn, listToolsAt, name, args, (image) => parts.listings.toolsOf(image));
+    return forward(images, callOn, listToolsAt, name, args, (image) => listings.toolsOf(image));
   }
   const given = answers.lenientArguments(imageTool, args);
   const refusal = answers.checkArguments(imageTool, given);
@@ -1384,7 +1409,7 @@ async function describeImageTools(
     const answer = await answers.callFailed(target.name, "tools/list", error, async () => (await images.list(target.name))[0]);
     return { result: answer === undefined ? failure(error) : text(answers.render(answer), true), image: target.name };
   }
-  parts.listings.schemas.set(target.name, new Map(tools.map((each) => [each.name, each.inputSchema])));
+  parts.known().listings.schemas.set(target.name, new Map(tools.map((each) => [each.name, each.inputSchema])));
   if (tool === undefined) {
     return { result: text(answers.render(answers.imageToolsListed(target.name, tools))), image: target.name };
   }
