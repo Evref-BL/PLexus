@@ -20,6 +20,7 @@ import { startScript } from "./scripts.js";
 import {
   errorCode,
   existingImage,
+  imageIdentity,
   isPidAlive,
   noSuchImage,
   readProperties,
@@ -105,7 +106,12 @@ export async function start(
     // leave running unseen.
     const launched = launchedPid(launch);
     if (launched !== undefined) {
-      options.onLaunch?.(launched);
+      options.onLaunch?.({
+        ...context.launcher().startedVm(launched),
+        pid: launched,
+        disposable: readProperties(files.created)?.disposable === "true",
+        imageIdentity: imageIdentity(files) ?? "",
+      });
     }
     const killOnFailure = (pids: readonly number[]) =>
       killVms(context, [

@@ -24,6 +24,8 @@ import path from "node:path";
  * - `serve`: answers MCP over HTTP, writes its endpoint as an image's start
  *   does, and quits once asked to evaluate a quit;
  * - `deaf`: the same, but never answers a tool call;
+ * - `parent`: serves, and starts a process that ignores the request to stop;
+ * - `immovable`: the same, the VM ignoring the request to stop too;
  * - anything else: exits with 0.
  *
  * A VM that starts a process writes its own pid to `vm.pid` beside the
@@ -53,7 +55,7 @@ export function installFakeVm(vmDirectory: string, options: { headless?: boolean
   return vm;
 }
 
-export type FakeVmBehaviour = "serve" | "deaf" | "hang" | "daemon";
+export type FakeVmBehaviour = "serve" | "deaf" | "hang" | "daemon" | "parent" | "immovable";
 
 /** Writes the image file the fake VM runs. */
 export function writeFakeImage(imagePath: string, behaviour?: FakeVmBehaviour): void {
@@ -129,7 +131,9 @@ function fakeVmProgram(behaviour: FakeVmBehaviour | undefined): string {
     process.on("SIGTERM", () => setTimeout(() => process.exit(0), 100));
     startChild(false, daemon);
     runOn();
-  } else if (behaviour === "serve" || behaviour === "deaf") {
+  } else if (["serve", "deaf", "parent", "immovable"].includes(behaviour)) {
+    if (behaviour === "immovable") process.on("SIGTERM", () => undefined);
+    if (behaviour === "parent" || behaviour === "immovable") startChild(true);
     const server = http.createServer((request, response) => {
       let body = "";
       request.on("data", (chunk) => (body += chunk));

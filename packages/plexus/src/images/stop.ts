@@ -4,7 +4,7 @@ import { PlexusError } from "../errors.js";
 import { evaluationTool } from "../forward/index.js";
 import { isForwardError } from "../forward/jsonRpc.js";
 import type { LauncherProcess } from "../launcher/port.js";
-import type { Endpoint, ImageToolResult, StopOptions, StopResult } from "../types.js";
+import type { Endpoint, ImageToolResult, LaunchedVm, StopOptions, StopResult } from "../types.js";
 import type { ImagesContext } from "./context.js";
 import { buildingState } from "./claims.js";
 import { stillBuilding } from "./create.js";
@@ -59,6 +59,9 @@ export async function stop(
   name: string,
   options: StopOptions = {},
 ): Promise<StopResult> {
+  if (options.launched !== undefined) {
+    return stopLaunched(context, name, options.launched, options.kill);
+  }
   const files = imageFiles(context, name);
   if (!exists(files.dir)) {
     throw noSuchImage(files);
@@ -83,6 +86,24 @@ export async function stop(
   }
   const stopped = { name, ...(await quitOrKill(context, files, processes, pids, options.kill)) };
   return disposable ? deleted(context, name, stopped) : stopped;
+}
+
+/**
+ * Stops the VM a start of this process launched on a disposable image, and
+ * deletes the image. The VM is killed first, by its own pid: the process
+ * list, which a loaded machine is slow to give, only says whether another VM
+ * runs the image, which then stays.
+ */
+async function stopLaunched(
+  context: ImagesContext,
+  name: string,
+  vm: LaunchedVm,
+  grace: Partial<KillGrace> = {},
+): Promise<StopResult> {
+  const killed = vm.runs() ? [vm.pid] : [];
+  await vm.end(grace);
+  await deleteImage(context, name, vm.imageIdentity);
+  return { name, killed, deleted: true };
 }
 
 /** A stop of a disposable image, which deletes it once its VMs are gone. */

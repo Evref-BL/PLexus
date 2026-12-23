@@ -438,6 +438,11 @@ export function createdNotStarted(name: string, reason: string): string {
   return `Created image ${name}, but it did not start (image_start tries again): ${reason}`;
 }
 
+/** Refused as the server closes: nothing would stop what it launched. */
+export function serverClosing(name: string): string {
+  return `Image ${name} was not started: plexus mcp is closing.`;
+}
+
 export function started(name: string, how: { interactive?: boolean; everyStart?: string }): string {
   const clauses = [
     ...(how.interactive ? ["its window open"] : []),

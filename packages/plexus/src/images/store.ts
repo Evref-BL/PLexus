@@ -163,6 +163,20 @@ export function readFirstLine(file: string): string | undefined {
   }
 }
 
+/**
+ * What tells the image from another made under its name once it was deleted:
+ * its directory's inode, which the system may give again, and what its create
+ * recorded, the time among it. Undefined for an image that is not there.
+ */
+export function imageIdentity(files: ImageFiles): string | undefined {
+  try {
+    const { dev, ino } = fs.statSync(files.dir, { bigint: true });
+    return `${dev}:${ino}:${exists(files.created) ? fs.readFileSync(files.created, "utf8") : ""}`;
+  } catch {
+    return undefined;
+  }
+}
+
 export type McpSource = NonNullable<ImageInfo["mcp"]>;
 
 export function writeCreated(

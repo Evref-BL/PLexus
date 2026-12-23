@@ -5,20 +5,26 @@ import { buildingState } from "./claims.js";
 import { stillBuilding } from "./create.js";
 import { hostProcesses, vmsOn } from "./processes.js";
 import { beingStarted, launchLockState } from "./start.js";
-import { exists, imageFiles, noSuchImage, removeDirectory, type ImageFiles } from "./store.js";
+import { exists, imageFiles, imageIdentity, noSuchImage, removeDirectory, type ImageFiles } from "./store.js";
 
 /**
  * Remove the image's directory, complete or not, unless a VM runs it, or a
  * create or a start is still working on it, and then the logs of its
  * starts. An image whose create ended before it was done is removed like
- * any other.
+ * any other. Given `identity`, it removes only the image it tells: another
+ * made since under the name is not the one asked for.
  */
 export async function deleteImage(
   context: ImagesContext,
   name: string,
+  identity?: string,
 ): Promise<{ name: string }> {
   const files = imageFiles(context, name);
   if (!exists(files.dir)) {
+    throw noSuchImage(files);
+  }
+  const notAsked = () => identity !== undefined && imageIdentity(files) !== identity;
+  if (notAsked()) {
     throw noSuchImage(files);
   }
   const building = buildingState(context, files);
@@ -32,6 +38,10 @@ export async function deleteImage(
   const lock = launchLockState(context, files);
   if (lock.state === "held") {
     throw beingStarted(files, lock.holder);
+  }
+  // Again: the process list takes a while on a loaded machine.
+  if (notAsked()) {
+    throw noSuchImage(files);
   }
   await removeDirectory(context.home, files.dir);
   await deleteLaunchLogs(context, files);

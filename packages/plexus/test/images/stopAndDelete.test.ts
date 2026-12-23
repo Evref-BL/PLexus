@@ -8,9 +8,10 @@ import { imagesContext } from "../../src/images/context.js";
 import { deleteImage } from "../../src/images/delete.js";
 import { list } from "../../src/images/list.js";
 import { buildPrefix } from "../../src/images/names.js";
+import { start } from "../../src/images/start.js";
 import { stop } from "../../src/images/stop.js";
 import { ownerOf, removeDirectory } from "../../src/images/store.js";
-import type { ImageToolResult } from "../../src/types.js";
+import type { ImageToolResult, LaunchedVm } from "../../src/types.js";
 import {
   failed,
   FakeLauncher,
@@ -106,6 +107,64 @@ describe("stop", () => {
     fs.writeFileSync(path.join(stopped, "plexus", "created.properties"), "disposable=true\n");
     expect(await stop(context, "idle")).toEqual({ name: "idle", killed: [], deleted: true });
     expect(fs.existsSync(stopped)).toBe(false);
+  });
+
+  describe("of the VM a start launched", () => {
+    /** A disposable image started, and what its start told of its VM. */
+    async function started() {
+      const made = setup();
+      const disposable = () => {
+        fs.mkdirSync(path.join(made.dir, "plexus"), { recursive: true });
+        fs.writeFileSync(path.join(made.dir, "plexus", "created.properties"), `disposable=true\ncreated=${Math.random()}\n`);
+      };
+      disposable();
+      let launched: LaunchedVm | undefined;
+      await start(made.context, "dev", { onLaunch: (vm) => (launched = vm) });
+      return { ...made, disposable, launched: launched! };
+    }
+
+    it("ends it without a look at the process list, then deletes the image", async () => {
+      const { launcher, dir, context, launched } = await started();
+      expect(launched.disposable).toBe(true);
+      launcher.calls.length = 0;
+
+      expect(await stop(context, "dev", { launched })).toEqual({ name: "dev", killed: [launched.pid], deleted: true });
+      expect(launcher.calls.map(({ method }) => method).slice(0, 2)).toEqual(["killProcess", "listProcesses"]);
+      expect(fs.existsSync(dir)).toBe(false);
+    });
+
+    it("leaves an image another made under the name since, also while it looks", async () => {
+      const { launcher, dir, imagePath, context, disposable, launched } = await started();
+      const replace = () => {
+        fs.rmSync(dir, { recursive: true });
+        writeLauncherImage(dir, "dev");
+        disposable();
+      };
+      const listProcesses = launcher.listProcesses.bind(launcher);
+      launcher.listProcesses = async () => {
+        const answer = await listProcesses();
+        replace();
+        return answer;
+      };
+      await expect(stop(context, "dev", { launched })).rejects.toMatchObject({ code: "no-such-image" });
+      expect(fs.existsSync(imagePath)).toBe(true);
+
+      launcher.listProcesses = listProcesses;
+      const theirs = launcher.run(imagePath);
+      await expect(stop(context, "dev", { launched })).rejects.toMatchObject({ code: "no-such-image" });
+      expect(launcher.processes).toEqual([theirs]);
+      expect(fs.existsSync(imagePath)).toBe(true);
+    });
+
+    it("leaves the image to another VM that runs it since", async () => {
+      const { launcher, imagePath, context, launched } = await started();
+      launched.killNow();
+      const theirs = launcher.run(imagePath);
+
+      await expect(stop(context, "dev", { launched })).rejects.toMatchObject({ code: "image-running" });
+      expect(launcher.processes).toEqual([theirs]);
+      expect(fs.existsSync(imagePath)).toBe(true);
+    });
   });
 
   it("refuses to save a disposable image, and leaves it as it was", async () => {

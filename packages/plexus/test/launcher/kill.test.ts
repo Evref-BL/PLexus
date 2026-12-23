@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { endTree, killTreeNow } from "../../src/launcher/kill.js";
+import { endTree, killTreeNow, StartedVms } from "../../src/launcher/kill.js";
 import { tempHome } from "../support/fakeLauncher.js";
 import { childPid, isAlive, writeFakeImage } from "../support/fakeVm.js";
 
@@ -52,4 +52,52 @@ describe("a kill", () => {
       expect([isAlive(vm.pid!), isAlive(daemon)]).toEqual([false, false]);
     },
   );
+});
+
+describe("the VMs a process started", () => {
+  /** A detached VM that started a process deaf to the request to stop. */
+  async function startedVm(vms: StartedVms) {
+    const imagePath = path.join(tempHome(), "dev", "dev.image");
+    writeFakeImage(imagePath, "parent");
+    const vm = spawn(process.execPath, [imagePath], { detached: true, stdio: "ignore" });
+    const pid = vm.pid!;
+    leftovers.push(pid);
+    vms.started(pid);
+    const ended = new Promise<void>((resolve) => vm.once("exit", () => resolve(vms.ended(pid))));
+    await vi.waitFor(() => expect(childPid(imagePath)).toBeDefined(), { timeout: 5_000, interval: 20 });
+    const child = childPid(imagePath)!;
+    leftovers.push(child);
+    return { pid, child, ended };
+  }
+
+  it.skipIf(process.platform === "win32")("are killed outright with what outlived them", async () => {
+    const vms = new StartedVms();
+    const { pid, child, ended } = await startedVm(vms);
+    process.kill(pid, "SIGTERM");
+    await ended;
+    expect(vms.runs(pid)).toBe(false);
+    expect(isAlive(child)).toBe(true);
+
+    vms.killNow(pid);
+    await vi.waitFor(() => expect(isAlive(child)).toBe(false), { timeout: 2_000, interval: 20 });
+  });
+
+  it("are never taken for another process that got a pid since", async () => {
+    const vms = new StartedVms();
+    const { pid } = await startedVm(vms);
+    const kill = vi.spyOn(process, "kill");
+    try {
+      // Told it ended, with nothing left: whatever has the pid now is another's.
+      kill.mockImplementationOnce(() => {
+        throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+      });
+      vms.ended(pid);
+      vms.killNow(pid);
+      await vms.end(pid, {});
+    } finally {
+      kill.mockRestore();
+    }
+    expect(isAlive(pid)).toBe(true);
+    await endTree(pid, { killGraceMs: 500, groupGraceMs: 100 });
+  });
 });

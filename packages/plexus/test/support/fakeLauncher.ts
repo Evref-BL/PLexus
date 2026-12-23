@@ -14,7 +14,7 @@ import type {
   StartImageInput,
   StartImageResult,
 } from "../../src/launcher/models.js";
-import type { LauncherPort } from "../../src/launcher/port.js";
+import type { LauncherPort, StartedVm } from "../../src/launcher/port.js";
 import type { KillGrace } from "../../src/launcher/kill.js";
 
 const tempDirs: string[] = [];
@@ -161,6 +161,15 @@ export class FakeLauncher implements LauncherPort {
       this.processes = this.processes.filter((vm) => vm.pid !== input.pid);
     }
     return ok();
+  }
+
+  startedVm(pid: number): StartedVm {
+    const runs = () => this.processes.some((vm) => vm.pid === pid);
+    return {
+      runs,
+      end: async (grace) => void (runs() && (await this.killProcess({ pid, grace }))),
+      killNow: () => (this.processes = this.processes.filter((vm) => vm.pid !== pid)),
+    };
   }
 
   async catalog(input?: { refresh?: boolean }): Promise<LauncherResult<Catalog>> {

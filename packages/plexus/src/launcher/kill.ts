@@ -88,6 +88,53 @@ export async function endTree(pid: number, grace: Partial<KillGrace> = {}): Prom
   }
 }
 
+/**
+ * The VMs this process started, and those that ended and left something they
+ * started running. The system gives no other process the pid of one until
+ * this process heard that it ended, nor of a group while the group runs: what
+ * is killed here is what was started here, whatever took a pid since.
+ */
+export class StartedVms {
+  private readonly pids = new Map<number, "runs" | "left its group">();
+
+  started(pid: number): void {
+    this.pids.set(pid, "runs");
+  }
+
+  /** The VM ended, as the system just told this process. */
+  ended(pid: number): void {
+    if (process.platform !== "win32" && groupRuns(pid)) {
+      this.pids.set(pid, "left its group");
+    } else {
+      this.pids.delete(pid);
+    }
+  }
+
+  runs(pid: number): boolean {
+    return this.pids.get(pid) === "runs";
+  }
+
+  /** Whether the VM, or what it started, still runs. */
+  private isLeft(pid: number): boolean {
+    // Alive again, the pid is another process's: the group had ended.
+    return this.runs(pid) || (this.pids.has(pid) && !isPidAlive(pid) && groupRuns(pid));
+  }
+
+  /** Ends what is left of the VM as `endTree` does. */
+  async end(pid: number, grace: Partial<KillGrace>): Promise<void> {
+    if (this.isLeft(pid)) {
+      await endTree(pid, grace);
+    }
+  }
+
+  /** Kills what is left of the VM outright, at once and synchronously. */
+  killNow(pid: number): void {
+    if (this.isLeft(pid)) {
+      killTreeNow(pid);
+    }
+  }
+}
+
 function refuseNonVm(pid: number): void {
   if (!isVmPid(pid)) {
     throw Object.assign(new Error(`${String(pid)} is not the pid of a VM.`), { code: "EINVAL" });
