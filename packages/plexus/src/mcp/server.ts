@@ -627,6 +627,8 @@ class ToolChangeStreams {
 interface ProjectImages {
   listings: Listings;
   streams: ToolChangeStreams;
+  /** The tools each running image listed the last time one did, which stay listed while none does. */
+  lastListed: Tool[][];
 }
 
 /** A working session, and the calls it holds. */
@@ -879,7 +881,7 @@ export function createPlexusMcpServer(
     if (known === undefined) {
       const listings = new Listings(listToolsOf, host);
       const listen = options.listen ?? ((endpoint, changed, listening) => listenForToolChanges(endpoint.url, changed, listening));
-      known = { listings, streams: new ToolChangeStreams(listen, host, listings, toolListChanged) };
+      known = { listings, streams: new ToolChangeStreams(listen, host, listings, toolListChanged), lastListed: [] };
       knownByScope.set(scope, known);
     }
     return known;
@@ -1145,9 +1147,10 @@ async function listedOnceSaved(parts: ServerParts, endpoint: Endpoint): Promise<
 
 /**
  * The tools the host is listed: the server's own, and those of the images
- * running in the project of each session given. `image_call` is with them
- * when the host is not `told` that an image's come and go, or when the images
- * define one differently, since a listing holds one definition for a name.
+ * running, or that last ran, in the project of each session given.
+ * `image_call` is with them when the host is not `told` that an image's come
+ * and go, or when the images define one differently, since a listing holds
+ * one definition for a name.
  */
 async function listAll(sessions: ServerParts[], asksProject: boolean, told: boolean): Promise<{ tools: Tool[] }> {
   const projects = new Map(sessions.map((parts) => [parts.known(), parts])).values();
@@ -1174,6 +1177,10 @@ async function listAll(sessions: ServerParts[], asksProject: boolean, told: bool
 /**
  * The tools each running image of the project lists, none for one that cannot
  * list them now, kept as its listings; and a stream opened to each that did.
+ * When no image lists any, as when the last one stopped, the answer is the
+ * one before: a host told that these tools went tells its agent so in words
+ * that can cover the server's own, and answers a call to one itself, where
+ * this server would say to start the image.
  */
 async function listImages(parts: ServerParts): Promise<Tool[][]> {
   // Until the server knows its project, no image is its own.
@@ -1181,7 +1188,8 @@ async function listImages(parts: ServerParts): Promise<Tool[][]> {
   if (images === undefined) {
     return [];
   }
-  const { listings, streams } = parts.known();
+  const known = parts.known();
+  const { listings, streams } = known;
   const running = answering(await images.list().catch(() => []));
   const answered = await Promise.allSettled(running.map((image) => listedOnceSaved(parts, image.endpoint)));
   const schemas: ListedSchemas = new Map();
@@ -1197,7 +1205,10 @@ async function listImages(parts: ServerParts): Promise<Tool[][]> {
     return answer.value;
   });
   listings.schemas = schemas;
-  return listed;
+  if (schemas.size > 0) {
+    known.lastListed = listed;
+  }
+  return known.lastListed;
 }
 
 /**

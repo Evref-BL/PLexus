@@ -55,6 +55,9 @@ changed; an image started or stopped elsewhere is seen at the next listing.
 The server also listens to each running image its listing finds, on a
 `subscriptions/listen` stream, and tells the host its tool list changed when
 the image says its own tools did, as a load into the image can make them.
+Once no image runs, because the last one stopped, died or was deleted, the
+tools it listed stay listed, until an image that starts lists its own. A call to
+one is refused, and the refusal says to start or create an image.
 Sessions that work in one project share what the server knows of its images:
 an image is asked for its tools once at each listing, and has one stream.
 

@@ -756,6 +756,51 @@ describe("plexus mcp", () => {
     );
   });
 
+  it("keeps the tools of the last images that ran listed as they were while none runs, and a call to one says to start an image", async () => {
+    const tools: Record<string, Tool[]> = {
+      "http://127.0.0.1:7001/": [tool("class_search", { name: { type: "string" } }, ["name"]), tool("save")],
+      "http://127.0.0.1:7002/": [tool("class_search", { name: { type: "string" } }, ["name"])],
+    };
+    const images = new FakeImages([row("dev"), row("other")]);
+    const { client, call } = await connect(images, tools);
+    const names = async () => (await client.listTools()).tools.map((each) => each.name);
+    expect(await names()).toEqual(imageToolNames);
+
+    images.rows = [row("dev", { port: 7001 }), row("other", { port: 7002 })];
+    expect(await names()).toEqual([...imageToolNames, "class_search", "save"]);
+    // While one runs, the tools are its own.
+    images.rows = [row("dev"), row("other", { port: 7002 })];
+    const running = await client.listTools();
+    expect(running.tools.map((each) => each.name)).toEqual([...imageToolNames, "class_search"]);
+
+    images.rows = [row("dev"), row("other")];
+    expect((await client.listTools()).tools).toEqual(running.tools);
+    expect(textOf(await call("class_search", { name: "Object", image: "other" }))).toBe(
+      "Image other is not running. Start it with image_start; it starts as it was last saved.",
+    );
+    expect(textOf(await call("class_search", { name: "Object" }))).toBe(
+      "No image is running to take class_search. image_start starts dev or other; image_create makes another.",
+    );
+
+    // Deleted for good, and then one whose tools are others.
+    images.rows = [];
+    expect((await client.listTools()).tools).toEqual(running.tools);
+    expect(textOf(await call("class_search", { name: "Object" }))).toBe(
+      "No image is running to take class_search, and there is none: image_create makes one.",
+    );
+    images.rows = [row("new", { port: 7003 })];
+    tools["http://127.0.0.1:7003/"] = [tool("evaluate")];
+    expect(await names()).toEqual([...imageToolNames, "evaluate"]);
+  });
+
+  it("keeps the tools listed while the only image that runs cannot list them", async () => {
+    const tools: Record<string, Tool[] | Error> = { "http://127.0.0.1:7001/": [tool("class_search")] };
+    const { client } = await connect(new FakeImages([row("dev", { port: 7001 })]), tools);
+    const before = await client.listTools();
+    tools["http://127.0.0.1:7001/"] = new Error("timed out");
+    expect((await client.listTools()).tools).toEqual(before.tools);
+  });
+
   it("refuses an image argument that is not a name", async () => {
     const { call, forwarded } = await connect(new FakeImages([row("dev", { port: 7001 })]));
     const result = await call("class_search", { image: 3 });
