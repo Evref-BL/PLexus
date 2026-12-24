@@ -2548,7 +2548,12 @@ describe("plexus mcp telling whose session uses an image", () => {
  * of the 2025 era, declaring `roots` when it is given some, which it answers
  * with. Each scope's images are recorded as the server opens them.
  */
-async function connectLearning(roots?: string[], tools = [tool("class_search")]) {
+async function connectLearning(
+  roots?: string[],
+  tools = [tool("class_search")],
+  extra: Partial<PlexusMcpServerOptions> = {},
+  host = "test",
+) {
   const opened: string[] = [];
   const images = new FakeImages([row("dev", { port: 7001 })]);
   const forwarded: Forwarded[] = [];
@@ -2562,8 +2567,9 @@ async function connectLearning(roots?: string[], tools = [tool("class_search")])
       forwarded.push({ endpoint, name, args, options });
       return { content: [{ type: "text", text: `${name} answered` }] };
     },
+    ...extra,
   });
-  const client = new Client({ name: "test", version: "1.0.0" }, roots === undefined ? {} : { capabilities: { roots: {} } });
+  const client = new Client({ name: host, version: "1.0.0" }, roots === undefined ? {} : { capabilities: { roots: {} } });
   let asked = 0;
   if (roots !== undefined) {
     client.setRequestHandler("roots/list", async () => {
@@ -2624,6 +2630,40 @@ describe("plexus mcp learning its project from the host", () => {
     expect(opened).toEqual([]);
     await call("image_list");
     expect((await client.listTools()).tools.map((each) => each.name)).toEqual([...imageToolNames, "class_search"]);
+  });
+
+  it("lists a session its host resumes, before it knows the project, what the server before listed to it", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "plexus-test-"));
+    try {
+      const project = projectDirectory("HelloWorld");
+      fs.mkdirSync(project);
+      const serve = (session: string, roots?: string[]) =>
+        connectLearning(roots, undefined, { home, env: { CLAUDE_CODE_SESSION_ID: session } }, "claude-code");
+      const names = async ({ client }: { client: Client }) => (await client.listTools()).tools.map((each) => each.name);
+      const all = [...imageToolNames, "class_search"];
+      for (const [session, roots, given] of [
+        ["from calls", undefined, { project }],
+        ["from roots", [pathToFileURL(project).href], {}],
+      ] as const) {
+        const first = await serve(session, roots && [...roots]);
+        expect(await names(first)).toEqual(imageToolNames);
+        await first.call("image_list", given);
+        expect(await names(first)).toEqual(all);
+
+        const next = await serve(session, roots && [...roots]);
+        next.images.rows = [row("dev")];
+        expect(await names(next)).toEqual(all);
+        if (roots === undefined) {
+          expect(textOf(await next.call("class_search", { image: "dev" }))).toBe(texts.noProjectYet());
+        }
+        await next.call("image_list", given);
+        expect(await names(next)).toEqual(all);
+        expect(textOf(await next.call("class_search", { image: "dev" }))).toContain("Start it with image_start");
+      }
+      expect(await names(await serve("another"))).toEqual(imageToolNames);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it("asks for the project when the host names none, and takes it from the call", async () => {

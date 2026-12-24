@@ -16,6 +16,16 @@ import { isRecord } from "../json.js";
 /** How long a record stays that no server writes again. */
 const keptMs = 30 * 24 * 60 * 60_000;
 
+/**
+ * Whose record it is: the session, and the scope the host gave the server,
+ * null when it serves every image. There is no scope for a server that learns
+ * its project from the host, since it is asked for its tools before.
+ */
+export interface RecordKey {
+  session: string;
+  scope?: string | null;
+}
+
 export class ListedBefore {
   /** What this server wrote, by file. */
   private readonly written = new Map<string, string>();
@@ -23,9 +33,9 @@ export class ListedBefore {
   /** The records are in `home`; none are kept without one. */
   constructor(private readonly home: string | undefined) {}
 
-  /** The tools each image listed the last time one did in the session and the scope: none when that is not known. */
-  read(session: string | undefined, scope: string | undefined): Tool[][] {
-    const file = this.fileOf(session, scope);
+  /** The tools each image listed the last time one did: none when that is not known. */
+  read(key: RecordKey | undefined): Tool[][] {
+    const file = this.fileOf(key);
     try {
       const listed: unknown = file === undefined ? [] : JSON.parse(fs.readFileSync(file, "utf8"));
       return Array.isArray(listed) && listed.every((tools) => Array.isArray(tools) && tools.every(isTool)) ? listed : [];
@@ -34,8 +44,8 @@ export class ListedBefore {
     }
   }
 
-  write(session: string | undefined, scope: string | undefined, listed: Tool[][]): void {
-    const file = this.fileOf(session, scope);
+  write(key: RecordKey | undefined, listed: Tool[][]): void {
+    const file = this.fileOf(key);
     const text = JSON.stringify(listed);
     if (file === undefined || this.written.get(file) === text) {
       return;
@@ -56,11 +66,12 @@ export class ListedBefore {
   }
 
   /** An id may hold what a file name cannot, so a hash names the file. */
-  private fileOf(session: string | undefined, scope: string | undefined): string | undefined {
-    if (this.home === undefined || session === undefined) {
+  private fileOf(key: RecordKey | undefined): string | undefined {
+    if (this.home === undefined || key === undefined) {
       return undefined;
     }
-    const hash = crypto.createHash("sha256").update(JSON.stringify([session, scope?.toLowerCase()])).digest("hex");
+    const named = key.scope === undefined ? [key.session] : [key.session, key.scope?.toLowerCase() ?? null];
+    const hash = crypto.createHash("sha256").update(JSON.stringify(named)).digest("hex");
     return path.join(listedRoot(this.home), `${hash.slice(0, 32)}.json`);
   }
 }

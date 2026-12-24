@@ -56,7 +56,7 @@ import { checkoutHolding } from "./checkout.js";
 import { calledSessionId, hostSessionId, SessionUses, type SessionCall } from "./hostSession.js";
 import { imageCallBesideTools, imageCallTool, ToolChangeSubscriptions } from "./imageCall.js";
 import { Launches, settledWithin } from "./launches.js";
-import { ListedBefore } from "./listedBefore.js";
+import { ListedBefore, type RecordKey } from "./listedBefore.js";
 import type { refusalCodes } from "./refusalCodes.js";
 import { definedDifferently, sharedTool } from "./sharedTools.js";
 
@@ -836,8 +836,8 @@ interface ServerParts {
   project: ProjectLearning;
   uses: SessionUses;
   listedBefore: ListedBefore;
-  /** The session the host named as it started this server, if it did. */
-  startedFor: () => string | undefined;
+  /** What tells this server's record from the others: the session the host named as it started it, if it did, and the scope it was given. */
+  recordKey: () => RecordKey | undefined;
   subscriptions: ToolChangeSubscriptions;
   /** Tells the host its tools changed. */
   toolListChanged: () => Promise<void>;
@@ -931,7 +931,11 @@ export function createPlexusMcpServer(
     sessions: new WorkingSessions(options.now ?? Date.now),
     uses: new SessionUses(options.env ?? process.env),
     listedBefore: new ListedBefore(options.home),
-    startedFor: () => hostSessionId(host.current, undefined, options.env ?? process.env),
+    recordKey: () => {
+      const session = hostSessionId(host.current, undefined, options.env ?? process.env);
+      // One that learns its project lists before it knows it.
+      return session === undefined ? undefined : learning ? { session } : { session, scope: options.scope ?? null };
+    },
     subscriptions,
     toolListChanged,
   };
@@ -1177,7 +1181,7 @@ async function listAll(sessions: ServerParts[], asksProject: boolean, told: bool
   }
   const listed = anyLists
     ? running.flatMap((each) => each.listed)
-    : projects.flatMap(([known, parts]) => (known.lastListed ??= parts.listedBefore.read(parts.startedFor(), parts.served.current?.scope)));
+    : projects.flatMap(([known, parts]) => (known.lastListed ??= parts.listedBefore.read(parts.recordKey())));
   const byName = new Map<string, Tool[]>();
   for (const tool of listed.flat()) {
     if (!ownToolNames.has(tool.name)) {
@@ -1225,7 +1229,7 @@ async function listImages(parts: ServerParts): Promise<{ listed: Tool[][]; lists
   });
   listings.schemas = schemas;
   if (schemas.size > 0) {
-    parts.listedBefore.write(parts.startedFor(), parts.served.current?.scope, listed);
+    parts.listedBefore.write(parts.recordKey(), listed);
   }
   return { listed, lists: schemas.size > 0 };
 }
