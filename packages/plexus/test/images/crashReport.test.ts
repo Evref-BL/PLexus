@@ -150,6 +150,26 @@ describe("crashReportSince", () => {
     });
   });
 
+  it("leaves out the frames by which Windows passes an exception on", () => {
+    const own = (passing: string[]) =>
+      read(
+        windows("STATUS_ACCESS_VIOLATION(-1073741819)", "2026-12-24 10:36:16.046").replace(
+          "[0x00007FFF40383D0A]",
+          () => [...passing.map((name) => `[0x00007FF85A6A1C10] ${name}`), "[0x00007FFF40383D0A]"].join("\r\n"),
+        ),
+      )?.cause?.cFrames;
+    const callers = ["primitiveWorkerExtractReturnValue", "BaseThreadInitThunk", "RtlUserThreadStart"];
+    expect(own(["RtlWow64GetCurrentMachine", "KiUserExceptionDispatcher"])).toEqual(callers);
+    expect(own(["RtlWow64GetCurrentMachine", "RtlRaiseException"])).toEqual(callers);
+  });
+
+  it("gives the code of an exception the VM has no name for", () => {
+    expect(read(windows("Unknown Exception(-529697949)", "2026-12-24 10:36:16.046"))?.cause).toMatchObject({
+      signal: "Unknown Exception 0xE06D7363",
+      exceptionCode: 0xe06d7363,
+    });
+  });
+
   it("reads only what was written since, and the last report of it", () => {
     const old = linux("Illegal instruction", at1, [`${library}(old+0x1) [0x1]`]);
     expect(read(old, old)).toBeUndefined();

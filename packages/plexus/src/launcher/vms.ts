@@ -113,12 +113,11 @@ export function vmExecutable(vmDirectory: string): string | undefined {
  * Whether a VM knows an option, which its library then names. A VM does not
  * start on one it does not know, and a slot may hold an old one.
  */
-export function vmKnows(vmPath: string, options: readonly string[]): boolean {
+export function vmKnows(vmPath: string, option: string): boolean {
   const beside = path.dirname(vmPath);
   for (const library of ["PharoVMCore.dll", "lib/libPharoVMCore.so", "../lib/libPharoVMCore.so", "Plugins/libPharoVMCore.dylib"]) {
     try {
-      const code = fs.readFileSync(path.join(beside, library));
-      return options.every((option) => code.includes(option));
+      return fs.readFileSync(path.join(beside, library)).includes(option);
     } catch {
       // Not laid out so.
     }

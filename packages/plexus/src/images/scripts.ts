@@ -398,6 +398,31 @@ function pinLoad(source: PinSource): string {
 }
 
 /**
+ * Has a VM on Windows write its report in `crash.dmp` when it crashes, as one
+ * on Linux and macOS does. By itself it writes none at its own log level, and
+ * from the level of warnings on it writes one for each exception, also those
+ * a library handles, and prints its warnings among what the image prints. So
+ * the function that writes the report is given to Windows as the one to call
+ * for an exception that nothing handled. An image or a VM without what this
+ * needs starts all the same.
+ */
+const reportCrashes = `  Smalltalk os isWindows ifTrue: [
+    [ | class report definition |
+      class := [ :name | Smalltalk globals at: name ].
+      report := (class value: #ExternalAddress) loadSymbol: 'printCrashDebugInformation' from: 'PharoVMCore.dll'.
+      definition := (class value: #TFFunctionDefinition)
+        parameterTypes: { (class value: #TFBasicType) pointer }
+        returnType: (class value: #TFBasicType) pointer.
+      (class value: #TFSameThreadRunner) uniqueInstance
+        invokeFunction: ((class value: #TFExternalFunction)
+          name: 'SetUnhandledExceptionFilter'
+          moduleName: 'kernel32.dll'
+          definition: definition)
+        withArguments: { report } ]
+      on: Error
+      do: [ :error | nil ] ].`;
+
+/**
  * Start this image's MCP server and say where it listens. The same text for
  * every image, but for whether telemetry is asked: everything else it needs
  * it finds from the image's own directory.
@@ -434,6 +459,7 @@ status := dir / 'start-status.properties'.
 [
   status ensureDelete.
   status writeStreamDo: [ :stream | stream nextPutAll: 'status=reached'; cr ].
+${reportCrashes}
   (dir / 'on-start') exists ifTrue: [
     (dir / 'on-start') contents lines
       detect: [ :line | line trimBoth notEmpty ]

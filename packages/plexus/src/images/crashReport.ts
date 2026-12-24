@@ -19,9 +19,10 @@ export interface CrashReport {
     /** Its date, as the VM wrote it. */
     date: string;
     /**
-     * The exception's code, as an exit code holds it; Windows only. A VM on
-     * Windows also reports an exception that a library then handles, so the
-     * report alone does not say that the VM ended on it.
+     * The exception's code, as an exit code holds it; Windows only. A VM
+     * whose log level the image raised also reports an exception that a
+     * library then handles, so the report alone does not say that the VM
+     * ended on it.
      */
     exceptionCode?: number;
     /** The first named frames of the C stack, without the VM's own reporting ones. */
@@ -77,10 +78,7 @@ export function crashReportSince(imageDir: string, size: number): CrashReport | 
       return undefined;
     }
     const from = now < size ? 0 : size;
-    const buffer = Buffer.alloc(Math.min(now - from, crashReportBytes));
-    const got = fs.readSync(fd, buffer, 0, buffer.length, from);
-    // One character a byte: no byte is refused, and what is kept is decoded.
-    written = buffer.toString("latin1", 0, got);
+    written = readAt(fd, from, Math.min(now - from, crashReportBytes));
   } catch {
     return undefined;
   } finally {
@@ -97,11 +95,17 @@ export function crashReportSince(imageDir: string, size: number): CrashReport | 
   return starts.length > 0 ? undefined : { file };
 }
 
+/** A part of a file, one character a byte: no byte is refused, and what is kept is decoded. */
+function readAt(fd: number, from: number, bytes: number): string {
+  const buffer = Buffer.alloc(bytes);
+  return buffer.toString("latin1", 0, fs.readSync(fd, buffer, 0, bytes, from));
+}
+
 // How a report starts. On Linux and macOS: "Segmentation fault Thu Dec 24
 // 09:44:05 2026". On Windows: "STATUS_ACCESS_VIOLATION(-1073741819) at
-// 0x00007fff40383d0a - 2026-12-24 10:36:16.046".
+// 0x00007fff40383d0a - 2026-12-24 10:36:16.046", or "Unknown Exception(-529697949) at ...".
 const unixStart = / (?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d \d{4}(?=\r?\n)/g;
-const windowsStart = /^(\w+)\((-?\d+)\) at 0x[\da-f]+ - (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+)(?=\r?\n)/gim;
+const windowsStart = /^(\w+|Unknown Exception)\((-?\d+)\) at 0x[\da-f]+ - (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+)(?=\r?\n)/gim;
 
 interface ReportStart {
   signal: string;
@@ -123,10 +127,11 @@ function reportStarts(text: string): ReportStart[] {
     }
   }
   for (const match of text.matchAll(windowsStart)) {
+    const exceptionCode = Number(match[2]) >>> 0;
     starts.push({
-      signal: match[1],
+      signal: match[1].includes(" ") ? `${match[1]} 0x${exceptionCode.toString(16).toUpperCase()}` : match[1],
       date: match[3],
-      exceptionCode: Number(match[2]) >>> 0,
+      exceptionCode,
       at: match.index,
       end: match.index + match[0].length,
     });
@@ -204,7 +209,8 @@ const windowsFrame = /\[0x([\da-f]+)\] ?(not a method|[^[]*)/gi;
  * The named frames of the C stack, the innermost first. On Linux and macOS
  * the stack holds the frames that wrote the report too, between the frame the
  * signal stopped and those that called it: they are left out, as are those by
- * which a process sends itself the signal of an abort.
+ * which a process sends itself the signal of an abort. On Windows it starts
+ * with those by which the system passes an exception on, left out too.
  */
 function cFrames(body: string): string[] {
   const frames: CFrame[] = [];
@@ -236,6 +242,7 @@ function cFrames(body: string): string[] {
     const stopped = handler.startsWith("sig") ? [frames[0]] : [];
     frames.splice(0, frames[own]?.address === stopped[0]?.address ? own + 1 : own, ...stopped);
   }
+  frames.splice(0, frames.slice(0, 8).findIndex((frame) => /^(KiUserExceptionDispatcher|RtlRaiseException)$/.test(frame.name)) + 1);
   while (/^(_*pthread_kill\w*|raise|gsignal)$/.test(frames[0]?.name ?? "")) {
     frames.shift();
   }
