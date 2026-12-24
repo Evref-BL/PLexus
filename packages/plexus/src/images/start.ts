@@ -30,6 +30,13 @@ import {
 
 const defaultStartTimeoutMs = 300_000;
 
+/**
+ * How long a VM without a window may run before it reaches the start script.
+ * A start needs a second or two for it; a VM that hangs as it starts never
+ * gets there.
+ */
+const reachScriptMs = 60_000;
+
 export type { StartResult } from "../types.js";
 
 /**
@@ -37,6 +44,8 @@ export type { StartResult } from "../types.js";
  * answers, or fail as soon as the VM reports a failure or exits. An image
  * whose server already answers is what a start is for, and is answered as
  * it is (`alreadyRunning`); one a VM runs that does not answer is refused.
+ * A VM that hangs before it reaches the start script is ended, and the image
+ * started once more, when the time left allows it as long (`startedAgain`).
  * Nothing is recorded: the next look at the host is what says it runs, and
  * whether it records its calls.
  */
@@ -90,62 +99,15 @@ export async function start(
       };
     }
 
-    fs.rmSync(files.endpoint, { force: true });
-    fs.rmSync(files.startStatus, { force: true });
-    fs.writeFileSync(files.startScript, startScript({ telemetry: context.telemetry }), "utf8");
-
-    const launch = await context.launcher().startImage({
-      image: files.diskName,
-      detached: true,
-      displayMode: display,
-      script: files.startScript,
-      // A VM installed first takes from the start's time, so that the lock,
-      // which outlasts that time, still holds when the VM runs.
-      timeoutMs: Math.max(1, timeoutMs - (context.now() - startedAt)),
-    });
-    if (!launch.ok) {
-      throw new PlexusError("start-failed", failureMessage(launch));
+    const launching = { startedAt, timeoutMs, display };
+    let outcome = await launchOnce(context, files, options, { ...launching, mayStartAgain: display === "headless" });
+    const startedAgain = "hung" in outcome;
+    if ("hung" in outcome) {
+      outcome = await launchOnce(context, files, options, { ...launching, mayStartAgain: false });
     }
-    // The VM this start started, which the process list may not show on this
-    // image (a path it cannot read back), and which a failed start must not
-    // leave running unseen.
-    const launched = launchedPid(launch);
-    const vm = launched === undefined ? undefined : context.launcher().startedVm(launched);
-    if (launched !== undefined && vm !== undefined) {
-      options.onLaunch?.({
-        ...vm,
-        pid: launched,
-        disposable: readProperties(files.created)?.disposable === "true",
-        imageIdentity: imageIdentity(files) ?? "",
-      });
-    }
-    const killOnFailure = (pids: readonly number[]) =>
-      killVms(context, [
-        ...new Set([
-          ...pids,
-          ...(launched !== undefined && isPidAlive(launched) ? [launched] : []),
-        ]),
-      ]);
-
-    let outcome: WaitOutcome;
-    try {
-      outcome = await waitForEndpoint(context, files, {
-        timeoutMs,
-        startedAt,
-        launch,
-        logs: launchLogPaths(launch),
-        ended: () => options.givenUp?.() === true && vm?.runs() === false,
-      });
-    } catch (error) {
-      await killOnFailure([]);
-      throw error;
-    }
-    if ("failure" in outcome) {
-      const failures = await killOnFailure(outcome.pids);
-      throw new PlexusError(
-        "start-failed",
-        [outcome.failure, ...killFailureLines(failures)].join("\n"),
-      );
+    if (!("endpoint" in outcome)) {
+      const failure = "hung" in outcome ? outcome.hung : outcome.failure;
+      throw new PlexusError("start-failed", startedAgain ? `${failure}\n${texts.startedAgain()}` : failure);
     }
     const telemetry = imageTelemetry(outcome, telemetryOf(readProperties(files.created)));
     return {
@@ -155,10 +117,86 @@ export async function start(
       display,
       seconds: Math.round((context.now() - startedAt) / 100) / 10,
       ...(telemetry === undefined ? {} : { telemetry }),
+      ...(startedAgain ? { startedAgain } : {}),
     };
   } finally {
     await release();
   }
+}
+
+/**
+ * Launch one VM and wait for its server. Whatever comes of it but an endpoint
+ * leaves no VM of its own behind; one that cannot be killed is a failure, so
+ * that no second VM is launched beside it.
+ */
+async function launchOnce(
+  context: ImagesContext,
+  files: ImageFiles,
+  options: StartOptions,
+  launching: { startedAt: number; timeoutMs: number; display: "headless" | "interactive"; mayStartAgain: boolean },
+): Promise<WaitOutcome> {
+  const { startedAt, timeoutMs, display, mayStartAgain } = launching;
+  fs.rmSync(files.endpoint, { force: true });
+  fs.rmSync(files.startStatus, { force: true });
+  fs.writeFileSync(files.startScript, startScript({ telemetry: context.telemetry }), "utf8");
+
+  const launch = await context.launcher().startImage({
+    image: files.diskName,
+    detached: true,
+    displayMode: display,
+    script: files.startScript,
+    // A VM installed first takes from the start's time, so that the lock,
+    // which outlasts that time, still holds when the VM runs.
+    timeoutMs: Math.max(1, timeoutMs - (context.now() - startedAt)),
+  });
+  if (!launch.ok) {
+    return { failure: failureMessage(launch), pids: [] };
+  }
+  // The VM this start started, which the process list may not show on this
+  // image (a path it cannot read back), and which a failed start must not
+  // leave running unseen.
+  const launched = launchedPid(launch);
+  const vm = launched === undefined ? undefined : context.launcher().startedVm(launched);
+  if (launched !== undefined && vm !== undefined) {
+    options.onLaunch?.({
+      ...vm,
+      pid: launched,
+      disposable: readProperties(files.created)?.disposable === "true",
+      imageIdentity: imageIdentity(files) ?? "",
+    });
+  }
+  const killOnFailure = (pids: readonly number[]) =>
+    killVms(context, [
+      ...new Set([
+        ...pids,
+        ...(launched !== undefined && isPidAlive(launched) ? [launched] : []),
+      ]),
+    ]);
+
+  let outcome: WaitOutcome;
+  try {
+    outcome = await waitForEndpoint(context, files, {
+      timeoutMs,
+      startedAt,
+      launch,
+      logs: launchLogPaths(launch),
+      givenUp: () => options.givenUp?.() === true,
+      ended: () => options.givenUp?.() === true && vm?.runs() === false,
+      mayStartAgain,
+    });
+  } catch (error) {
+    await killOnFailure([]);
+    throw error;
+  }
+  if ("endpoint" in outcome) {
+    return outcome;
+  }
+  const failures = await killOnFailure(outcome.pids);
+  if ("hung" in outcome && failures.length === 0) {
+    return outcome;
+  }
+  const failure = "hung" in outcome ? outcome.hung : outcome.failure;
+  return { failure: [failure, ...killFailureLines(failures)].join("\n"), pids: outcome.pids };
 }
 
 /** A VM runs the image and takes no calls yet, or never will through PLexus. */
@@ -173,18 +211,33 @@ function notAnswering(
   return new PlexusError("starting" in observed ? "starting" : "no-endpoint", message, { pids });
 }
 
-/** The endpoint that answered and what its start said of telemetry, or why the start failed and which VMs ran then. */
+/**
+ * The endpoint that answered and what its start said of telemetry, or why the
+ * start failed and which VMs ran then: `hung` when they never reached the
+ * start script and the image may be started once more.
+ */
 type WaitOutcome =
   | { endpoint: Endpoint; telemetry?: ImageTelemetry; pids: number[] }
-  | { failure: string; pids: number[] };
+  | { failure: string; pids: number[] }
+  | { hung: string; pids: number[] };
 
 async function waitForEndpoint(
   context: ImagesContext,
   files: ImageFiles,
-  launch: { timeoutMs: number; startedAt: number; launch: StartImageResult; logs: string[]; ended: () => boolean },
+  launch: {
+    timeoutMs: number;
+    startedAt: number;
+    launch: StartImageResult;
+    logs: string[];
+    givenUp: () => boolean;
+    ended: () => boolean;
+    mayStartAgain: boolean;
+  },
 ): Promise<WaitOutcome> {
   const logLine = launch.logs.length > 0 ? `\nVM logs: ${launch.logs.join(", ")}` : "";
+  const launchedAt = context.now();
   let sawVm = false;
+  let reached = false;
 
   for (;;) {
     // The host first: a VM that wrote its failure and exited between the two
@@ -192,6 +245,7 @@ async function waitForEndpoint(
     const vms = vmsOn(files.imagePath, await hostProcesses(context));
     const pids = vms.map((vm) => vm.pid);
     const elapsed = context.now() - launch.startedAt;
+    const running = context.now() - launchedAt;
 
     const status = readProperties(files.startStatus);
     if (status?.status === "failed") {
@@ -207,7 +261,7 @@ async function waitForEndpoint(
       if ("endpoint" in observed && (await context.ping(observed.endpoint))) {
         return { ...observed, pids };
       }
-    } else if (sawVm || elapsed >= context.vmAppearMs || launch.ended()) {
+    } else if (sawVm || running >= context.vmAppearMs || launch.ended()) {
       const hint = exitedLaunchHint(launch.launch, launch.logs);
       return {
         failure: `Image ${files.name} exited during start.${logLine}${hint ? `\n${hint}` : ""}`,
@@ -215,11 +269,19 @@ async function waitForEndpoint(
       };
     }
 
+    // The script says so first of all, and an endpoint is its last word.
+    reached ||= status !== undefined || fs.existsSync(files.endpoint);
     if (elapsed >= launch.timeoutMs) {
       return {
-        failure: `Image ${files.name} did not answer within ${Math.round(launch.timeoutMs / 1000)} s.${logLine}`,
+        failure: `${texts.didNotStart(files.name, Math.round(launch.timeoutMs / 1000), reached)}${logLine}`,
         pids,
       };
+    }
+    // Only with as long left for the next one: a start that is merely slow
+    // then still has the time it needed.
+    const hung = !reached && running >= reachScriptMs && launch.timeoutMs - elapsed >= reachScriptMs;
+    if (hung && launch.mayStartAgain && !launch.givenUp()) {
+      return { hung: `${texts.didNotStart(files.name, Math.round(elapsed / 1000), false)}${logLine}`, pids };
     }
     await context.sleep(context.pollMs);
   }

@@ -463,7 +463,7 @@ export function projectAttached(root: string, said: string, refused: boolean): T
  * calls.
  */
 export function started(
-  result: Pick<StartResult, "name" | "display" | "telemetry" | "alreadyRunning">,
+  result: Pick<StartResult, "name" | "display" | "telemetry" | "alreadyRunning" | "startedAgain">,
   row?: ImageInfo,
   enrollment: Enrollment = {},
 ): ToolAnswer {
@@ -477,7 +477,11 @@ export function started(
           interactive: result.display === "interactive",
           ...(everyStart === undefined ? {} : { everyStart }),
         }),
-    warnings: [...(older === undefined ? [] : [older]), ...telemetry.warnings],
+    warnings: [
+      ...(result.startedAgain ? [texts.startedAgain()] : []),
+      ...(older === undefined ? [] : [older]),
+      ...telemetry.warnings,
+    ],
     fields: telemetry.fields,
   };
 }

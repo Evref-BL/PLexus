@@ -257,8 +257,9 @@ describe("the start script", () => {
     expect(startScript).not.toMatch(/'\/|'[A-Z]:/);
   });
 
-  it("files in the every-start script, then starts MCP on a free port and says where", () => {
+  it("says that it was reached, files in the every-start script, then starts MCP on a free port and says where", () => {
     const order = [
+      "nextPutAll: 'status=reached'",
       "(dir / 'on-start') exists",
       "(Smalltalk globals includesKey: #MCP)",
       "#PLexusMCPServer ifAbsent:",

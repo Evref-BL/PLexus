@@ -50,9 +50,11 @@ prints the version.
   `alreadyRunning: true`; one a VM runs that took no calls yet is refused
   (`starting`), and one that never will through PLexus too (`no-endpoint`).
   A start that finds another start at work on the image waits for it, within
-  its own time. It fails as soon as the VM reports a failure or exits, naming
-  the logs of its VM, which PLexus keeps for the image's last few
-  starts. It never creates: a missing image is refused.
+  its own time. A headless VM that hangs before it runs PLexus's start script
+  is ended after a minute, and the image started once more within the same
+  time: the answer then has `startedAgain: true`. It fails as soon as the VM
+  reports a failure or exits, naming the logs of its VM, which PLexus keeps for
+  the image's last few starts. It never creates: a missing image is refused.
 - **stop** does not save: the image starts again as it was last saved. The
   image is asked to quit, by evaluating `Smalltalk snapshot: false andQuit:
   true` with the `evaluate` tool its MCP server lists, so that it does what it

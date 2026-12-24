@@ -371,7 +371,9 @@ function pinLoad(source: Extract<PrepareSource, { kind: "pin" }>): string {
  *
  * Port 0 asks the system for a free port; the file names the port bound and
  * the pid that bound it, written under another name and renamed so that a
- * reader never sees half of it. The pid is `LibC>>#getpid`'s where the image
+ * reader never sees half of it. The status file says first of all that the
+ * script was reached, for a VM that hangs before it to be told from a start
+ * that is slow. The pid is `LibC>>#getpid`'s where the image
  * has it, else `LibC>>#currentProcessId`'s, which Pharo 9 and 10 have. It never
  * saves the image.
  *
@@ -397,6 +399,8 @@ export function startScript(options: { telemetry?: boolean } = {}): string {
 dir := FileLocator imageDirectory asFileReference / 'plexus'.
 status := dir / 'start-status.properties'.
 [
+  status ensureDelete.
+  status writeStreamDo: [ :stream | stream nextPutAll: 'status=reached'; cr ].
   (dir / 'on-start') exists ifTrue: [
     (dir / 'on-start') contents lines
       detect: [ :line | line trimBoth notEmpty ]

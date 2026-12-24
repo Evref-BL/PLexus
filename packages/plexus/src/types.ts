@@ -228,6 +228,8 @@ export interface StartResult {
   telemetry?: ImageTelemetry;
   /** The image was already running and answering, and was left as it was. */
   alreadyRunning?: true;
+  /** Its VM hung before it reached PLexus's start script: it was ended, and the image started once more. */
+  startedAgain?: true;
 }
 
 export interface StopResult {

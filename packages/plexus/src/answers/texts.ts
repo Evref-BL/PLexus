@@ -84,6 +84,15 @@ export function moreSessions(count: number): string {
   return `${count} more, ended`;
 }
 
+export function didNotStart(name: string, seconds: number, reachedScript: boolean): string {
+  return `Image ${name} did not answer within ${seconds} s.${reachedScript ? "" : " Its VM never reached PLexus's start script."}`;
+}
+
+/** Said of a start, whatever came of it, whose first VM hung before it did anything of PLexus's. */
+export function startedAgain(): string {
+  return "Its first VM hung before it reached PLexus's start script: it was ended, and the image started once more.";
+}
+
 export function beingStarted(name: string, holder?: number): string {
   return `Image ${name} is being started${holder === undefined ? "" : ` by process ${holder}`}: image_list shows when it runs.`;
 }

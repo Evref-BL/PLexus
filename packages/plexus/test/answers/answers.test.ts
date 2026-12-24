@@ -381,6 +381,9 @@ describe("image_create, image_start, image_stop and image_delete", () => {
 
   it("says a start, and nothing of pids or endpoints", () => {
     expect(render(started({ name: "p13", display: "headless" }, row("p13", { mcp: pinned })))).toBe("Started image p13.");
+    expect(started({ name: "p13", display: "headless", startedAgain: true }).warnings).toEqual([
+      "Its first VM hung before it reached PLexus's start script: it was ended, and the image started once more.",
+    ]);
     expect(started({ name: "p13", display: "interactive" }).summary).toBe("Started image p13, with its window open.");
     expect(started({ name: "mine", display: "headless" }, row("mine", { mcp: { source: "script", script: "/abs/load.st", everyStart: true } })).summary).toBe(
       "Started image mine, with /abs/load.st filed in again.",
