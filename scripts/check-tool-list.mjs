@@ -8,28 +8,36 @@
  *   node scripts/check-tool-list.mjs --home <dir>
  *     [--cli <start.cjs>]   what to start: this checkout's build unless given
  *     [--host <name>]       the host it says it is, which can change what an image lists;
- *                           as claude-code, it also resumes a session in another server
+ *                           as claude-code, it also resumes sessions in other servers
  *     [--template <name>]   what the images are created from
  *
  * It says, for each step, how many tools the images add, the bytes of the
  * answer to `tools/list`, whether that answer is the one before, and how the
  * listed tools answered. It fails when:
  *
- * - the tools of the images leave the list as the last image stops, dies or
- *   is deleted, or are listed to a session before any image ran;
+ * - one of PLexus's own tools is not listed under its name, or a tool is
+ *   listed that neither PLexus nor an image has;
+ * - the tools of the image that runs are not listed as the image itself, asked
+ *   by this check, lists them, with `image` beside their arguments;
+ * - any of them leaves the list, or changes, as the last image stops, dies or
+ *   is deleted, or in a session resumed; or one is listed to a session before
+ *   any image ran;
  * - a tool that is listed answers a call with nothing, or, while no image
- *   runs, with something that does not name `image_start` or `image_create`.
+ *   runs, one of an image answers with something that does not name
+ *   `image_start` or `image_create`.
  *
- * A call gives a tool no argument it requires, or one it does not have, so
- * that the image refuses it and nothing runs. The images are in a scope of
- * their own, and are deleted at the end. Give it a home of its own; the first
- * run of a template there downloads it.
+ * `image_list` and `image_templates` are called for their answer. A call gives
+ * any other tool no argument it requires, or one it does not have, so that it
+ * is refused and nothing runs. The images are in a project of their own, a
+ * directory in the home, and are deleted at the end. Give it a home of its
+ * own; the first run of a template there downloads it.
  */
 import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
+import { isDeepStrictEqual, parseArgs } from "node:util";
 
 const { values: options } = parseArgs({
   options: {
@@ -45,13 +53,20 @@ if (options.home === undefined) {
 }
 const home = path.resolve(options.home);
 const cli = path.resolve(options.cli ?? fileURLToPath(new URL("../packages/plexus/dist/start.cjs", import.meta.url)));
-const scope = `plexus_list_${process.pid}`;
+const project = path.join(home, `list-${process.pid}`);
 const template = options.template === undefined ? {} : { template: options.template };
+const clientInfo = { name: options.host, version: "1" };
 
-/** A host's connection to a server of its own, which lists the tools again only when asked to here. */
-async function connect(session) {
-  const server = spawn(process.execPath, [cli, "mcp", "--scope", scope], {
-    env: { ...process.env, PLEXUS_HOME: home, CLAUDE_CODE_SESSION_ID: `${scope} ${session}` },
+/** PLexus's own tools. */
+const ownNames = ["image_templates", "image_list", "image_create", "image_start", "image_stop", "image_delete"];
+
+/**
+ * A host's connection to a server of its own, which lists the tools again only
+ * when asked to here. The server is given the project, unless it `learns` it.
+ */
+async function connect(session, learns = false) {
+  const server = spawn(process.execPath, [cli, "mcp", ...(learns ? [] : ["--project", project])], {
+    env: { ...process.env, PLEXUS_HOME: home, CLAUDE_CODE_SESSION_ID: `${project} ${session}` },
     stdio: ["pipe", "pipe", "inherit"],
   });
   /** @type {Map<number, { answer: (message: any) => void, fail: (error: Error) => void }>} */
@@ -61,7 +76,7 @@ async function connect(session) {
     ended = `The server ended: ${signal ?? `exit ${code}`}`;
     for (const { fail } of waiting.values()) fail(new Error(ended));
   });
-  const client = { notices: 0, instructions: "", lastList: "", request, call, list, close };
+  const client = { notices: 0, instructions: "", lastList: "", theirs: [], learns, request, call, list, close };
   let id = 0;
   readline.createInterface({ input: server.stdout }).on("line", (line) => {
     const message = JSON.parse(line);
@@ -83,7 +98,8 @@ async function connect(session) {
         waiting.delete(asked);
         how(value);
       };
-      waiting.set(asked, { answer: settle(resolve), fail: settle(reject) });
+      const fail = (error) => settle(reject)(new Error(`${error.message}, while it answered ${method} ${JSON.stringify(params)}`));
+      waiting.set(asked, { answer: settle(resolve), fail });
       send({ id: asked, method, params });
     });
   }
@@ -96,14 +112,15 @@ async function connect(session) {
     return (await request("tools/list")).result.tools;
   }
   async function close() {
-    const ended = new Promise((resolve) => server.once("exit", resolve));
+    if (ended !== "") return;
+    const closed = new Promise((resolve) => server.once("exit", resolve));
     server.stdin.end();
-    await ended;
+    await closed;
   }
   const { result } = await request("initialize", {
     protocolVersion: "2025-11-25",
     capabilities: {},
-    clientInfo: { name: options.host, version: "1" },
+    clientInfo,
   });
   client.instructions = result.instructions;
   send({ method: "notifications/initialized" });
@@ -114,51 +131,114 @@ async function connect(session) {
 const problems = [];
 const bytes = (text) => Buffer.byteLength(text);
 
+/** What the command says of an image: where it answers, and the pid of its VM, which this check started. */
+function imageRow(image) {
+  const listed = execFileSync(process.execPath, [cli, "image", "list", image, "--project", project], {
+    env: { ...process.env, PLEXUS_HOME: home },
+    encoding: "utf8",
+  });
+  return JSON.parse(listed)[0];
+}
+
+/** The tools an image itself lists to this host, asked for without PLexus. */
+async function toolsOf(image) {
+  const version = "2026-07-28";
+  const meta = { protocolVersion: version, clientInfo, clientCapabilities: {} };
+  const _meta = Object.fromEntries(Object.entries(meta).map(([key, value]) => [`io.modelcontextprotocol/${key}`, value]));
+  const response = await fetch(imageRow(image).endpoint.url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      "MCP-Protocol-Version": version,
+      "Mcp-Method": "tools/list",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: { _meta } }),
+  });
+  const text = await response.text();
+  const { result } = JSON.parse(/^data: ?(.*)$/m.exec(text)?.[1] ?? text);
+  return result.tools;
+}
+
+/** A tool without `image`, which PLexus adds to its arguments. */
+function withoutImage({ inputSchema, ...tool }) {
+  const { image: _image, ...properties } = inputSchema.properties ?? {};
+  return { ...tool, inputSchema: { ...inputSchema, properties, required: (inputSchema.required ?? []).filter((name) => name !== "image") } };
+}
+
 /**
- * Lists the tools and calls each of the images'.
+ * Lists the tools, compares them with those there must be, and calls each.
  * @param {string} what
  * @param {any} client
- * @param {{ expected: boolean, runs?: string }} state   whether the images' tools must be listed, and the image to call, when one runs
+ * @param {{ runs?: string[], before?: any[] }} state   the images that run, the first of which takes the calls; or, when none does, the images' tools as they must still be listed
  */
-async function step(what, client, { expected, runs }) {
+async function step(what, client, { runs = [], before = [] }) {
   const problem = (text) => problems.push(`${what}: ${text}`);
   const tools = await client.list();
   const text = JSON.stringify(tools);
   const same = text === client.lastList;
   client.lastList = text;
-  const own = tools.filter((tool) => tool.name.startsWith("image_"));
-  const theirs = tools.filter((tool) => !tool.name.startsWith("image_"));
-  if (own.length !== 6) problem(`${own.length} tools of PLexus's own`);
-  if (theirs.length > 0 !== expected) problem(expected ? "the images' tools are not listed" : "the images' tools are listed");
+  const theirs = tools.filter((tool) => !ownNames.includes(tool.name));
+  client.theirs = theirs;
+  for (const name of ownNames) {
+    const count = tools.filter((tool) => tool.name === name).length;
+    if (count !== 1) problem(`${name} is listed ${count} times`);
+  }
+  const expected = runs.length === 0 ? before : (await toolsOf(runs[0])).map(withoutImage);
+  const compared = runs.length === 0 ? theirs : theirs.map(withoutImage);
+  if (runs.length > 0 && expected.length === 0) problem(`${runs[0]} itself lists no tool`);
+  const problemOf = (found, saying) => {
+    if (found.length > 0) problem(`${found.length} tools ${saying}: ${found.map(({ name }) => name).join(", ")}`);
+  };
+  const listedAs = ({ name }) => compared.filter((tool) => tool.name === name);
+  problemOf(expected.filter((tool) => listedAs(tool).length === 0), "of the images are not listed");
+  problemOf(expected.filter((tool) => listedAs(tool).length > 1), "of the images are listed twice");
+  problemOf(expected.filter((tool) => listedAs(tool).length === 1 && !isDeepStrictEqual(listedAs(tool)[0], tool)), "of the images are listed with another definition");
+  problemOf(theirs.filter(({ name }) => !expected.some((tool) => tool.name === name)), "are listed that neither PLexus nor an image has");
+  problemOf(theirs.filter(({ inputSchema }) => inputSchema.properties?.image === undefined), "of the images take no image");
+  if (runs.length > 0) {
+    problemOf(theirs.filter(({ inputSchema }) => inputSchema.required?.includes("image") !== runs.length > 1), `require image wrongly while ${runs.length} run`);
+  }
+
   let refused = 0;
   let answered = 0;
-  const calls = theirs.map((tool, index) => {
-    const required = (tool.inputSchema.required ?? []).filter((name) => name !== "image");
-    const args = required.length > 0 ? {} : { "no-such-argument": true };
-    // While none runs, every other call names no image.
-    return { tool, args: runs === undefined && index % 2 === 0 ? args : { ...args, image: runs ?? "one" } };
-  });
   let example = "";
+  const none = { "no-such-argument": true };
+  const calls = tools.map((tool, index) => {
+    const own = ownNames.includes(tool.name);
+    const required = (tool.inputSchema.required ?? []).filter((name) => name !== "image");
+    if (own) return { name: tool.name, own, args: /_list$|_templates$/.test(tool.name) ? {} : none };
+    const args = required.length > 0 ? {} : none;
+    // While none runs, every other call names no image.
+    return { name: tool.name, own, args: runs.length === 0 && index % 2 === 0 ? args : { ...args, image: runs[0] ?? "one" } };
+  });
   // An image takes one call at a time here. A call that finds none running
   // looks at the system's processes, which is slow: a few of those go at once.
   const left = [...calls];
   const callThoseLeft = async () => {
     for (let next = left.shift(); next !== undefined; next = left.shift()) {
-      const { tool, args } = next;
-      const { failed, said } = await client.call(tool.name, args);
+      const { name, own, args } = next;
+      const { failed, said } = await client.call(name, args);
       if (failed) refused += 1;
       else answered += 1;
-      if (said.trim() === "") problem(`${tool.name} answered nothing`);
-      if (runs === undefined && !(failed && /image_start|image_create/.test(said))) problem(`${tool.name} answered: ${said}`);
-      if (runs !== undefined && /not running|No image/.test(said)) problem(`${tool.name} answered: ${said}`);
-      example = said;
+      const wrongly = `${name} answered: ${said}`;
+      if (said.trim() === "") problem(`${name} answered nothing`);
+      else if (client.learns) {
+        // It asks for the project, by its argument.
+        if (!(failed && /\bproject\b/.test(said))) problem(wrongly);
+      } else if (own) {
+        if (args === none ? !(failed && said.includes(`Invalid arguments for ${name}`)) : failed) problem(wrongly);
+      } else if (runs.length === 0) {
+        if (!(failed && /image_start|image_create/.test(said))) problem(wrongly);
+        example = said;
+      } else if (/not running|No image|no tool/i.test(said)) problem(wrongly);
     }
   };
-  await Promise.all(Array.from({ length: runs === undefined ? 4 : 1 }, callThoseLeft));
+  await Promise.all(Array.from({ length: runs.length === 0 ? 4 : 1 }, callThoseLeft));
   console.log(
     [what.padEnd(34), String(theirs.length).padStart(3), String(bytes(text)).padStart(7), (same ? "same" : "changed").padEnd(8),
       String(client.notices).padStart(3), `${answered} answered, ${refused} refused`,
-      runs === undefined && calls.length > 0 ? `as: ${example.split("\n")[0]}` : ""].join("  "),
+      example === "" ? "" : `as: ${example.split("\n")[0]}`].join("  "),
   );
   client.notices = 0;
 }
@@ -170,51 +250,65 @@ async function does(client, name, args) {
   return said;
 }
 
+fs.mkdirSync(project, { recursive: true });
 const a = await connect("first");
 const b = await connect("second");
 try {
   console.log(`instructions: ${bytes(a.instructions)} bytes`);
   console.log("step                                images' tools, bytes of the list, list, notices, calls");
-  await step("no image", a, { expected: false });
+  await step("no image", a, {});
   await does(a, "image_create", { image: "one", ...template });
-  await step("first start", a, { expected: true, runs: "one" });
+  await step("first start", a, { runs: ["one"] });
   await does(a, "image_create", { image: "two", ...template });
-  await step("second start", a, { expected: true, runs: "two" });
+  await step("second start", a, { runs: ["two", "one"] });
   await does(a, "image_stop", { image: "two" });
-  await step("one stop", a, { expected: true, runs: "one" });
+  await step("one stop", a, { runs: ["one"] });
   await does(a, "image_stop", { image: "one", save: true });
-  await step("last stop", a, { expected: true });
+  await step("last stop", a, { before: a.theirs });
   await does(a, "image_start", { image: "one" });
-  await step("start again", a, { expected: true, runs: "one" });
+  await step("start again", a, { runs: ["one"] });
 
   // Another server of the project: it is told of nothing the first one does.
-  await step("other client, one runs", b, { expected: true, runs: "one" });
-  await does(a, "image_stop", { image: "one" });
-  await step("other client, stopped by the first", b, { expected: true });
-  await does(b, "image_start", { image: "one" });
-  await step("first client, started by the other", a, { expected: true, runs: "one" });
-
-  // Only the command says the pid of the VM, which this check started.
-  const listed = execFileSync(process.execPath, [cli, "image", "list", "one", "--scope", scope], {
-    env: { ...process.env, PLEXUS_HOME: home },
-    encoding: "utf8",
-  });
-  process.kill(JSON.parse(listed)[0].pids[0], "SIGKILL");
-  while (/ is running/.test(await does(a, "image_list", { image: "one" }))) await new Promise((resolve) => setTimeout(resolve, 100));
-  await step("its VM died", a, { expected: true });
-  await does(a, "image_delete", { image: ["one", "two"] });
-  await step("both deleted", a, { expected: true });
+  await step("other client, one runs", b, { runs: ["one"] });
+  let learned = [];
   if (options.host === "claude-code") {
-    for (const [session, expected] of /** @type {const} */ ([["first", true], ["third", false]])) {
-      const next = await connect(session);
-      await step(expected ? "first session resumed" : "a new session", next, { expected });
+    const learning = await connect("learned", true);
+    await does(learning, "image_list", { project });
+    learned = (await learning.list()).filter((tool) => !ownNames.includes(tool.name));
+    if (!isDeepStrictEqual(learned, b.theirs)) problems.push("a server that learned the project lists other tools");
+    await learning.close();
+  }
+  await does(a, "image_stop", { image: "one" });
+  await step("other client, stopped by the first", b, { before: b.theirs });
+  await does(b, "image_start", { image: "one" });
+  await step("first client, started by the other", a, { runs: ["one"] });
+
+  process.kill(imageRow("one").pids[0], "SIGKILL");
+  while (/ is running/.test(await does(a, "image_list", { image: "one" }))) await new Promise((resolve) => setTimeout(resolve, 100));
+  await step("its VM died", a, { before: a.theirs });
+  await does(a, "image_delete", { image: ["one", "two"] });
+  await step("both deleted", a, { before: a.theirs });
+  if (options.host === "claude-code") {
+    for (const [what, session, learns, before] of /** @type {Array<[string, string, boolean, any[]]>} */ ([
+      ["first session resumed", "first", false, a.theirs],
+      ["resumed, no project known yet", "learned", true, learned],
+      ["a new session", "third", false, []],
+    ])) {
+      const next = await connect(session, learns);
+      await step(what, next, { before });
       await next.close();
     }
   }
+} catch (error) {
+  problems.push(error.message);
 } finally {
-  for (const image of ["one", "two"]) await a.call("image_delete", { image, stop: true });
   await Promise.all([a.close(), b.close()]);
+  // Another server deletes them, since one of those above may have ended.
+  const last = await connect("last");
+  for (const image of ["one", "two"]) await last.call("image_delete", { image, stop: true });
+  await last.close();
+  fs.rmdirSync(project);
 }
-for (const problem of problems.slice(0, 20)) console.error(problem);
+for (const problem of problems) console.error(problem);
 console.log(problems.length === 0 ? "ok" : `${problems.length} problems`);
 process.exitCode = problems.length === 0 ? 0 : 1;
