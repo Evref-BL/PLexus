@@ -756,166 +756,6 @@ describe("plexus mcp", () => {
     );
   });
 
-  it("keeps the tools of the last images that ran listed as they were while none runs, and a call to one says to start an image", async () => {
-    const tools: Record<string, Tool[]> = {
-      "http://127.0.0.1:7001/": [tool("class_search", { name: { type: "string" } }, ["name"]), tool("save")],
-      "http://127.0.0.1:7002/": [tool("class_search", { name: { type: "string" } }, ["name"])],
-    };
-    const images = new FakeImages([row("dev"), row("other")]);
-    const { client, call } = await connect(images, tools);
-    const names = async () => (await client.listTools()).tools.map((each) => each.name);
-    expect(await names()).toEqual(imageToolNames);
-
-    images.rows = [row("dev", { port: 7001 }), row("other", { port: 7002 })];
-    expect(await names()).toEqual([...imageToolNames, "class_search", "save"]);
-    // While one runs, the tools are its own.
-    images.rows = [row("dev"), row("other", { port: 7002 })];
-    const running = await client.listTools();
-    expect(running.tools.map((each) => each.name)).toEqual([...imageToolNames, "class_search"]);
-
-    images.rows = [row("dev"), row("other")];
-    expect((await client.listTools()).tools).toEqual(running.tools);
-    expect(textOf(await call("class_search", { name: "Object", image: "other" }))).toBe(
-      "Image other is not running. Start it with image_start; it starts as it was last saved.",
-    );
-    expect(textOf(await call("class_search", { name: "Object" }))).toBe(
-      "No image is running to take class_search. image_start starts dev or other; image_create makes another.",
-    );
-
-    // Deleted for good, and then one whose tools are others.
-    images.rows = [];
-    expect((await client.listTools()).tools).toEqual(running.tools);
-    expect(textOf(await call("class_search", { name: "Object" }))).toBe(
-      "No image is running to take class_search, and there is none: image_create makes one.",
-    );
-    images.rows = [row("new", { port: 7003 })];
-    tools["http://127.0.0.1:7003/"] = [tool("evaluate")];
-    expect(await names()).toEqual([...imageToolNames, "evaluate"]);
-  });
-
-  it("keeps the tools listed while the only image that runs cannot list them", async () => {
-    const tools: Record<string, Tool[] | Error> = { "http://127.0.0.1:7001/": [tool("class_search")] };
-    const { client } = await connect(new FakeImages([row("dev", { port: 7001 })]), tools);
-    const before = await client.listTools();
-    tools["http://127.0.0.1:7001/"] = new Error("timed out");
-    expect((await client.listTools()).tools).toEqual(before.tools);
-  });
-
-  it("lists a session its host resumes, in another server, what the one before listed to it, and no other session", async () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), "plexus-test-"));
-    try {
-      const tools = { "http://127.0.0.1:7001/": [tool("class_search", { name: { type: "string" } }, ["name"])] };
-      const serve = async (rows: ImageInfo[], session: string, extra: Partial<PlexusMcpServerOptions> = {}, host = "claude-code") => {
-        const env = { CLAUDE_CODE_SESSION_ID: session };
-        const { client } = await connect(new FakeImages(rows), tools, undefined, { home, env, scope: "Shop", ...extra }, host);
-        return (await client.listTools()).tools;
-      };
-      const stopped = [row("dev")];
-      expect(await serve(stopped, "first")).toHaveLength(imageToolNames.length);
-      expect(fs.readdirSync(home)).toEqual([]);
-
-      const before = await serve([row("dev", { port: 7001 })], "first");
-      expect(before.map((each) => each.name)).toEqual([...imageToolNames, "class_search"]);
-      expect(await serve(stopped, "first")).toEqual(before);
-      // Deleted since, as a disposable image is at its stop.
-      expect(await serve([], "first")).toEqual(before);
-
-      for (const other of [
-        await serve(stopped, "second"),
-        await serve(stopped, "first", { scope: "Blog" }),
-        await serve(stopped, "first", { home: undefined }),
-        await serve(stopped, "first", {}, "another host"),
-      ]) {
-        expect(other.map((each) => each.name)).toEqual(imageToolNames);
-      }
-    } finally {
-      fs.rmSync(home, { recursive: true, force: true });
-    }
-  });
-
-  it("lists a session its own tools when what it was listed cannot be read or kept, whatever the record holds", async () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), "plexus-test-"));
-    try {
-      const tools = { "http://127.0.0.1:7001/": [tool("class_search")] };
-      const names = async (rows: ImageInfo[], session: string, where = home) => {
-        const env = { CLAUDE_CODE_SESSION_ID: session };
-        const { client } = await connect(new FakeImages(rows), tools, undefined, { home: where, env }, "claude-code");
-        return (await client.listTools()).tools.map((each) => each.name);
-      };
-      await names([row("dev", { port: 7001 })], "first");
-      const directory = path.join(home, "listed");
-      const [record] = fs.readdirSync(directory);
-      const file = path.join(directory, record);
-      const kept = fs.readFileSync(file, "utf8");
-      const [[listed]] = JSON.parse(kept) as Tool[][];
-      const schema = listed.inputSchema;
-      const noTools: unknown[] = [
-        {},
-        [[{ name: "class_search" }]],
-        [[listed, 7]],
-        // One listing alone, or two, whose definitions are put together.
-        ...[
-          { ...listed, description: 7 },
-          { ...listed, annotations: { readOnlyHint: "yes" } },
-          { ...listed, inputSchema: { ...schema, type: "string" } },
-          { ...listed, inputSchema: { ...schema, properties: 7 } },
-          { ...listed, inputSchema: { ...schema, required: 7 } },
-          { ...listed, inputSchema: { ...schema, required: [7] } },
-        ].flatMap((broken) => [[[broken]], [[broken], [listed]], [[broken], []]]),
-      ];
-      for (const broken of ["[[{", ...noTools.map((each) => JSON.stringify(each))]) {
-        fs.writeFileSync(file, broken);
-        expect(await names([row("dev")], "first"), broken).toEqual(imageToolNames);
-      }
-
-      // A home that is a file takes no record.
-      const noHome = path.join(home, "file");
-      fs.writeFileSync(noHome, "");
-      expect(await names([row("dev", { port: 7001 })], "third", noHome)).toEqual([...imageToolNames, "class_search"]);
-    } finally {
-      fs.rmSync(home, { recursive: true, force: true });
-    }
-  });
-
-  it("lists nothing of a record older than thirty days, and removes it with the next one written, but no file of another's", async () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), "plexus-test-"));
-    try {
-      const tools = { "http://127.0.0.1:7001/": [tool("class_search")] };
-      const names = async (rows: ImageInfo[], session: string) => {
-        const env = { CLAUDE_CODE_SESSION_ID: session };
-        const { client } = await connect(new FakeImages(rows), tools, undefined, { home, env }, "claude-code");
-        return (await client.listTools()).tools.map((each) => each.name);
-      };
-      const day = 24 * 60 * 60_000;
-      const listed = await names([row("dev", { port: 7001 })], "first");
-      const directory = path.join(home, "listed");
-      const [record] = fs.readdirSync(directory);
-      const aged = (name: string, days: number) => {
-        const then = new Date(Date.now() - days * day);
-        fs.utimesSync(path.join(directory, name), then, then);
-      };
-      aged(record, 29);
-      expect(await names([row("dev")], "first")).toEqual(listed);
-      aged(record, 31);
-      expect(await names([row("dev")], "first")).toEqual(imageToolNames);
-
-      const others = ["keep.txt", "notes.json", "writing-notes", `${record}.bak`];
-      const half = "writing-4242-0a1b2c3d";
-      for (const name of [...others, half]) {
-        fs.writeFileSync(path.join(directory, name), "");
-        aged(name, 31);
-      }
-      await names([row("dev", { port: 7001 })], "second");
-      const left = fs.readdirSync(directory);
-      expect(left).toEqual(expect.arrayContaining(others));
-      expect(left).not.toContain(record);
-      expect(left).not.toContain(half);
-      expect(left).toHaveLength(others.length + 1);
-    } finally {
-      fs.rmSync(home, { recursive: true, force: true });
-    }
-  });
-
   it("refuses an image argument that is not a name", async () => {
     const { call, forwarded } = await connect(new FakeImages([row("dev", { port: 7001 })]));
     const result = await call("class_search", { image: 3 });
@@ -2338,27 +2178,6 @@ describe("plexus mcp for a host that is not told when its tools change", () => {
     expect(taken).toContain('"required":["newName"]');
   });
 
-  it("lists no tool of a project whose images stopped while another's runs, and the last listing once none runs", async () => {
-    const takes = (name: string) => tool("sync", { [name]: { type: "string" } }, [name]);
-    const { sessions, shop, blog, tools, call, ask } = servingTwoSessions({
-      listTools: async ({ url }) => (url.includes("7001") ? [takes("oldName"), tool("shop_only")] : [takes("newName")]),
-    });
-    void ask("subscriptions/listen", { notifications: { toolsListChanged: true } });
-    await call("image_create", { image: "probe", project: blog.directory }, blog.meta);
-    const blogAlone = await tools();
-    expect(blogAlone.map((each) => each.name)).toEqual([...imageToolNames, "sync"]);
-    expect(blogAlone.at(-1)?.inputSchema.required).toEqual(["newName"]);
-
-    await call("image_create", { image: "probe", project: shop.directory }, shop.meta);
-    expect((await tools()).map((each) => each.name)).toEqual([...imageToolNames, "image_call", "sync", "shop_only"]);
-    shop.images.rows = [];
-    expect(await tools()).toEqual(blogAlone);
-    for (const { images } of sessions) {
-      images.rows = [];
-    }
-    expect(await tools()).toEqual(blogAlone);
-  });
-
   it("asks an image for its tools once, and hears it once, however many sessions work in its project", async () => {
     const heard: Array<() => void> = [];
     const asked: string[] = [];
@@ -2599,12 +2418,7 @@ describe("plexus mcp telling whose session uses an image", () => {
  * of the 2025 era, declaring `roots` when it is given some, which it answers
  * with. Each scope's images are recorded as the server opens them.
  */
-async function connectLearning(
-  roots?: string[],
-  tools = [tool("class_search")],
-  extra: Partial<PlexusMcpServerOptions> = {},
-  host = "test",
-) {
+async function connectLearning(roots?: string[], tools = [tool("class_search")]) {
   const opened: string[] = [];
   const images = new FakeImages([row("dev", { port: 7001 })]);
   const forwarded: Forwarded[] = [];
@@ -2618,9 +2432,8 @@ async function connectLearning(
       forwarded.push({ endpoint, name, args, options });
       return { content: [{ type: "text", text: `${name} answered` }] };
     },
-    ...extra,
   });
-  const client = new Client({ name: host, version: "1.0.0" }, roots === undefined ? {} : { capabilities: { roots: {} } });
+  const client = new Client({ name: "test", version: "1.0.0" }, roots === undefined ? {} : { capabilities: { roots: {} } });
   let asked = 0;
   if (roots !== undefined) {
     client.setRequestHandler("roots/list", async () => {
@@ -2681,40 +2494,6 @@ describe("plexus mcp learning its project from the host", () => {
     expect(opened).toEqual([]);
     await call("image_list");
     expect((await client.listTools()).tools.map((each) => each.name)).toEqual([...imageToolNames, "class_search"]);
-  });
-
-  it("lists a session its host resumes, before it knows the project, what the server before listed to it", async () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), "plexus-test-"));
-    try {
-      const project = projectDirectory("HelloWorld");
-      fs.mkdirSync(project);
-      const serve = (session: string, roots?: string[]) =>
-        connectLearning(roots, undefined, { home, env: { CLAUDE_CODE_SESSION_ID: session } }, "claude-code");
-      const names = async ({ client }: { client: Client }) => (await client.listTools()).tools.map((each) => each.name);
-      const all = [...imageToolNames, "class_search"];
-      for (const [session, roots, given] of [
-        ["from calls", undefined, { project }],
-        ["from roots", [pathToFileURL(project).href], {}],
-      ] as const) {
-        const first = await serve(session, roots && [...roots]);
-        expect(await names(first)).toEqual(imageToolNames);
-        await first.call("image_list", given);
-        expect(await names(first)).toEqual(all);
-
-        const next = await serve(session, roots && [...roots]);
-        next.images.rows = [row("dev")];
-        expect(await names(next)).toEqual(all);
-        if (roots === undefined) {
-          expect(textOf(await next.call("class_search", { image: "dev" }))).toBe(texts.noProjectYet());
-        }
-        await next.call("image_list", given);
-        expect(await names(next)).toEqual(all);
-        expect(textOf(await next.call("class_search", { image: "dev" }))).toContain("Start it with image_start");
-      }
-      expect(await names(await serve("another"))).toEqual(imageToolNames);
-    } finally {
-      fs.rmSync(home, { recursive: true, force: true });
-    }
   });
 
   it("asks for the project when the host names none, and takes it from the call", async () => {

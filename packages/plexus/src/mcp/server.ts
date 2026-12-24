@@ -53,10 +53,9 @@ import type { Display, Endpoint, ImageCall, ImageInfo, ImageMcp, ImageTelemetry,
 import type { CallEnd, SessionUse } from "../images/sessions.js";
 import { plexusVersion } from "../version.js";
 import { checkoutHolding } from "./checkout.js";
-import { calledSessionId, hostSessionId, SessionUses, type SessionCall } from "./hostSession.js";
+import { calledSessionId, SessionUses, type SessionCall } from "./hostSession.js";
 import { imageCallBesideTools, imageCallTool, ToolChangeSubscriptions } from "./imageCall.js";
 import { Launches, settledWithin } from "./launches.js";
-import { ListedBefore, type RecordKey } from "./listedBefore.js";
 import type { refusalCodes } from "./refusalCodes.js";
 import { definedDifferently, sharedTool } from "./sharedTools.js";
 
@@ -95,8 +94,6 @@ export interface PlexusMcpServerOptions {
   images?: ImagesApi;
   /** The environment a host may name its session in: the process's, by default. */
   env?: NodeJS.ProcessEnv;
-  /** Where what a session was listed is kept, for the server that serves it next: nowhere when absent. */
-  home?: string;
   /** The scope `images` is in; none when they are every image of the store. */
   scope?: string;
   /** The scope `scope` replaced, whose images `images` reaches too: its project's folder name alone. */
@@ -630,8 +627,6 @@ class ToolChangeStreams {
 interface ProjectImages {
   listings: Listings;
   streams: ToolChangeStreams;
-  /** The tools each image had in the host's last listing of running ones; absent until it is needed or there is one. */
-  lastListed?: Tool[][];
 }
 
 /** A working session, and the calls it holds. */
@@ -835,9 +830,6 @@ interface ServerParts {
   sessions: WorkingSessions;
   project: ProjectLearning;
   uses: SessionUses;
-  listedBefore: ListedBefore;
-  /** What tells this server's record from the others: the session the host named as it started it, if it did, and the scope it was given. */
-  recordKey: () => RecordKey | undefined;
   subscriptions: ToolChangeSubscriptions;
   /** Tells the host its tools changed. */
   toolListChanged: () => Promise<void>;
@@ -930,12 +922,6 @@ export function createPlexusMcpServer(
     callToolOn: options.callTool ?? (callTool as NonNullable<PlexusMcpServerOptions["callTool"]>),
     sessions: new WorkingSessions(options.now ?? Date.now),
     uses: new SessionUses(options.env ?? process.env),
-    listedBefore: new ListedBefore(options.home),
-    recordKey: () => {
-      const session = hostSessionId(host.current, undefined, options.env ?? process.env);
-      // One that learns its project lists before it knows it.
-      return session === undefined ? undefined : learning ? { session } : { session, scope: options.scope ?? null };
-    },
     subscriptions,
     toolListChanged,
   };
@@ -1162,26 +1148,10 @@ async function listedOnceSaved(parts: ServerParts, endpoint: Endpoint): Promise<
  * running in the project of each session given. `image_call` is with them
  * when the host is not `told` that an image's come and go, or when the images
  * define one differently, since a listing holds one definition for a name.
- *
- * When no image of any of these projects lists its tools, as when the last
- * one stopped, the answer is the one before: a host told that these tools
- * went tells its agent so in words that can cover the server's own, and
- * answers a call to one itself, where this server would say to start the
- * image. A session resumed is listed what the server before listed to it,
- * for the same reason.
  */
 async function listAll(sessions: ServerParts[], asksProject: boolean, told: boolean): Promise<{ tools: Tool[] }> {
-  const projects = [...new Map(sessions.map((parts) => [parts.known(), parts]))];
-  const running = await Promise.all(projects.map(([, parts]) => listImages(parts)));
-  const anyLists = running.some(({ lists }) => lists);
-  if (anyLists) {
-    for (const [index, [known]] of projects.entries()) {
-      known.lastListed = running[index].lists ? running[index].listed : [];
-    }
-  }
-  const listed = anyLists
-    ? running.flatMap((each) => each.listed)
-    : projects.flatMap(([known, parts]) => (known.lastListed ??= parts.listedBefore.read(parts.recordKey())));
+  const projects = new Map(sessions.map((parts) => [parts.known(), parts])).values();
+  const listed = (await Promise.all([...projects].map(listImages))).flat();
   const byName = new Map<string, Tool[]>();
   for (const tool of listed.flat()) {
     if (!ownToolNames.has(tool.name)) {
@@ -1203,14 +1173,13 @@ async function listAll(sessions: ServerParts[], asksProject: boolean, told: bool
 
 /**
  * The tools each running image of the project lists, none for one that cannot
- * list them now, and whether any did, kept as its listings; and a stream
- * opened to each that did.
+ * list them now, kept as its listings; and a stream opened to each that did.
  */
-async function listImages(parts: ServerParts): Promise<{ listed: Tool[][]; lists: boolean }> {
+async function listImages(parts: ServerParts): Promise<Tool[][]> {
   // Until the server knows its project, no image is its own.
   const images = parts.served.current?.images;
   if (images === undefined) {
-    return { listed: [], lists: false };
+    return [];
   }
   const { listings, streams } = parts.known();
   const running = answering(await images.list().catch(() => []));
@@ -1228,10 +1197,7 @@ async function listImages(parts: ServerParts): Promise<{ listed: Tool[][]; lists
     return answer.value;
   });
   listings.schemas = schemas;
-  if (schemas.size > 0) {
-    parts.listedBefore.write(parts.recordKey(), listed);
-  }
-  return { listed, lists: schemas.size > 0 };
+  return listed;
 }
 
 /**

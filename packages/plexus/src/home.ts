@@ -32,11 +32,6 @@ export function basesRoot(home: string): string {
   return path.join(home, "bases", "shared");
 }
 
-/** What `plexus mcp` last listed to each session its host names, for the server that serves it next. */
-export function listedRoot(home: string): string {
-  return path.join(home, "listed");
-}
-
 /**
  * Where a directory is assembled before it is renamed into place, and where
  * one goes to be removed. It sits beside the store so that both moves are

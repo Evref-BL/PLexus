@@ -1,7 +1,6 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli, type CliDependencies, type CliImages } from "../src/commandLine.js";
-import { defaultHome } from "../src/home.js";
 import { PlexusError } from "../src/errors.js";
 import { Images } from "../src/images/index.js";
 import { scopeOfProject } from "../src/images/names.js";
@@ -468,7 +467,6 @@ describe("plexus", () => {
     expect(await cli.run("mcp")).toBe(0);
     expect(cli.opened).toEqual([{ scope: "Pharo4Agents" }]);
     expect(cli.served[0]?.scope).toBe("Pharo4Agents");
-    expect(cli.served[0]?.home).toBe(defaultHome());
     expect(cli.served.map(({ telemetry, endpointNamed }) => [telemetry, endpointNamed])).toEqual([[false, false]]);
 
     const enrolled = harness({ PLEXUS_TELEMETRY: "1" });
