@@ -22,8 +22,10 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { context, SpanKind } from "@opentelemetry/api";
 import * as answers from "../answers/index.js";
+import { pharoMcpTools } from "../config/pharoMcpTools.js";
 import { PlexusError } from "../errors.js";
 import { callTool, listTools } from "../forward/index.js";
 import { type ClientIdentity, clientIdentity, isForwardError } from "../forward/jsonRpc.js";
@@ -54,10 +56,11 @@ import type { CallEnd, SessionUse } from "../images/sessions.js";
 import { plexusVersion } from "../version.js";
 import { checkoutHolding } from "./checkout.js";
 import { calledSessionId, SessionUses, type SessionCall } from "./hostSession.js";
-import { imageCallBesideTools, imageCallTool, ToolChangeSubscriptions } from "./imageCall.js";
+import { imageCallBesideReleaseTools, imageCallBesideTools, imageCallTool, ToolChangeSubscriptions } from "./imageCall.js";
 import { Launches, settledWithin } from "./launches.js";
 import { ListedToHost } from "./listedToHost.js";
 import type { refusalCodes } from "./refusalCodes.js";
+import { releaseToolsFor, type ReleaseTools } from "./releaseTools.js";
 import { definedDifferently, sharedTool } from "./sharedTools.js";
 
 /**
@@ -130,6 +133,8 @@ export interface PlexusMcpServerOptions {
   display?: Display;
   /** The clock a working session's idle time is kept by. */
   now?: () => number;
+  /** The tools a host that searches them is listed whether or not an image runs: the pinned release's unless given. */
+  releaseTools?: ReleaseTools;
   listTools?: (endpoint: Endpoint, options?: { client?: ClientIdentity }) => Promise<Tool[]>;
   /**
    * Opens a stream to an image that calls `toolsChanged` when its tools
@@ -156,7 +161,7 @@ const serverInstructions = `Live Pharo images: create and run them, and read, ch
 Write Pharo code in an image, not in .st files: compile, test and critique it
 there, then export it. Call image_list first: it says which images this
 project has and which run. image_start starts one; image_create makes one and
-starts it. A running image lists its tools here; when tool_search is among
+starts it. An image's tools answer while it runs; when tool_search is among
 them, it finds the rest.
 
 An image takes one writer. image_list marks session=this an image this session
@@ -832,6 +837,8 @@ interface ServerParts {
   project: ProjectLearning;
   uses: SessionUses;
   subscriptions: ToolChangeSubscriptions;
+  /** The pinned release's tools, when the host searches its tools. */
+  releaseTools: () => readonly Tool[];
   /** Tells the host its tools changed, when they did. */
   toolListChanged: () => Promise<void>;
 }
@@ -931,6 +938,7 @@ export function createPlexusMcpServer(
     sessions: new WorkingSessions(options.now ?? Date.now),
     uses: new SessionUses(options.env ?? process.env),
     subscriptions,
+    releaseTools: () => releaseToolsFor(options.releaseTools ?? pharoMcpTools, host.current),
     toolListChanged,
   };
 
@@ -1152,24 +1160,34 @@ async function listedOnceSaved(parts: ServerParts, endpoint: Endpoint): Promise<
 }
 
 /**
- * The tools the host is listed: the server's own, and those of the images
- * running in the project of each session given. `image_call` is with them
- * when the host is not `told` that an image's come and go, or when the images
- * define one differently, since a listing holds one definition for a name.
+ * The tools the host is listed: the server's own, those of the images running
+ * in the project of each session given, and, for a host that searches its
+ * tools, those of the pinned release that none of these images lists.
+ * `image_call` is with them when the host is not `told` that an image's come
+ * and go, or when the images define one differently, since a listing holds one
+ * definition for a name.
  */
 async function listAll(sessions: ServerParts[], asksProject: boolean, told: boolean): Promise<{ tools: Tool[] }> {
   const projects = new Map(sessions.map((parts) => [parts.known(), parts])).values();
   const listed = (await Promise.all([...projects].map(listImages))).flat();
-  const byName = new Map<string, Tool[]>();
+  const release = sessions[0].releaseTools();
+  // The release's come first, so that an image of it changes nothing as it starts.
+  const byName = new Map<string, Tool[]>(release.map((tool) => [tool.name, []]));
   for (const tool of listed.flat()) {
     if (!ownToolNames.has(tool.name)) {
       byName.set(tool.name, [...(byName.get(tool.name) ?? []), tool]);
     }
   }
+  for (const tool of release) {
+    if (byName.get(tool.name)?.length === 0) {
+      byName.set(tool.name, [tool]);
+    }
+  }
   const forwarded = [...byName.values()];
+  const untold = release.length === 0 ? imageCallTool : imageCallBesideReleaseTools;
   const ownTools = [
     ...sessions[0].ownTools,
-    ...(!told ? [imageCallTool] : forwarded.some(definedDifferently) ? [imageCallBesideTools] : []),
+    ...(!told ? [untold] : forwarded.some(definedDifferently) ? [imageCallBesideTools] : []),
   ];
   return {
     tools: [
@@ -1324,7 +1342,8 @@ async function answerCall(
     if (starts || name === "image_stop" || (name === "image_delete" && args.scope === undefined)) {
       await parts.toolListChanged();
     }
-    return { result: text(answers.render(starts && !told ? answers.calledThrough(answer, given.image as string) : answer)) };
+    const through = starts && !told ? await calledThrough(parts, images, given.image as string) : undefined;
+    return { result: text(answers.render(through === undefined ? answer : answers.withSentence(answer, through))) };
   } catch (error) {
     // An image that stopped without saving has gone all the same.
     if (error instanceof PlexusError && error.code === "stopped-unsaved") {
@@ -1332,6 +1351,23 @@ async function answerCall(
     }
     return refused(error);
   }
+}
+
+/**
+ * What a host that is not told of the image's tools is said once it started:
+ * to call them through `image_call`. A host listed the release's tools is said
+ * so only for an image that has others, or defines one otherwise.
+ */
+async function calledThrough(parts: ServerParts, images: ImagesApi, image: string): Promise<string | undefined> {
+  const release = parts.releaseTools();
+  if (release.length === 0) {
+    return answers.texts.toolsNotListed(image);
+  }
+  const tools = await (async () => {
+    const { endpoint } = images.answering(image) ?? (await named(images, image));
+    return listedOnceSaved(parts, endpoint);
+  })().catch(() => undefined);
+  return tools?.every((tool) => release.some((each) => isDeepStrictEqual(each, tool))) ? undefined : answers.texts.someToolsNotListed(image);
 }
 
 /** An `image_call` that calls no tool: the tools the image lists, or what the one named takes. */
@@ -1839,7 +1875,7 @@ function withImageArgument(tool: Tool, running: number): Tool {
     inputSchema: {
       ...tool.inputSchema,
       properties: { ...tool.inputSchema.properties, image: imageProperty },
-      required: running === 1 ? required : [...required, "image"],
+      required: running > 1 ? [...required, "image"] : required,
     },
   };
 }

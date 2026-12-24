@@ -15,6 +15,9 @@ rest.
 - `node scripts/check-tool-list.mjs` lists the tools of a real server after
   each start, stop and delete, and calls every one. Run it after a change to
   what `plexus mcp` lists. Its options are listed at its top.
+- `npm run update:tool-list` writes the tools of the pinned MCP release, from a
+  real image, into `packages/plexus/src/config/pharoMcpTools.ts`. Run it when
+  the pin moves, and never edit that file.
 
 ## Issues and pull requests
 

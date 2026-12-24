@@ -29,6 +29,7 @@
     "typecheck:scripts": "tsc -p tsconfig.scripts.json",
     "typecheck:published": "tsc -p tsconfig.published.json",
     "clean": "npm run clean --workspaces",
+    "update:tool-list": "npm run build && node scripts/update-tool-list.mjs",
     "smoke:start-route-stop": "npm run build && node scripts/smoke-start-route-stop.mjs",
     "verify:env": "node scripts/verify-environment.mjs"
   },

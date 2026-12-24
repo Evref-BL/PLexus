@@ -32,6 +32,8 @@ import {
   type ImagesApi,
   type PlexusMcpServerOptions,
 } from "../../src/mcp/server.js";
+import { imageCallBesideReleaseTools } from "../../src/mcp/imageCall.js";
+import type { ReleaseTools } from "../../src/mcp/releaseTools.js";
 import { sessionOf, withTraceContext } from "../../src/telemetry/trace.js";
 import type { CreateOptions, Endpoint, ImageCall, ImageInfo, ImageSession, LaunchedVm, StartOptions, StopOptions } from "../../src/types.js";
 
@@ -761,6 +763,83 @@ describe("plexus mcp", () => {
     expect(textOf(result)).toBe(
       "No image is running to take class_search. image_start starts dev; image_create makes another.",
     );
+  });
+
+  describe("to a host that searches its tools", () => {
+    const release: ReleaseTools = {
+      version: "1.0.0",
+      hosts: [{ name: "searches" }],
+      tools: [tool("class_search", { name: { type: "string" } }, ["name"]), tool("save")],
+    };
+    const url = "http://127.0.0.1:7001/";
+    const running = [row("dev", { port: 7001 })];
+    const names = (tools: Tool[]) => tools.map((each) => each.name);
+
+    it("lists the release's tools with no image, the same while an image of it runs and once it is gone, and tells of no change", async () => {
+      const images = new FakeImages([row("dev")]);
+      const { client, call, listChanged } = await connect(images, { [url]: release.tools }, undefined, { releaseTools: release }, "searches");
+      const before = (await client.listTools()).tools;
+      expect(names(before)).toEqual([...imageToolNames, "class_search", "save"]);
+      expect(before.at(-2)?.inputSchema).toMatchObject({ properties: { image: { type: "string" } }, required: ["name"] });
+
+      for (const [name, rows] of [
+        ["image_start", running],
+        ["image_stop", [row("dev")]],
+        ["image_start", running],
+        ["image_delete", []],
+      ] as const) {
+        images.rows = [...rows];
+        await call(name, { image: "dev" });
+        expect(await listChanged(), name).toBe(0);
+        expect((await client.listTools()).tools, name).toEqual(before);
+      }
+    });
+
+    it("lists a tool as the image that runs defines it, and the image's own, until it stops", async () => {
+      const own = tool("shop_report");
+      const other = tool("save", { path: { type: "string" } }, ["path"]);
+      const images = new FakeImages([row("dev")]);
+      const { client, call, listChanged } = await connect(images, { [url]: [own, other] }, undefined, { releaseTools: release }, "searches");
+      const before = (await client.listTools()).tools;
+      images.rows = running;
+      await call("image_start", { image: "dev" });
+      expect(await listChanged()).toBe(1);
+      const during = (await client.listTools()).tools;
+      // What the image lacks stays listed: a call to it is the image's to refuse.
+      expect(names(during)).toEqual([...imageToolNames, "class_search", "save", "shop_report"]);
+      expect(during.find((each) => each.name === "save")?.inputSchema.required).toEqual(["path"]);
+
+      images.rows = [row("dev")];
+      await call("image_stop", { image: "dev" });
+      expect(await listChanged()).toBe(2);
+      expect((await client.listTools()).tools).toEqual(before);
+    });
+
+    it("says to start or create an image when a tool listed finds none running", async () => {
+      const extra = { releaseTools: release };
+      const some = await connect(new FakeImages([row("dev")]), {}, undefined, extra, "searches");
+      expect(textOf(await some.call("save"))).toBe(
+        "No image is running to take save. image_start starts dev; image_create makes another.",
+      );
+      const none = await connect(new FakeImages([]), {}, undefined, extra, "searches");
+      expect(textOf(await none.call("save"))).toBe("No image is running to take save, and there is none: image_create makes one.");
+    });
+
+    it("lists them before it knows the project", async () => {
+      const learning = await connectLearning(undefined, release.tools, { releaseTools: release }, "searches");
+      expect(names((await learning.client.listTools()).tools)).toEqual([...imageToolNames, "class_search", "save"]);
+      expect(textOf(await learning.call("save"))).toBe(texts.noProjectYet());
+    });
+
+    it("lists no tool of the release to any other host", async () => {
+      const images = new FakeImages(running);
+      const { client, call, listChanged } = await connect(images, { [url]: release.tools }, undefined, { releaseTools: release });
+      expect(names((await client.listTools()).tools)).toEqual([...imageToolNames, "class_search", "save"]);
+      images.rows = [row("dev")];
+      await call("image_stop", { image: "dev" });
+      expect(await listChanged()).toBe(1);
+      expect(names((await client.listTools()).tools)).toEqual(imageToolNames);
+    });
   });
 
   it("tells the host of a start or a stop only when it lists other tools than before", async () => {
@@ -2045,6 +2124,24 @@ describe("plexus mcp for a host that is not told when its tools change", () => {
     await closed;
   });
 
+  it("lists it the pinned release's tools too when it searches them, and says to use image_call only for an image with others", async () => {
+    const same = tool("save");
+    const releaseTools: ReleaseTools = { version: "1.0.0", hosts: [{ name: "test" }], tools: [same] };
+    let its = [same];
+    const { ask, call, forwarded } = serving({ releaseTools, listTools: async () => its });
+    const { tools } = (await ask("tools/list")).result as { tools: Tool[] };
+    expect(tools.map((each) => each.name)).toEqual([...imageToolNames, "image_call", "save"]);
+    expect(tools.find((each) => each.name === "image_call")).toMatchObject({ description: imageCallBesideReleaseTools.description });
+
+    expect(await said(call("image_create", { image: "probe" }))).not.toContain("image_call");
+    expect(await said(call("save", {}))).toBe("42");
+    expect(forwarded.map(({ name }) => name)).toEqual(["save"]);
+    for (const others of [[same, tool("shop_report")], [tool("save", { path: { type: "string" } })]]) {
+      its = others;
+      expect(await said(call("image_start", { image: "probe" }))).toContain(texts.someToolsNotListed("probe"));
+    }
+  });
+
   it("says what a tool takes when image_call gives no arguments, and calls none", async () => {
     const { call, forwarded, evaluate } = serving();
     await call("image_create", { image: "probe" });
@@ -2197,6 +2294,20 @@ describe("plexus mcp for a host that is not told when its tools change", () => {
     // Each session is told what its own image's takes.
     const taken = await said(call("image_call", { image: "probe", tool: "sync" }, blog.meta));
     expect(taken).toContain('"required":["newName"]');
+  });
+
+  it("lists the tools of the images that run alone, once the images of another session's project stopped", async () => {
+    const takes = (name: string) => tool("sync", { [name]: { type: "string" } }, [name]);
+    const { shop, blog, tools, call, ask } = servingTwoSessions({
+      listTools: async ({ url }) => (url.includes("7001") ? [takes("oldName"), tool("shop_only")] : [takes("newName")]),
+    });
+    void ask("subscriptions/listen", { notifications: { toolsListChanged: true } });
+    await call("image_create", { image: "probe", project: blog.directory }, blog.meta);
+    const blogAlone = await tools();
+    await call("image_create", { image: "probe", project: shop.directory }, shop.meta);
+    expect((await tools()).map((each) => each.name)).toEqual([...imageToolNames, "image_call", "sync", "shop_only"]);
+    shop.images.rows = [];
+    expect(await tools()).toEqual(blogAlone);
   });
 
   it("asks an image for its tools once, and hears it once, however many sessions work in its project", async () => {
@@ -2442,7 +2553,12 @@ describe("plexus mcp telling whose session uses an image", () => {
  * of the 2025 era, declaring `roots` when it is given some, which it answers
  * with. Each scope's images are recorded as the server opens them.
  */
-async function connectLearning(roots?: string[], tools = [tool("class_search")]) {
+async function connectLearning(
+  roots?: string[],
+  tools = [tool("class_search")],
+  extra: Partial<PlexusMcpServerOptions> = {},
+  host = "test",
+) {
   const opened: string[] = [];
   const images = new FakeImages([row("dev", { port: 7001 })]);
   const forwarded: Forwarded[] = [];
@@ -2456,8 +2572,9 @@ async function connectLearning(roots?: string[], tools = [tool("class_search")])
       forwarded.push({ endpoint, name, args, options });
       return { content: [{ type: "text", text: `${name} answered` }] };
     },
+    ...extra,
   });
-  const client = new Client({ name: "test", version: "1.0.0" }, roots === undefined ? {} : { capabilities: { roots: {} } });
+  const client = new Client({ name: host, version: "1.0.0" }, roots === undefined ? {} : { capabilities: { roots: {} } });
   let asked = 0;
   if (roots !== undefined) {
     client.setRequestHandler("roots/list", async () => {
