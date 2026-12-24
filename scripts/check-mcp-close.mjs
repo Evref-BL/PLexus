@@ -251,7 +251,7 @@ async function protect() {
     const directory = await created(image, () => other.call("image_create", { ...create, image, disposable: image === "theirs" }));
     const mark = `${image} ${process.pid}`;
     await other.call("evaluate", { image, code: `Smalltalk globals at: #PlexusCheck put: '${mark}'` });
-    images.push({ image, mark, vm: family(await vmOf(directory))[0] });
+    images.push({ image, directory, mark, vm: family(await vmOf(directory))[0] });
   }
   return {
     other,
@@ -265,7 +265,8 @@ async function protect() {
       return wrong;
     },
     end: async () => {
-      await other.call("image_delete", { image: ["kept", "theirs"], stop: true });
+      const image = images.filter((each) => stillThere(each.directory)).map((each) => each.image);
+      if (image.length > 0) await other.call("image_delete", { image, stop: true });
       other.child.stdin.end();
       await other.exited;
     },
@@ -378,10 +379,13 @@ async function closeAndLook(
 
   /** @type {{pid: number, started: string} | undefined} */
   let replacement;
+  /** @type {string | undefined} */
+  let replacementIdentity;
   if (options.replaced) {
     await beside.other.call("image_stop", { image: images[0] });
     await beside.other.call("image_create", { ...create, image: images[0], disposable: true });
     replacement = family(await vmOf(made[0]))[0];
+    replacementIdentity = identityOf(made[0]);
   }
 
   const { at, exitMs } = await close(server, pid);
@@ -403,7 +407,7 @@ async function closeAndLook(
   };
 
   for (const each of left) killQuietly(each.pid);
-  if (replacement !== undefined) await beside.other.call("image_stop", { image: images[0] });
+  if (replacementIdentity !== undefined && identityOf(made[0]) === replacementIdentity) await beside.other.call("image_stop", { image: images[0] });
   for (const directory of made.filter(stillThere)) fs.rmSync(directory, { recursive: true, force: true });
   if (stillRunning(owned).length > 0) await sleep(500);
   if (stillRunning(owned).length > 0) throw new Error("A process of the run could not be ended.");

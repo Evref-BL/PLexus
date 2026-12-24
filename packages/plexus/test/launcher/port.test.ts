@@ -278,19 +278,19 @@ describe("the port", () => {
     const port = openLauncherPort(home, { killGraceMs: 150, groupGraceMs: 150 });
     const started = await port.startImage({ image: "dev", script: "stubborn", detached: true, displayMode: "interactive" });
     const pid = started.launch!.pid!;
-    await vi.waitFor(() => expect(childPid(imagePath)).toBeDefined(), { timeout: 5_000, interval: 20 });
-    const listed = async () => (await port.listProcesses()).data!.processes.map((vm) => vm.pid);
-    expect(await listed()).toContain(pid);
-
-    const kill = vi.spyOn(process, "kill").mockImplementation(() => {
-      throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
-    });
     try {
+      await vi.waitFor(() => expect(childPid(imagePath)).toBeDefined(), { timeout: 5_000, interval: 20 });
+      const listed = async () => (await port.listProcesses()).data!.processes.map((vm) => vm.pid);
+      expect(await listed()).toContain(pid);
+
+      vi.spyOn(process, "kill").mockImplementation(() => {
+        throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+      });
       expect(await listed()).toEqual([]);
     } finally {
-      kill.mockRestore();
+      vi.restoreAllMocks();
+      process.kill(-pid, "SIGKILL");
     }
-    await port.killProcess({ pid });
   });
 
   it("kills no process that is not a VM of the store's images", async () => {
