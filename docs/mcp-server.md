@@ -138,8 +138,9 @@ launched, and only those:
 - It stops the VMs it launched, with the processes they started. It does not
   ask the images to quit. An image whose start has not answered yet is ended
   too, and one whose start or create ends too late is not left running.
-- It deletes each of those images, once nothing else runs it. It waits for a
-  stop or a delete already under way.
+- It deletes each of those images, unless something else runs it. It waits for
+  a stop or a delete already under way. A start that another server makes
+  meanwhile waits for the delete, and then finds no image.
 - It goes by the VM it launched, not by the image's name. An image that
   another server started again, or created again under the same name, stays.
   So do the images that are not disposable, and those of other servers.

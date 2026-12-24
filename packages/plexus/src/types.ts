@@ -283,12 +283,25 @@ export interface CreateOptions {
    * its archive changed. A script builds from the archive every time.
    */
   fresh?: boolean;
+  /**
+   * Told what tells the image from one made since under its name, once it is
+   * in the store.
+   *
+   * @internal `plexus mcp`'s, which may have to delete it as it closes.
+   */
+  onCreated?: (imageIdentity: string) => void;
 }
 
 export interface StartOptions {
   display?: Display;
   /** How long the image has to answer: 300000 unless given. */
   timeoutMs?: number;
+  /**
+   * Start the image only if it is still the one with this identity.
+   *
+   * @internal `plexus mcp`'s, which starts what it just created.
+   */
+  imageIdentity?: string;
   /**
    * Told of the VM as soon as it is launched, before the image answers. The
    * start fails with what it throws, and leaves the VM to it.

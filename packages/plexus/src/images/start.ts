@@ -10,7 +10,7 @@ import {
   type StartImageResult,
 } from "../launcher/port.js";
 import type { Endpoint, ImageTelemetry, StartOptions, StartResult } from "../types.js";
-import { buildingState, readClaim, takeClaim, type ClaimHolder, type ClaimState } from "./claims.js";
+import { buildingState, readClaim, takeClaim, type ClaimHolder } from "./claims.js";
 import type { ImagesContext } from "./context.js";
 import { stillBuilding } from "./create.js";
 import { observeEndpoint } from "./endpoint.js";
@@ -63,8 +63,13 @@ export async function start(
     throw new PlexusError("building", texts.neverFinished(name));
   }
 
+  const identity = options.imageIdentity ?? imageIdentity(files);
   const release = await takeLaunchLock(context, files, timeoutMs, startedAt);
   try {
+    // Deleted while the lock was waited for, and made again: another image.
+    if (imageIdentity(files) !== identity) {
+      throw noSuchImage(files);
+    }
     // Under the lock: a start that looked before another released it would
     // find no VM yet, and launch a second one on the same file.
     const running = vmsOn(files.imagePath, await hostProcesses(context));
@@ -237,6 +242,27 @@ async function takeLaunchLock(
   timeoutMs: number,
   startedAt: number,
 ): Promise<() => Promise<void>> {
+  for (;;) {
+    const taken = claimLaunch(context, files, timeoutMs);
+    if ("release" in taken) {
+      return taken.release;
+    }
+    if (context.now() - startedAt >= timeoutMs) {
+      throw beingStarted(files, taken.heldBy, true);
+    }
+    await context.sleep(context.pollMs);
+  }
+}
+
+/**
+ * Takes the image's launch lock unless another holds it: a start's, or a
+ * delete's, which no start may cross. An image gone meanwhile is refused.
+ */
+export function claimLaunch(
+  context: ImagesContext,
+  files: ImageFiles,
+  timeoutMs = defaultStartTimeoutMs,
+): ReturnType<typeof takeClaim> {
   try {
     // Not recursive: a delete that took the image away since it was found
     // must not get its directory back, empty, from a start.
@@ -249,26 +275,17 @@ async function takeLaunchLock(
       throw error;
     }
   }
-  for (;;) {
-    let taken: ReturnType<typeof takeClaim>;
-    try {
-      taken = takeClaim(context, files.launchLock, launchLockMs(timeoutMs));
-    } catch (error) {
-      throw errorCode(error) === "ENOENT" ? noSuchImage(files) : error;
-    }
-    if ("release" in taken) {
-      return taken.release;
-    }
-    if (context.now() - startedAt >= timeoutMs) {
-      throw beingStarted(files, taken.heldBy, true);
-    }
-    await context.sleep(context.pollMs);
+  try {
+    return takeClaim(context, files.launchLock, launchLockMs(timeoutMs));
+  } catch (error) {
+    throw errorCode(error) === "ENOENT" ? noSuchImage(files) : error;
   }
 }
 
-/** Whether a start holds this image's launch lock now. */
-export function launchLockState(context: ImagesContext, files: ImageFiles): ClaimState {
-  return readClaim(context, files.launchLock, launchLockMs(defaultStartTimeoutMs));
+/** Who holds this image's launch lock now, if anyone does. */
+export function launchHolder(context: ImagesContext, files: ImageFiles): ClaimHolder | undefined {
+  const lock = readClaim(context, files.launchLock, launchLockMs(defaultStartTimeoutMs));
+  return lock.state === "held" ? lock.holder : undefined;
 }
 
 export function beingStarted(files: ImageFiles, holder: ClaimHolder | undefined, outwaited = false): PlexusError {
