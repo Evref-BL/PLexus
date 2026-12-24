@@ -833,7 +833,7 @@ describe("plexus mcp", () => {
     }
   });
 
-  it("lists a session its own tools when what it was listed cannot be read or kept, and forgets the records of old ones", async () => {
+  it("lists a session its own tools when what it was listed cannot be read or kept, whatever the record holds", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "plexus-test-"));
     try {
       const tools = { "http://127.0.0.1:7001/": [tool("class_search")] };
@@ -845,21 +845,68 @@ describe("plexus mcp", () => {
       await names([row("dev", { port: 7001 })], "first");
       const directory = path.join(home, "listed");
       const [record] = fs.readdirSync(directory);
-      for (const broken of ["[[{", "{}", '[[{"name":"class_search"}]]']) {
-        fs.writeFileSync(path.join(directory, record), broken);
+      const file = path.join(directory, record);
+      const kept = fs.readFileSync(file, "utf8");
+      const [[listed]] = JSON.parse(kept) as Tool[][];
+      const schema = listed.inputSchema;
+      const noTools: unknown[] = [
+        {},
+        [[{ name: "class_search" }]],
+        [[listed, 7]],
+        // One listing alone, or two, whose definitions are put together.
+        ...[
+          { ...listed, description: 7 },
+          { ...listed, annotations: { readOnlyHint: "yes" } },
+          { ...listed, inputSchema: { ...schema, type: "string" } },
+          { ...listed, inputSchema: { ...schema, properties: 7 } },
+          { ...listed, inputSchema: { ...schema, required: 7 } },
+          { ...listed, inputSchema: { ...schema, required: [7] } },
+        ].flatMap((broken) => [[[broken]], [[broken], [listed]], [[broken], []]]),
+      ];
+      for (const broken of ["[[{", ...noTools.map((each) => JSON.stringify(each))]) {
+        fs.writeFileSync(file, broken);
         expect(await names([row("dev")], "first"), broken).toEqual(imageToolNames);
       }
 
-      const old = new Date(Date.now() - 31 * 24 * 60 * 60_000);
-      fs.utimesSync(path.join(directory, record), old, old);
-      await names([row("dev", { port: 7001 })], "second");
-      expect(fs.readdirSync(directory)).toHaveLength(1);
-      expect(fs.readdirSync(directory)).not.toContain(record);
-
       // A home that is a file takes no record.
-      const file = path.join(home, "file");
-      fs.writeFileSync(file, "");
-      expect(await names([row("dev", { port: 7001 })], "third", file)).toEqual([...imageToolNames, "class_search"]);
+      const noHome = path.join(home, "file");
+      fs.writeFileSync(noHome, "");
+      expect(await names([row("dev", { port: 7001 })], "third", noHome)).toEqual([...imageToolNames, "class_search"]);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("lists nothing of a record older than thirty days, and removes it with the next one written", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "plexus-test-"));
+    try {
+      const tools = { "http://127.0.0.1:7001/": [tool("class_search")] };
+      const names = async (rows: ImageInfo[], session: string) => {
+        const env = { CLAUDE_CODE_SESSION_ID: session };
+        const { client } = await connect(new FakeImages(rows), tools, undefined, { home, env }, "claude-code");
+        return (await client.listTools()).tools.map((each) => each.name);
+      };
+      const day = 24 * 60 * 60_000;
+      const listed = await names([row("dev", { port: 7001 })], "first");
+      const directory = path.join(home, "listed");
+      const [record] = fs.readdirSync(directory);
+      const aged = (name: string, days: number) => {
+        const then = new Date(Date.now() - days * day);
+        fs.utimesSync(path.join(directory, name), then, then);
+      };
+      aged(record, 29);
+      expect(await names([row("dev")], "first")).toEqual(listed);
+      aged(record, 31);
+      expect(await names([row("dev")], "first")).toEqual(imageToolNames);
+
+      const half = "writing-4242-0a1b2c3d";
+      fs.writeFileSync(path.join(directory, half), "");
+      aged(half, 31);
+      await names([row("dev", { port: 7001 })], "second");
+      const left = fs.readdirSync(directory);
+      expect(left).not.toContain(record);
+      expect(left).not.toContain(half);
+      expect(left).toHaveLength(1);
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }

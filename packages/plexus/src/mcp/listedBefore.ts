@@ -3,17 +3,17 @@
  * serves it next. A host that resumes a session starts another server, and
  * tells its agent which tools that server lists no more. Only a session the
  * host names as it starts the server is known again. A record that cannot be
- * written or read is left out, and no listing fails for it.
+ * written or read, or that holds anything but tools, is left out, and no
+ * listing fails for it.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { Tool } from "@modelcontextprotocol/server";
+import { isSpecType, type Tool } from "@modelcontextprotocol/server";
 import { listedRoot } from "../home.js";
 import { ownedName } from "../images/store.js";
-import { isRecord } from "../json.js";
 
-/** How long a record stays that no server writes again. */
+/** How long a record holds that no server writes again. */
 const keptMs = 30 * 24 * 60 * 60_000;
 
 /**
@@ -37,8 +37,11 @@ export class ListedBefore {
   read(key: RecordKey | undefined): Tool[][] {
     const file = this.fileOf(key);
     try {
-      const listed: unknown = file === undefined ? [] : JSON.parse(fs.readFileSync(file, "utf8"));
-      return Array.isArray(listed) && listed.every((tools) => Array.isArray(tools) && tools.every(isTool)) ? listed : [];
+      if (file === undefined || isOld(file)) {
+        return [];
+      }
+      const listed: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+      return Array.isArray(listed) && listed.every((tools) => Array.isArray(tools) && tools.every(isSpecType.Tool)) ? listed : [];
     } catch {
       return [];
     }
@@ -76,8 +79,8 @@ export class ListedBefore {
   }
 }
 
-function isTool(value: unknown): value is Tool {
-  return isRecord(value) && typeof value.name === "string" && isRecord(value.inputSchema);
+function isOld(file: string): boolean {
+  return Date.now() - fs.statSync(file).mtimeMs > keptMs;
 }
 
 /** Removes the records of sessions long gone, and what a server killed as it wrote left. */
@@ -85,7 +88,7 @@ function forgetOld(directory: string): void {
   for (const name of fs.readdirSync(directory)) {
     const file = path.join(directory, name);
     try {
-      if (Date.now() - fs.statSync(file).mtimeMs > keptMs) {
+      if (isOld(file)) {
         fs.rmSync(file, { force: true });
       }
     } catch {
