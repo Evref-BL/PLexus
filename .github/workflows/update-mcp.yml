@@ -95,22 +95,30 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PR_NUMBER: ${{ steps.proposal.outputs.pull-request-number }}
+          BRANCH: ${{ steps.proposal.outputs.pull-request-branch }}
         run: |
-          for _ in {1..60}; do
-            if gh pr checks "$PR_NUMBER" --required --json name --jq 'length' 2>/dev/null | grep -qx '[1-9][0-9]*'; then
-              gh pr checks "$PR_NUMBER" --required --watch --interval 10
-              # GitHub can refuse the merge for a few seconds after the last check
-              # passes, and fail the branch deletion after a merge that worked: the
-              # pull request's state says whether it merged.
-              for _ in {1..12}; do
-                gh pr merge "$PR_NUMBER" --squash --delete-branch || true
-                [ "$(gh pr view "$PR_NUMBER" --json state --jq .state)" = MERGED ] && exit 0
-                sleep 10
-              done
-              echo "PR #$PR_NUMBER did not merge."
+          # GitHub merges it once every required check has passed. Waiting here on
+          # the checks reported so far is not enough: the gate of the CI is only
+          # reported once all its jobs are done.
+          for _ in {1..180}; do
+            read -r state auto < <(gh pr view "$PR_NUMBER" --json state,autoMergeRequest --jq '"\(.state) \(.autoMergeRequest != null)"') || true
+            case "$state" in
+              MERGED)
+                gh api --silent -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH" || true
+                exit 0 ;;
+              CLOSED)
+                echo "PR #$PR_NUMBER was closed."
+                exit 1 ;;
+            esac
+            if [ "$auto" != true ]; then
+              gh pr merge "$PR_NUMBER" --auto --squash || true
+            fi
+            failed="$(gh pr checks "$PR_NUMBER" --required --json name,bucket --jq '[.[] | select(.bucket == "fail" or .bucket == "cancel") | .name] | join(", ")' 2>/dev/null || true)"
+            if [ -n "$failed" ]; then
+              echo "PR #$PR_NUMBER does not pass: $failed"
               exit 1
             fi
-            sleep 5
+            sleep 10
           done
-          echo "No required check was reported for PR #$PR_NUMBER."
+          echo "PR #$PR_NUMBER did not merge."
           exit 1
