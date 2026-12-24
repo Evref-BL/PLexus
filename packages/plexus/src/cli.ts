@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { text as readAll } from "node:stream/consumers";
 import { runCli } from "./commandLine.js";
+import { leaveOutNpxOptions } from "./npxOptions.js";
 import { startTelemetry } from "./telemetry/sdk.js";
 import { applySettingsFile, quietImageDiagnostics } from "./telemetry/settings.js";
 
@@ -12,6 +13,7 @@ if (Object.keys(applySettingsFile(process.env)).length > 0 && process.env.PLEXUS
   process.env.PLEXUS_TELEMETRY = "1";
 }
 quietImageDiagnostics(process.env);
+leaveOutNpxOptions(process.env);
 const telemetry = await startTelemetry(process.env, { longLived: serves });
 
 /** How long `plexus mcp` waits, as it ends, for its host to read what was written: a host that has gone reads nothing. */
@@ -50,8 +52,9 @@ const signalledExitMs = 1_700;
 // bound its close keeps. A signal that follows changes nothing, and moves no
 // clock: a host that signals the process group of a launcher such as npx,
 // which passes signals on, sends each twice, and another sends SIGTERM right
-// after SIGINT. Only SIGQUIT after another signal, which no launcher passes
-// on, ends it at once: the VMs are killed as it exits, and their images left.
+// after SIGINT. Only SIGQUIT after a signal of another kind, which a person
+// sends, ends it at once: the VMs are killed as it exits, and their images
+// left.
 const closing = new AbortController();
 let signalled: number | undefined;
 // Windows has no SIGQUIT to listen to.
@@ -64,7 +67,7 @@ for (const [signal, code] of signals) {
       signalled = code;
       setTimeout(() => process.exit(code), signalledExitMs);
       closing.abort();
-    } else if (signal === "SIGQUIT") {
+    } else if (signal === "SIGQUIT" && signalled !== code) {
       process.exit(signalled);
     }
   });

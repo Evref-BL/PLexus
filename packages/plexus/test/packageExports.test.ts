@@ -42,7 +42,7 @@ describe("the published surface", () => {
       ".": { types: "./dist/index.d.ts", default: "./dist/index.js" },
       "./package.json": "./package.json",
     });
-    expect(manifest.bin).toEqual({ plexus: "dist/cli.js" });
-    expect(fs.existsSync(path.join(packageRoot, "src", "cli.ts"))).toBe(true);
+    expect(manifest.bin).toEqual({ plexus: "dist/start.cjs" });
+    expect(fs.existsSync(path.join(packageRoot, "src", "start.cts"))).toBe(true);
   });
 });

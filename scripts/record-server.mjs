@@ -9,7 +9,7 @@ import path from "node:path";
 
 const file = process.env.PLEXUS_CHECK_RECORD;
 const program = path.basename(process.argv[1] ?? "");
-if (file !== undefined && process.argv[2] === "mcp" && (program === "plexus" || program === "cli.js")) {
+if (file !== undefined && process.argv[2] === "mcp" && ["plexus", "start.cjs", "cli.js"].includes(program)) {
   /** @param {string} what */
   const record = (what) =>
     fs.appendFileSync(file, `${JSON.stringify({ at: Date.now(), pid: process.pid, ppid: process.ppid, what })}\n`);

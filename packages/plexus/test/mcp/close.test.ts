@@ -244,12 +244,14 @@ describe.skipIf(process.platform === "win32")("plexus mcp closing", () => {
 
   // One close of a host may reach the server as two signals: sent to the
   // process group of npx, which passes on what it gets, SIGTERM comes twice;
-  // Claude Code sends SIGTERM 100 ms after SIGINT.
+  // Claude Code sends SIGTERM 100 ms after SIGINT. PLexus's own start passes
+  // on what it gets too, SIGQUIT included, when it moved to npm's Node.
   it.each([
     { signals: ["SIGTERM", "SIGTERM"], gapMs: 5, behaviour: "serve", exit: 143 },
     { signals: ["SIGTERM", "SIGTERM"], gapMs: 200, behaviour: "immovable", exit: 143 },
     { signals: ["SIGINT", "SIGTERM"], gapMs: 100, behaviour: "immovable", exit: 130 },
     { signals: ["SIGHUP", "SIGTERM"], gapMs: 50, behaviour: "parent", exit: 129 },
+    { signals: ["SIGQUIT", "SIGQUIT"], gapMs: 5, behaviour: "immovable", exit: 131 },
   ] as const)("goes on closing when $signals.1 follows $signals.0 after $gapMs ms, the VM set to $behaviour", async ({ signals, gapMs, behaviour, exit }) => {
     const { home, directory, imagePath } = homeWithImage(behaviour);
     const server = serving(home);
