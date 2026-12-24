@@ -50,9 +50,11 @@ prints the version.
   `alreadyRunning: true`; one a VM runs that took no calls yet is refused
   (`starting`), and one that never will through PLexus too (`no-endpoint`).
   A start that finds another start at work on the image waits for it, within
-  its own time. It fails as soon as the VM reports a failure or exits, naming
-  the logs of its VM, which PLexus keeps for the image's last few
-  starts. It never creates: a missing image is refused.
+  its own time. A headless VM that hangs before it runs PLexus's start script
+  is ended after a minute, and the image started once more within the same
+  time: the answer then has `startedAgain: true`. It fails as soon as the VM
+  reports a failure or exits, naming the logs of its VM, which PLexus keeps for
+  the image's last few starts. It never creates: a missing image is refused.
 - **stop** does not save: the image starts again as it was last saved. The
   image is asked to quit, by evaluating `Smalltalk snapshot: false andQuit:
   true` with the `evaluate` tool its MCP server lists, so that it does what it
@@ -90,7 +92,9 @@ prints the version.
 - **logs** says what each image logged, or the one named: the entries of its
   debug log, `PharoDebug.log` beside its image file, each an error the image
   did not handle with its stack, and what the VM of each of its starts
-  printed, which PLexus keeps for its last few starts. `--from` and `--to`,
+  printed, which PLexus keeps for its last few starts. When the PLexus that
+  started a VM still ran as the VM ended, a line that starts with `[PLexus]`
+  says how it ended. `--from` and `--to`,
   each an ISO date and time, keep the entries dated between them, and the
   starts that began before `--to` and printed after `--from`. The debug log's
   dates are this machine's local time, and so are a time without an offset

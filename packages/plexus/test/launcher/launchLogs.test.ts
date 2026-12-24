@@ -4,9 +4,11 @@ import { describe, expect, it } from "vitest";
 import {
   launchLogPaths,
   pruneLaunchLogs,
+  recordVmEnd,
   removeLaunchLogs,
   startsKept,
   sweepLaunchLogs,
+  vmEndIn,
   type LaunchLogPaths,
 } from "../../src/launcher/launchLogs.js";
 import { tempHome } from "../support/fakeLauncher.js";
@@ -47,6 +49,25 @@ describe("the logs of a start", () => {
     expect(path.basename(launchLogPaths("/logs", "Pharo 13: a/b", firstStart).stdoutPath)).toBe(
       "2026-11-03T10-49-12-354Z-Pharo-13-a-b-launch.out.log",
     );
+  });
+});
+
+describe("how a start's VM ended", () => {
+  it("is written after what the VM printed, and read back", () => {
+    const { logsDir } = logsAndImages();
+    const { stderrPath } = writeStart(logsDir, "task", firstStart);
+    expect(vmEndIn(fs.readFileSync(stderrPath, "utf8"))).toBeUndefined();
+    fs.writeFileSync(stderrPath, "a line with no end");
+    recordVmEnd(stderrPath, 3221225477, null);
+    expect(vmEndIn(fs.readFileSync(stderrPath, "utf8"))).toEqual({ time: expect.any(Number), exitCode: 3221225477 });
+    recordVmEnd(stderrPath, null, "SIGKILL");
+    expect(vmEndIn(fs.readFileSync(stderrPath, "utf8"))).toEqual({ time: expect.any(Number), signal: "SIGKILL" });
+  });
+
+  it("makes no log again that went with its image", () => {
+    const { logsDir } = logsAndImages();
+    recordVmEnd(launchLogPaths(logsDir, "task", firstStart).stderrPath, 0, null);
+    expect(logs(logsDir)).toEqual([]);
   });
 });
 

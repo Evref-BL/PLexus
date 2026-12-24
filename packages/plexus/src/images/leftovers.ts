@@ -1,19 +1,22 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { basesRoot, storeRoot, tmpRoot } from "../home.js";
 import { buildPrefix } from "./names.js";
+import { isClonesDirectory } from "./shortClones.js";
 import { isPidAlive, ownerOf, removeDirectory } from "./store.js";
 
 /**
  * Remove what a PLexus that was killed left: builds in the store, which no
  * list shows and which weigh gigabytes, what it was removing beside the store
- * or the bases when they are on another volume than tmp, and what it was
- * assembling or removing in tmp. Each is named after the process that made
+ * or the bases when they are on another volume than tmp, what it was
+ * assembling or removing in tmp, and on Windows what it was cloning in the
+ * system's temporary directory. Each is named after the process that made
  * it, so what belongs to a process that is gone goes, and a running one keeps
  * its own. Nothing here fails the caller: what cannot go now is tried again
  * next time.
  */
-export async function removeLeftovers(home: string): Promise<void> {
+export async function removeLeftovers(home: string, platform: NodeJS.Platform = process.platform): Promise<void> {
   for (const root of [storeRoot(home), basesRoot(home)]) {
     // A VM that a killed create left may still run in its build: the sweep
     // does not wait for it.
@@ -21,9 +24,11 @@ export async function removeLeftovers(home: string): Promise<void> {
       removeDirectory(home, dir, { wait: false }),
     );
   }
-  await removeOrphans(tmpRoot(home), () => true, (entry) =>
-    fs.rmSync(entry, { recursive: true, force: true }),
-  );
+  const remove = (entry: string) => fs.rmSync(entry, { recursive: true, force: true });
+  await removeOrphans(tmpRoot(home), () => true, remove);
+  if (platform === "win32") {
+    await removeOrphans(os.tmpdir(), isClonesDirectory, remove);
+  }
 }
 
 async function removeOrphans(
