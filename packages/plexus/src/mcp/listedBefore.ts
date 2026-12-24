@@ -16,6 +16,9 @@ import { ownedName } from "../images/store.js";
 /** How long a record holds that no server writes again. */
 const keptMs = 30 * 24 * 60 * 60_000;
 
+/** The files made here: a record, or one a server was still writing. Any other is someone else's. */
+const madeHere = /^([0-9a-f]{32}\.json|writing-\d+-[0-9a-f]{8})$/;
+
 /**
  * Whose record it is: the session, and the scope the host gave the server,
  * null when it serves every image. There is no scope for a server that learns
@@ -85,7 +88,7 @@ function isOld(file: string): boolean {
 
 /** Removes the records of sessions long gone, and what a server killed as it wrote left. */
 function forgetOld(directory: string): void {
-  for (const name of fs.readdirSync(directory)) {
+  for (const name of fs.readdirSync(directory).filter((each) => madeHere.test(each))) {
     const file = path.join(directory, name);
     try {
       if (isOld(file)) {

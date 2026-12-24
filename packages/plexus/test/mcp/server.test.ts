@@ -877,7 +877,7 @@ describe("plexus mcp", () => {
     }
   });
 
-  it("lists nothing of a record older than thirty days, and removes it with the next one written", async () => {
+  it("lists nothing of a record older than thirty days, and removes it with the next one written, but no file of another's", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "plexus-test-"));
     try {
       const tools = { "http://127.0.0.1:7001/": [tool("class_search")] };
@@ -899,14 +899,18 @@ describe("plexus mcp", () => {
       aged(record, 31);
       expect(await names([row("dev")], "first")).toEqual(imageToolNames);
 
+      const others = ["keep.txt", "notes.json", "writing-notes", `${record}.bak`];
       const half = "writing-4242-0a1b2c3d";
-      fs.writeFileSync(path.join(directory, half), "");
-      aged(half, 31);
+      for (const name of [...others, half]) {
+        fs.writeFileSync(path.join(directory, name), "");
+        aged(name, 31);
+      }
       await names([row("dev", { port: 7001 })], "second");
       const left = fs.readdirSync(directory);
+      expect(left).toEqual(expect.arrayContaining(others));
       expect(left).not.toContain(record);
       expect(left).not.toContain(half);
-      expect(left).toHaveLength(1);
+      expect(left).toHaveLength(others.length + 1);
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
