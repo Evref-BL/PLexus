@@ -56,6 +56,7 @@ import { checkoutHolding } from "./checkout.js";
 import { calledSessionId, SessionUses, type SessionCall } from "./hostSession.js";
 import { imageCallBesideTools, imageCallTool, ToolChangeSubscriptions } from "./imageCall.js";
 import { Launches, settledWithin } from "./launches.js";
+import { ListedToHost } from "./listedToHost.js";
 import type { refusalCodes } from "./refusalCodes.js";
 import { definedDifferently, sharedTool } from "./sharedTools.js";
 
@@ -831,7 +832,7 @@ interface ServerParts {
   project: ProjectLearning;
   uses: SessionUses;
   subscriptions: ToolChangeSubscriptions;
-  /** Tells the host its tools changed. */
+  /** Tells the host its tools changed, when they did. */
   toolListChanged: () => Promise<void>;
 }
 
@@ -860,8 +861,15 @@ export function createPlexusMcpServer(
     { name: "plexus", version: plexusVersion },
     { capabilities: { tools: { listChanged: true } }, instructions: serverInstructions },
   );
-  /** Tells the host its tools changed, the trace context of the call that changed them in the notification's `_meta`. */
-  const toolListChanged = (): Promise<void> => {
+  const listedToHost = new ListedToHost();
+  /**
+   * Tells the host its tools changed, unless they are those it was listed, the
+   * trace context of the call that changed them in the notification's `_meta`.
+   */
+  const toolListChanged = async (): Promise<void> => {
+    if (await listedToHost.isCurrent()) {
+      return;
+    }
     const params = withTraceContext(undefined);
     return server.notification({ method: "notifications/tools/list_changed", ...(params === undefined ? {} : { params }) });
   };
@@ -932,14 +940,14 @@ export function createPlexusMcpServer(
   // its own tools go on asking for the project, which each session gives.
   server.setRequestHandler("tools/list", (request, ctx) => {
     host.current = clientIdentity(requestClient(server, ctx)) ?? host.current;
+    const list = () =>
+      listAll(
+        subscriptions.reach(ctx) ? [parts, ...partsBySession.values()] : [parts],
+        partsBySession.size > 0 || parts.project.asksForProject(ctx),
+        subscriptions.reach(ctx),
+      );
     return context.with(contextFromMeta(request.params?._meta), () =>
-      context.with(withSession(context.active(), parts.sessions.current().id), () =>
-        listAll(
-          subscriptions.reach(ctx) ? [parts, ...partsBySession.values()] : [parts],
-          partsBySession.size > 0 || parts.project.asksForProject(ctx),
-          subscriptions.reach(ctx),
-        ),
-      ),
+      context.with(withSession(context.active(), parts.sessions.current().id), () => listedToHost.answer(list)),
     );
   });
   server.setRequestHandler("tools/call", (request, ctx) => {

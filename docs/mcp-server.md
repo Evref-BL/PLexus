@@ -51,10 +51,11 @@ image to call. A call naming none goes to the only image running; while
 several run, to the only one that lists the tool when every one could be
 asked, and it is refused naming them otherwise. After a create that starts its
 image, a start, a stop or a delete, the server tells the host its tool list
-changed; an image started or stopped elsewhere is seen at the next listing.
-The server also listens to each running image its listing finds, on a
-`subscriptions/listen` stream, and tells the host its tool list changed when
-the image says its own tools did, as a load into the image can make them.
+changed, unless the list is the one the host has; an image started or stopped
+elsewhere is seen at the next listing. The server also listens to each running
+image its listing finds, on a `subscriptions/listen` stream, and tells the host
+the same way when the image says its own tools changed, as a load into the
+image can make them.
 Sessions that work in one project share what the server knows of its images:
 an image is asked for its tools once at each listing, and has one stream.
 

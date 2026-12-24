@@ -540,10 +540,11 @@ describe("plexus mcp", () => {
 
   it("listens to each running image its listing finds, and tells the host once when the image's tools change", async () => {
     const images = new FakeImages([row("a", { port: 7001 }), row("b", { port: 7002 })]);
-    const { client, listened, listChanged } = await connect(images, {
+    const tools = {
       "http://127.0.0.1:7001/": [tool("class_search")],
       "http://127.0.0.1:7002/": [tool("class_search")],
-    });
+    };
+    const { client, listened, listChanged } = await connect(images, tools);
 
     await client.listTools();
     await client.listTools();
@@ -553,16 +554,22 @@ describe("plexus mcp", () => {
     ]);
 
     // The changes coming within a tenth of a second, as a load brings several.
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      listened[0].toolsChanged();
-      listened[0].toolsChanged();
-      listened[1].toolsChanged();
-      await vi.advanceTimersByTimeAsync(100);
-    } finally {
-      vi.useRealTimers();
-    }
-    expect(await listChanged()).toBe(1);
+    const change = async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        listened[0].toolsChanged();
+        listened[0].toolsChanged();
+        listened[1].toolsChanged();
+        await vi.advanceTimersByTimeAsync(100);
+      } finally {
+        vi.useRealTimers();
+      }
+      return listChanged();
+    };
+    // They list the same tools still.
+    expect(await change()).toBe(0);
+    tools["http://127.0.0.1:7001/"].push(tool("loaded"));
+    expect(await change()).toBe(1);
 
     // An image no longer running is no longer listened to.
     images.rows = [row("a", { port: 7001 })];
@@ -754,6 +761,20 @@ describe("plexus mcp", () => {
     expect(textOf(result)).toBe(
       "No image is running to take class_search. image_start starts dev; image_create makes another.",
     );
+  });
+
+  it("tells the host of a start or a stop only when it lists other tools than before", async () => {
+    const tools: Record<string, Tool[]> = { "http://127.0.0.1:7001/": [tool("save")] };
+    const images = new FakeImages([row("dev", { port: 7001 })]);
+    const { client, call, listChanged } = await connect(images, tools);
+    await client.listTools();
+    // It ran already, and an image that does not run is deleted.
+    await call("image_start", { image: "dev" });
+    await call("image_delete", { image: "old" });
+    expect(await listChanged()).toBe(0);
+    images.rows = [row("dev")];
+    await call("image_stop", { image: "dev" });
+    expect(await listChanged()).toBe(1);
   });
 
   it("refuses an image argument that is not a name", async () => {
@@ -2181,10 +2202,11 @@ describe("plexus mcp for a host that is not told when its tools change", () => {
   it("asks an image for its tools once, and hears it once, however many sessions work in its project", async () => {
     const heard: Array<() => void> = [];
     const asked: string[] = [];
+    const listed = [tool("save")];
     const { shop, blog, tools, call, ask, told } = servingTwoSessions({
       listTools: async ({ url }) => {
         asked.push(url);
-        return [tool("save")];
+        return [...listed];
       },
       listen: (_endpoint, toolsChanged) => {
         heard.push(toolsChanged);
@@ -2207,10 +2229,12 @@ describe("plexus mcp for a host that is not told when its tools change", () => {
     await call("save", { image: "probe" }, { threadId: "second" });
     expect(asked).toHaveLength(2);
     told.length = 0;
+    listed.push(tool("loaded"));
     heard[0]();
     await vi.waitFor(() => expect(told).toEqual(["notifications/tools/list_changed"]));
+    // Both were asked again, to tell whether the list is another.
     await call("save", { image: "probe" }, { threadId: "third" });
-    expect(asked).toHaveLength(3);
+    expect(asked).toHaveLength(4);
     // As long again as the server gathers changes: no other notice comes.
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(told).toEqual(["notifications/tools/list_changed"]);
