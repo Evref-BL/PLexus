@@ -7,8 +7,8 @@
  *   npm run build
  *   node scripts/check-tool-list.mjs --home <dir>
  *     [--cli <start.cjs>]   what to start: this checkout's build unless given
- *     [--host <name>]       the host it says it is, which can change what an image lists;
- *                           as claude-code, it also resumes sessions in other servers
+ *     [--host <name>]       the host it says it is, which can change what is listed:
+ *                           claude-code searches its tools, and the one it is by default does not
  *     [--template <name>]   what the images are created from
  *
  * It says, for each step, how many tools the images add, the bytes of the
@@ -16,12 +16,14 @@
  * listed tools answered. It fails when:
  *
  * - one of PLexus's own tools is not listed under its name, or a tool is
- *   listed that neither PLexus nor an image has;
+ *   listed that neither PLexus nor the image has;
  * - the tools of the image that runs are not listed as the image itself, asked
  *   by this check, lists them, with `image` beside their arguments;
- * - any of them leaves the list, or changes, as the last image stops, dies or
- *   is deleted, or in a session resumed; or one is listed to a session before
- *   any image ran;
+ * - while none runs, before the first start, after the last stop or in
+ *   another session, a host that searches its tools is not listed the same, or
+ *   any other host is listed one of them;
+ * - the server tells of a change when the list is the one before, or tells of
+ *   none when what the host did there changed it;
  * - a tool that is listed answers a call with nothing, or, while no image
  *   runs, one of an image answers with something that does not name
  *   `image_start` or `image_create`.
@@ -76,7 +78,7 @@ async function connect(session, learns = false) {
     ended = `The server ended: ${signal ?? `exit ${code}`}`;
     for (const { fail } of waiting.values()) fail(new Error(ended));
   });
-  const client = { notices: 0, instructions: "", lastList: "", theirs: [], learns, request, call, list, close };
+  const client = { notices: 0, acted: false, instructions: "", lastList: "", theirs: [], learns, request, call, list, close };
   let id = 0;
   readline.createInterface({ input: server.stdout }).on("line", (line) => {
     const message = JSON.parse(line);
@@ -140,10 +142,10 @@ function imageRow(image) {
   return JSON.parse(listed)[0];
 }
 
-/** The tools an image itself lists to this host, asked for without PLexus. */
-async function toolsOf(image) {
+/** The tools an image itself lists to a host, this one unless named, asked for without PLexus. */
+async function toolsOf(image, host = options.host) {
   const version = "2026-07-28";
-  const meta = { protocolVersion: version, clientInfo, clientCapabilities: {} };
+  const meta = { protocolVersion: version, clientInfo: { ...clientInfo, name: host }, clientCapabilities: {} };
   const _meta = Object.fromEntries(Object.entries(meta).map(([key, value]) => [`io.modelcontextprotocol/${key}`, value]));
   const response = await fetch(imageRow(image).endpoint.url, {
     method: "POST",
@@ -170,9 +172,9 @@ function withoutImage({ inputSchema, ...tool }) {
  * Lists the tools, compares them with those there must be, and calls each.
  * @param {string} what
  * @param {any} client
- * @param {{ runs?: string[], before?: any[] }} state   the images that run, the first of which takes the calls; or, when none does, the images' tools as they must still be listed
+ * @param {string[]} runs   the images that run, the first of which takes the calls
  */
-async function step(what, client, { runs = [], before = [] }) {
+async function step(what, client, runs = []) {
   const problem = (text) => problems.push(`${what}: ${text}`);
   const tools = await client.list();
   const text = JSON.stringify(tools);
@@ -184,8 +186,8 @@ async function step(what, client, { runs = [], before = [] }) {
     const count = tools.filter((tool) => tool.name === name).length;
     if (count !== 1) problem(`${name} is listed ${count} times`);
   }
-  const expected = runs.length === 0 ? before : (await toolsOf(runs[0])).map(withoutImage);
-  const compared = runs.length === 0 ? theirs : theirs.map(withoutImage);
+  const expected = runs.length === 0 ? listedAlways : (await toolsOf(runs[0])).map(withoutImage);
+  const compared = theirs.map(withoutImage);
   if (runs.length > 0 && expected.length === 0) problem(`${runs[0]} itself lists no tool`);
   const problemOf = (found, saying) => {
     if (found.length > 0) problem(`${found.length} tools ${saying}: ${found.map(({ name }) => name).join(", ")}`);
@@ -196,9 +198,9 @@ async function step(what, client, { runs = [], before = [] }) {
   problemOf(expected.filter((tool) => listedAs(tool).length === 1 && !isDeepStrictEqual(listedAs(tool)[0], tool)), "of the images are listed with another definition");
   problemOf(theirs.filter(({ name }) => !expected.some((tool) => tool.name === name)), "are listed that neither PLexus nor an image has");
   problemOf(theirs.filter(({ inputSchema }) => inputSchema.properties?.image === undefined), "of the images take no image");
-  if (runs.length > 0) {
-    problemOf(theirs.filter(({ inputSchema }) => inputSchema.required?.includes("image") !== runs.length > 1), `require image wrongly while ${runs.length} run`);
-  }
+  problemOf(theirs.filter(({ inputSchema }) => (inputSchema.required ?? []).includes("image") !== runs.length > 1), `require image wrongly while ${runs.length} run`);
+  if (same && client.notices > 0) problem("the host was told of a change, and the list is the one before");
+  if (!same && client.acted && client.notices === 0) problem("the host was told of no change, and the list is another");
 
   let refused = 0;
   let answered = 0;
@@ -241,13 +243,25 @@ async function step(what, client, { runs = [], before = [] }) {
       example === "" ? "" : `as: ${example.split("\n")[0]}`].join("  "),
   );
   client.notices = 0;
+  client.acted = false;
 }
 
 /** Calls one of the image tools, which must succeed. */
 async function does(client, name, args) {
   const { failed, said } = await client.call(name, args);
   if (failed) throw new Error(`${name} ${JSON.stringify(args)}: ${said}`);
+  if (name !== "image_list") client.acted = true;
   return said;
+}
+
+/** The images' tools that must be listed while none runs, once an image said them. */
+let listedAlways = [];
+
+/** Lists the tools as a host does when it is told of a change, with no check of them. */
+async function listsAgain(client) {
+  client.lastList = JSON.stringify(await client.list());
+  client.notices = 0;
+  client.acted = false;
 }
 
 fs.mkdirSync(project, { recursive: true });
@@ -256,49 +270,52 @@ const b = await connect("second");
 try {
   console.log(`instructions: ${bytes(a.instructions)} bytes`);
   console.log("step                                images' tools, bytes of the list, list, notices, calls");
-  await step("no image", a, {});
+  // An image must say first what is listed without one. It is asked by another
+  // server, and gone before the first step.
+  await does(b, "image_create", { image: "two", ...template });
+  const its = await toolsOf("two");
+  // An image lists a host that searches its tools more of them.
+  if (its.length > (await toolsOf("two", "a host nobody knows")).length) listedAlways = its.map(withoutImage);
+  console.log(`${options.host} ${listedAlways.length > 0 ? "searches" : "does not search"} its tools`);
+  await does(b, "image_stop", { image: "two", save: true });
+  await step("no image runs", a);
   await does(a, "image_create", { image: "one", ...template });
-  await step("first start", a, { runs: ["one"] });
-  await does(a, "image_create", { image: "two", ...template });
-  await step("second start", a, { runs: ["two", "one"] });
+  await step("first start", a, ["one"]);
+  await does(a, "image_start", { image: "two" });
+  await step("second start", a, ["two", "one"]);
   await does(a, "image_stop", { image: "two" });
-  await step("one stop", a, { runs: ["one"] });
+  await step("one stop", a, ["one"]);
   await does(a, "image_stop", { image: "one", save: true });
-  await step("last stop", a, { before: a.theirs });
+  await step("last stop", a);
   await does(a, "image_start", { image: "one" });
-  await step("start again", a, { runs: ["one"] });
+  await step("start again", a, ["one"]);
 
   // Another server of the project: it is told of nothing the first one does.
-  await step("other client, one runs", b, { runs: ["one"] });
-  let learned = [];
-  if (options.host === "claude-code") {
-    const learning = await connect("learned", true);
-    await does(learning, "image_list", { project });
-    learned = (await learning.list()).filter((tool) => !ownNames.includes(tool.name));
-    if (!isDeepStrictEqual(learned, b.theirs)) problems.push("a server that learned the project lists other tools");
-    await learning.close();
-  }
+  await listsAgain(b);
+  await step("other client, one runs", b, ["one"]);
+  const learning = await connect("learned", true);
+  await does(learning, "image_list", { project });
+  const learned = (await learning.list()).filter((tool) => !ownNames.includes(tool.name));
+  if (!isDeepStrictEqual(learned, b.theirs)) problems.push("a server that learned the project lists other tools");
+  await learning.close();
   await does(a, "image_stop", { image: "one" });
-  await step("other client, stopped by the first", b, { before: b.theirs });
+  await listsAgain(a);
+  await step("other client, stopped by the first", b);
   await does(b, "image_start", { image: "one" });
-  await step("first client, started by the other", a, { runs: ["one"] });
+  await step("first client, started by the other", a, ["one"]);
 
   process.kill(imageRow("one").pids[0], "SIGKILL");
   while (/ is running/.test(await does(a, "image_list", { image: "one" }))) await new Promise((resolve) => setTimeout(resolve, 100));
-  await step("its VM died", a, { before: a.theirs });
+  await step("its VM died", a);
   await does(a, "image_delete", { image: ["one", "two"] });
-  await step("both deleted", a, { before: a.theirs });
-  if (options.host === "claude-code") {
-    for (const [what, session, learns, before] of /** @type {Array<[string, string, boolean, any[]]>} */ ([
-      ["first session resumed", "first", false, a.theirs],
-      ["resumed, no project known yet", "learned", true, learned],
-      ["a new session", "third", false, []],
-    ])) {
-      const next = await connect(session, learns);
-      await step(what, next, { before });
-      await next.close();
-    }
-  }
+  await step("both deleted", a);
+  // As a session resumed, forked or cleared: each has a server of its own.
+  const next = await connect("third");
+  await step("another session", next);
+  await next.close();
+  const unknown = await connect("fourth", true);
+  await step("another, no project known yet", unknown);
+  await unknown.close();
 } catch (error) {
   problems.push(error.message);
 } finally {
