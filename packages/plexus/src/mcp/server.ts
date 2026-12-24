@@ -53,9 +53,10 @@ import type { Display, Endpoint, ImageCall, ImageInfo, ImageMcp, ImageTelemetry,
 import type { CallEnd, SessionUse } from "../images/sessions.js";
 import { plexusVersion } from "../version.js";
 import { checkoutHolding } from "./checkout.js";
-import { calledSessionId, SessionUses, type SessionCall } from "./hostSession.js";
+import { calledSessionId, hostSessionId, SessionUses, type SessionCall } from "./hostSession.js";
 import { imageCallBesideTools, imageCallTool, ToolChangeSubscriptions } from "./imageCall.js";
 import { Launches, settledWithin } from "./launches.js";
+import { ListedBefore } from "./listedBefore.js";
 import type { refusalCodes } from "./refusalCodes.js";
 import { definedDifferently, sharedTool } from "./sharedTools.js";
 
@@ -94,6 +95,8 @@ export interface PlexusMcpServerOptions {
   images?: ImagesApi;
   /** The environment a host may name its session in: the process's, by default. */
   env?: NodeJS.ProcessEnv;
+  /** Where what a session was listed is kept, for the server that serves it next: nowhere when absent. */
+  home?: string;
   /** The scope `images` is in; none when they are every image of the store. */
   scope?: string;
   /** The scope `scope` replaced, whose images `images` reaches too: its project's folder name alone. */
@@ -627,8 +630,8 @@ class ToolChangeStreams {
 interface ProjectImages {
   listings: Listings;
   streams: ToolChangeStreams;
-  /** The tools each running image listed the last time one did, which stay listed while none does. */
-  lastListed: Tool[][];
+  /** The tools each running image listed the last time one did, which stay listed while none does; absent until a listing. */
+  lastListed?: Tool[][];
 }
 
 /** A working session, and the calls it holds. */
@@ -832,6 +835,9 @@ interface ServerParts {
   sessions: WorkingSessions;
   project: ProjectLearning;
   uses: SessionUses;
+  listedBefore: ListedBefore;
+  /** The session the host named as it started this server, if it did. */
+  startedFor: () => string | undefined;
   subscriptions: ToolChangeSubscriptions;
   /** Tells the host its tools changed. */
   toolListChanged: () => Promise<void>;
@@ -881,7 +887,7 @@ export function createPlexusMcpServer(
     if (known === undefined) {
       const listings = new Listings(listToolsOf, host);
       const listen = options.listen ?? ((endpoint, changed, listening) => listenForToolChanges(endpoint.url, changed, listening));
-      known = { listings, streams: new ToolChangeStreams(listen, host, listings, toolListChanged), lastListed: [] };
+      known = { listings, streams: new ToolChangeStreams(listen, host, listings, toolListChanged) };
       knownByScope.set(scope, known);
     }
     return known;
@@ -924,6 +930,8 @@ export function createPlexusMcpServer(
     callToolOn: options.callTool ?? (callTool as NonNullable<PlexusMcpServerOptions["callTool"]>),
     sessions: new WorkingSessions(options.now ?? Date.now),
     uses: new SessionUses(options.env ?? process.env),
+    listedBefore: new ListedBefore(options.home),
+    startedFor: () => hostSessionId(host.current, undefined, options.env ?? process.env),
     subscriptions,
     toolListChanged,
   };
@@ -1180,17 +1188,18 @@ async function listAll(sessions: ServerParts[], asksProject: boolean, told: bool
  * When no image lists any, as when the last one stopped, the answer is the
  * one before: a host told that these tools went tells its agent so in words
  * that can cover the server's own, and answers a call to one itself, where
- * this server would say to start the image.
+ * this server would say to start the image. A session resumed is listed what
+ * the server before listed to it, for the same reason.
  */
 async function listImages(parts: ServerParts): Promise<Tool[][]> {
   // Until the server knows its project, no image is its own.
-  const images = parts.served.current?.images;
-  if (images === undefined) {
+  const serving = parts.served.current;
+  if (serving === undefined) {
     return [];
   }
   const known = parts.known();
   const { listings, streams } = known;
-  const running = answering(await images.list().catch(() => []));
+  const running = answering(await serving.images.list().catch(() => []));
   const answered = await Promise.allSettled(running.map((image) => listedOnceSaved(parts, image.endpoint)));
   const schemas: ListedSchemas = new Map();
   streams.stopHearing(new Set(running.map((image) => image.name)));
@@ -1207,7 +1216,9 @@ async function listImages(parts: ServerParts): Promise<Tool[][]> {
   listings.schemas = schemas;
   if (schemas.size > 0) {
     known.lastListed = listed;
+    parts.listedBefore.write(parts.startedFor(), serving.scope, listed);
   }
+  known.lastListed ??= parts.listedBefore.read(parts.startedFor(), serving.scope);
   return known.lastListed;
 }
 

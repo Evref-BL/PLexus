@@ -57,7 +57,10 @@ The server also listens to each running image its listing finds, on a
 the image says its own tools did, as a load into the image can make them.
 Once no image runs, because the last one stopped, died or was deleted, the
 tools it listed stay listed, until an image that starts lists its own. A call to
-one is refused, and the refusal says to start or create an image.
+one is refused, and the refusal says to start or create an image. A session
+that Claude Code resumes, which starts another server, is listed them again: the
+server keeps the last list of each session in `$PLEXUS_HOME/listed/`, about
+50 KB, for thirty days. A new session is listed no image's tools until one runs.
 Sessions that work in one project share what the server knows of its images:
 an image is asked for its tools once at each listing, and has one stream.
 

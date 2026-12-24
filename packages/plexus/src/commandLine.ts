@@ -8,6 +8,7 @@ import path from "node:path";
 import { callFailed } from "./answers/index.js";
 import { PlexusError } from "./errors.js";
 import { callListedTool } from "./forward/index.js";
+import { defaultHome } from "./home.js";
 import { isRecord } from "./json.js";
 import { Images } from "./images/index.js";
 import type { InternalImagesOptions } from "./images/context.js";
@@ -464,6 +465,7 @@ export async function runCli(
         ...(earlierScope === undefined ? {} : { earlierScope }),
         ...(project === undefined ? {} : { project }),
         ...(display === undefined ? {} : { display }),
+        home: options.home ?? defaultHome(),
         imagesIn: (other, earlier) =>
           dependencies.images(
             other === undefined

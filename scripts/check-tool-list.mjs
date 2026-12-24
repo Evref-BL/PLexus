@@ -7,7 +7,8 @@
  *   npm run build
  *   node scripts/check-tool-list.mjs --home <dir>
  *     [--cli <start.cjs>]   what to start: this checkout's build unless given
- *     [--host <name>]       the host it says it is, which can change what an image lists
+ *     [--host <name>]       the host it says it is, which can change what an image lists;
+ *                           as claude-code, it also resumes a session in another server
  *     [--template <name>]   what the images are created from
  *
  * It says, for each step, how many tools the images add, the bytes of the
@@ -15,7 +16,7 @@
  * listed tools answered. It fails when:
  *
  * - the tools of the images leave the list as the last image stops, dies or
- *   is deleted, or are listed before any image ran;
+ *   is deleted, or are listed to a session before any image ran;
  * - a tool that is listed answers a call with nothing, or, while no image
  *   runs, with something that does not name `image_start` or `image_create`.
  *
@@ -48,9 +49,9 @@ const scope = `plexus_list_${process.pid}`;
 const template = options.template === undefined ? {} : { template: options.template };
 
 /** A host's connection to a server of its own, which lists the tools again only when asked to here. */
-async function connect() {
+async function connect(session) {
   const server = spawn(process.execPath, [cli, "mcp", "--scope", scope], {
-    env: { ...process.env, PLEXUS_HOME: home },
+    env: { ...process.env, PLEXUS_HOME: home, CLAUDE_CODE_SESSION_ID: `${scope} ${session}` },
     stdio: ["pipe", "pipe", "inherit"],
   });
   /** @type {Map<number, { answer: (message: any) => void, fail: (error: Error) => void }>} */
@@ -169,8 +170,8 @@ async function does(client, name, args) {
   return said;
 }
 
-const a = await connect();
-const b = await connect();
+const a = await connect("first");
+const b = await connect("second");
 try {
   console.log(`instructions: ${bytes(a.instructions)} bytes`);
   console.log("step                                images' tools, bytes of the list, list, notices, calls");
@@ -203,6 +204,13 @@ try {
   await step("its VM died", a, { expected: true });
   await does(a, "image_delete", { image: ["one", "two"] });
   await step("both deleted", a, { expected: true });
+  if (options.host === "claude-code") {
+    for (const [session, expected] of /** @type {const} */ ([["first", true], ["third", false]])) {
+      const next = await connect(session);
+      await step(expected ? "first session resumed" : "a new session", next, { expected });
+      await next.close();
+    }
+  }
 } finally {
   for (const image of ["one", "two"]) await a.call("image_delete", { image, stop: true });
   await Promise.all([a.close(), b.close()]);
