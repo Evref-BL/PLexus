@@ -56,6 +56,46 @@ export function launchLogPaths(
   };
 }
 
+/** How a VM ended: the code it exited with, or the signal that ended it. */
+export interface VmEnd {
+  /** When its end was seen, in milliseconds. */
+  time: number;
+  exitCode?: number;
+  signal?: string;
+}
+
+const vmEndLine = /^\[PLexus\] (\S+) The VM (?:exited with code (\d+)|was ended by (SIG\w+))\.$/gm;
+
+/**
+ * Write how a start's VM ended at the end of its error output, where any
+ * process can read it: only the one that started a VM is told. Logs removed
+ * with their image are not made again.
+ */
+export function recordVmEnd(stderrPath: string, exitCode: number | null, signal: string | null): void {
+  const end = exitCode === null ? `was ended by ${signal}` : `exited with code ${exitCode}`;
+  try {
+    const fd = fs.openSync(stderrPath, fs.constants.O_WRONLY | fs.constants.O_APPEND);
+    try {
+      // What the VM printed last may not end its line.
+      const { size } = fs.fstatSync(fd);
+      fs.writeSync(fd, `${size > 0 ? "\n" : ""}[PLexus] ${new Date().toISOString()} The VM ${end}.\n`);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    // The log is gone, or cannot be written: nothing is known of the end.
+  }
+}
+
+/** How the VM ended whose start wrote this error output, if its end was recorded. */
+export function vmEndIn(stderr: string): VmEnd | undefined {
+  const [, time, exitCode, signal] = [...stderr.matchAll(vmEndLine)].at(-1) ?? [];
+  if (time === undefined) {
+    return undefined;
+  }
+  return { time: Date.parse(time), ...(exitCode === undefined ? { signal } : { exitCode: Number(exitCode) }) };
+}
+
 interface LaunchLog {
   file: string;
   start: string;

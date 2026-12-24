@@ -16,6 +16,7 @@ import {
   templates,
 } from "../../src/answers/index.js";
 import { defaultPharoMcpVersion } from "../../src/config/pharoMcpVersion.js";
+import type { ImageEnd } from "../../src/images/end.js";
 import type { LoggedError } from "../../src/images/logs.js";
 import { imageTools } from "../../src/mcp/server.js";
 import type { ImageInfo } from "../../src/types.js";
@@ -380,6 +381,9 @@ describe("image_create, image_start, image_stop and image_delete", () => {
 
   it("says a start, and nothing of pids or endpoints", () => {
     expect(render(started({ name: "p13", display: "headless" }, row("p13", { mcp: pinned })))).toBe("Started image p13.");
+    expect(started({ name: "p13", display: "headless", startedAgain: true }).warnings).toEqual([
+      "Its first VM hung before it reached PLexus's start script: it was ended, and the image started once more.",
+    ]);
     expect(started({ name: "p13", display: "interactive" }).summary).toBe("Started image p13, with its window open.");
     expect(started({ name: "mine", display: "headless" }, row("mine", { mcp: { source: "script", script: "/abs/load.st", everyStart: true } })).summary).toBe(
       "Started image mine, with /abs/load.st filed in again.",
@@ -705,7 +709,11 @@ describe("callFailed", () => {
   it("says the error an image quit on while the call ran, with the frames read, and whether there are more", async () => {
     const closed = forwardFailure("socket hang up", { kind: "closed" });
     const answerLogging = async (logged: () => LoggedError | undefined, found = row("p13")) => {
-      const answer = await callFailed("p13", "evaluate", closed, rowIs(found), listsNothing, logged);
+      const endOf = async (): Promise<ImageEnd> => {
+        const error = logged();
+        return error === undefined ? {} : { error };
+      };
+      const answer = await callFailed("p13", "evaluate", closed, rowIs(found), listsNothing, endOf);
       return answer === undefined ? undefined : render(answer);
     };
     const stopped = "Image p13 stopped before answering evaluate.";
@@ -737,6 +745,62 @@ describe("callFailed", () => {
     expect(await answerLogging(() => ({ time: 0, error: "Halt", frames, more: false }), runningRow("p13", { mcp: pinned }))).toBe(
       "Image p13 closed the connection before answering evaluate, and still runs: check whether the call took effect before making it again.",
     );
+  });
+
+  it("says that the VM of an image crashed while the call ran, only when that is known", async () => {
+    const closed = forwardFailure("socket hang up", { kind: "closed" });
+    const ended = async (end: ImageEnd) =>
+      render((await callFailed("p13", "evaluate", closed, rowIs(row("p13")), listsNothing, async () => end))!).split("\n");
+    const stopped = "Image p13 stopped before answering evaluate";
+    const restart = "Start it with image_start; it starts as it was last saved.";
+    const file = "/images/p13/crash.dmp";
+    const stacks = { cFrames: ["libPharoVMCore.so(interpret+0x222)"], smalltalkFrames: ["LibC>px", "UndefinedObject>DoIt"], moreSmalltalkFrames: true };
+    const frames = ["C stack, its first named frames:", "  libPharoVMCore.so(interpret+0x222)", "Smalltalk stack, its first 2 frames:", "  LibC>px", "  UndefinedObject>DoIt"];
+    const error = { time: 0, error: "Halt", frames: [], more: false };
+
+    const segmentation = { file, cause: { signal: "Segmentation fault", date: "Thu Dec 24 09:44:05 2026", ...stacks } };
+    const crashed = `${stopped}: its VM crashed. It reported Segmentation fault, on Thu Dec 24 09:44:05 2026, in ${file}. ${restart}`;
+    expect(await ended({ crash: segmentation })).toEqual([crashed, ...frames]);
+    // An error logged before the crash is not what ended the image, nor is the code more than the report says.
+    expect(await ended({ crash: segmentation, error, vm: { exitCode: 255 } })).toEqual([crashed, ...frames]);
+    // A report may hold no Smalltalk stack.
+    expect(await ended({ crash: { file, cause: { ...segmentation.cause, cFrames: [], smalltalkFrames: [], moreSmalltalkFrames: false } } })).toEqual([crashed]);
+    const own = { file, cause: { ...segmentation.cause, signal: "VM Error" } };
+    expect((await ended({ crash: own, vmError: "no more heap" }))[0]).toContain("It reported VM Error: no more heap, on Thu Dec 24");
+
+    // On Windows the VM reports exceptions it outlives too: its exit code says which one ended it.
+    const violation = { file, cause: { signal: "STATUS_ACCESS_VIOLATION", date: "2026-12-24 10:36:16.046", exceptionCode: 0xc0000005, ...stacks } };
+    const reported = `While the call ran, its VM reported STATUS_ACCESS_VIOLATION, on 2026-12-24 10:36:16.046, in ${file}.`;
+    expect((await ended({ crash: violation, vm: { exitCode: 0xc0000005 } }))[0]).toBe(
+      `${stopped}: its VM crashed. It reported STATUS_ACCESS_VIOLATION, on 2026-12-24 10:36:16.046, in ${file}. ${restart}`,
+    );
+    expect(await ended({ crash: violation })).toEqual([`${stopped}. ${reported} ${restart}`, ...frames]);
+    expect((await ended({ crash: violation, vm: { exitCode: 3 } }))[0]).toBe(`${stopped}. Its VM exited with code 3. ${reported} ${restart}`);
+    expect((await ended({ crash: violation, error }))[0]).toContain("on an error no handler took: Halt.");
+
+    expect(await ended({ crash: { file } })).toEqual([
+      `${stopped}. While the call ran, its VM wrote a crash report whose cause cannot be read: ${file}. ${restart}`,
+    ]);
+  });
+
+  it("says how the VM of an image ended when nothing says why", async () => {
+    const closed = forwardFailure("socket hang up", { kind: "closed" });
+    const ended = async (end: ImageEnd) => render((await callFailed("p13", "evaluate", closed, rowIs(row("p13")), listsNothing, async () => end))!);
+    for (const [end, said] of [
+      [{ vm: { exitCode: 0 } }, "Its VM exited with code 0, as when code in the image quits it."],
+      [{ vm: { exitCode: 3 } }, "Its VM exited with code 3."],
+      [{ vm: { exitCode: 143 } }, "Its VM exited with code 143, as it does on SIGTERM."],
+      [{ vm: { signal: "SIGKILL" } }, "Its VM was ended by SIGKILL; who sent it is not known."],
+      [{ vm: { exitCode: 0xc0000374 } }, "Its VM ended on the Windows exception 0xC0000374, heap corruption."],
+      [{ vm: { exitCode: 0xc0000026 } }, "Its VM ended on the Windows exception 0xC0000026."],
+      // Windows gives an exit with -1 as this.
+      [{ vm: { exitCode: 0xffffffff } }, "Its VM exited with code 4294967295."],
+      [{ vmError: "no more heap.", vm: { exitCode: 3 } }, "Its VM ended on an error of its own: no more heap. Its VM exited with code 3."],
+    ] satisfies Array<[ImageEnd, string]>) {
+      expect(await ended(end)).toBe(
+        `Image p13 stopped before answering evaluate. ${said} Start it with image_start; it starts as it was last saved.`,
+      );
+    }
   });
 
   it("says what became of the call to an image that still runs", async () => {

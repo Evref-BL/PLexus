@@ -210,7 +210,11 @@ export interface StartOutput {
   started: string;
   /** The end of what the VM printed on its standard output, absent when it printed nothing. */
   stdout?: string;
-  /** The end of what it printed on its standard error, absent when it printed nothing. */
+  /**
+   * The end of what it printed on its standard error, then a line of
+   * PLexus's own that says how the VM ended, when the process that started it
+   * still ran then; absent when there is neither.
+   */
   stderr?: string;
 }
 
@@ -224,6 +228,8 @@ export interface StartResult {
   telemetry?: ImageTelemetry;
   /** The image was already running and answering, and was left as it was. */
   alreadyRunning?: true;
+  /** Its VM hung before it reached PLexus's start script: it was ended, and the image started once more. */
+  startedAgain?: true;
 }
 
 export interface StopResult {

@@ -80,15 +80,15 @@ function instant(given: string | Date | undefined, option: string): number {
 }
 
 function logsOf(files: ImageFiles, logsDir: string, from: number, to: number): ImageLogs {
-  const read = readEnd(path.join(files.dir, "PharoDebug.log"), debugLogBytes);
+  const read = readPart(path.join(files.dir, "PharoDebug.log"), debugLogBytes);
   const entries = debugLogEntries(read.text);
   const dated = entries.filter((entry) => entry.time >= from && entry.time <= to);
   const kept = dated.slice(-entriesKept);
   const starts = launchLogsOf(logsDir, files.diskName)
     .filter((start) => Date.parse(start.started) <= to && lastWritten(start) >= from)
     .map((start): StartOutput => {
-      const stdout = tail(readEnd(start.stdoutPath, outputChars * 4));
-      const stderr = tail(readEnd(start.stderrPath, outputChars * 4));
+      const stdout = tail(readPart(start.stdoutPath, outputChars * 4));
+      const stderr = tail(readPart(start.stderrPath, outputChars * 4));
       return { started: start.started, ...(stdout ? { stdout } : {}), ...(stderr ? { stderr } : {}) };
     });
   // A log cut says from when it was read: its first entry, or when it was
@@ -138,7 +138,7 @@ export const framesKept = 10;
  */
 export function loggedError(context: ImagesContext, name: string, from: number): LoggedError | undefined {
   const files = existingImage(context, name);
-  const entry = debugLogEntries(readEnd(path.join(files.dir, "PharoDebug.log"), debugLogBytes).text)
+  const entry = debugLogEntries(readPart(path.join(files.dir, "PharoDebug.log"), debugLogBytes).text)
     .filter((each) => each.time >= from)
     .at(-1);
   if (entry === undefined || !entry.quit) {
@@ -296,10 +296,11 @@ function tail(read: { text: string; cut: boolean }): string {
 }
 
 /**
- * The last `bytes` of a regular file, or all of a smaller one, whether it
- * was cut, and when it was last written; nothing when it cannot be read.
+ * The last `bytes` of a regular file, or its first ones, or all of a smaller
+ * one, whether it was cut, and when it was last written; nothing when it
+ * cannot be read.
  */
-function readEnd(file: string | undefined, bytes: number): { text: string; cut: boolean; modified?: number } {
+export function readPart(file: string | undefined, bytes: number, part: "end" | "start" = "end"): { text: string; cut: boolean; modified?: number } {
   const none = { text: "", cut: false };
   if (file === undefined) {
     return none;
@@ -314,7 +315,7 @@ function readEnd(file: string | undefined, bytes: number): { text: string; cut: 
     const stat = fs.fstatSync(fd);
     const length = Math.min(stat.size, bytes);
     const buffer = Buffer.alloc(length);
-    const got = fs.readSync(fd, buffer, 0, length, stat.size - length);
+    const got = fs.readSync(fd, buffer, 0, length, part === "end" ? stat.size - length : 0);
     return { text: buffer.subarray(0, got).toString("utf8"), cut: stat.size > length, modified: stat.mtimeMs };
   } catch {
     return none;

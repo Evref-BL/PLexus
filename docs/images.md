@@ -137,6 +137,13 @@ A base forgets the Iceberg repositories its load cloned into the image's directo
 deletes their clones, so that a project loading MCP under another repository
 spec, a fork or a branch, clones it anew.
 
+On Windows, the pinned MCP is cloned into a directory with a short path, in
+`$PLEXUS_HOME/tmp` or in the system's temporary directory when its path is
+shorter, and that directory is deleted once MCP is loaded: Iceberg refuses a
+path of more than 260 characters, which a clone inside the image would reach
+with a long `PLEXUS_HOME`. What a `--script` build clones stays in the image,
+and needs a short `PLEXUS_HOME`.
+
 Before anything loads, PLexus has Iceberg clone `github://` repositories over
 HTTPS (`Iceberg remoteTypeSelector: #httpsUrl`), which a public repository
 needs no credentials for; a base keeps that setting, and a copy puts the

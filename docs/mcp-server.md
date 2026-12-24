@@ -129,6 +129,40 @@ process it happens, and first writes the error to its `PharoDebug.log`, then
 the stacks of all its processes. When the image quit so while the call ran,
 the answer gives that error and the first frames of its stack.
 
+When an image stopped while a call ran, the answer says what is known of the
+cause, and nothing else. `plexus image call` says the same.
+
+- **Its VM crashed.** The VM writes a report in `crash.dmp`, beside the image
+  file. The answer gives the signal, its date, the path of the file, and the
+  first frames of the C stack and of the active Smalltalk process. It reads
+  only what was written after the call was sent. On Windows a report can also
+  be of an exception that the VM survived, when code in the image raised the
+  VM's log level. So the answer says that the VM crashed when the code it
+  exited with is that exception's, and otherwise only that the VM reported the
+  exception while the call ran.
+- **Its VM ended without a report.** The answer gives the code the VM exited
+  with, or the signal that ended it. Only the PLexus process that started the
+  VM learns this. It writes it at the end of the start's error output, where
+  every other PLexus process reads it. An image started by `plexus image
+  start`, which ends once the image answers, has no such line. On Windows,
+  the exit code of a process ended by another is the one the other chose.
+
+PLexus starts a VM with `--maxFramesToLog=200`, so that the report of a deep
+recursion does not delay the answer. A VM that does not know this option is
+started without it.
+
+A VM on Windows writes no report by itself. The script that starts the image's
+MCP server asks Windows to have the VM write one for an exception that nothing
+handled. An exception that a library handles is not reported and costs nothing
+more. These crashes there leave no report, and the answer gives only the exit
+code:
+
+- One before that script runs.
+- One that ends the process at once, such as a call to `abort()`.
+- One in a primitive that code the VM compiled calls directly, such as a loop
+  that reads memory at a wrong address.
+- One of a Pharo 9 image.
+
 ## When the server closes
 
 The server closes when its host closes its input, or sends it a signal:

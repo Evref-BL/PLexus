@@ -11,7 +11,8 @@ import { defaultPharoMcpVersion } from "../config/pharoMcpVersion.js";
 import { listTools } from "../forward/index.js";
 import { forwardError, isForwardError } from "../forward/jsonRpc.js";
 import { endpointOf } from "../images/endpoint.js";
-import type { LoggedError } from "../images/logs.js";
+import type { CrashReport } from "../images/crashReport.js";
+import type { ImageEnd } from "../images/end.js";
 import type { StartResult } from "../images/start.js";
 import type { Endpoint, ImageInfo, ImageSession, ImageState, ImageTelemetry, ImageTool, Template } from "../types.js";
 import * as texts from "./texts.js";
@@ -462,7 +463,7 @@ export function projectAttached(root: string, said: string, refused: boolean): T
  * calls.
  */
 export function started(
-  result: Pick<StartResult, "name" | "display" | "telemetry" | "alreadyRunning">,
+  result: Pick<StartResult, "name" | "display" | "telemetry" | "alreadyRunning" | "startedAgain">,
   row?: ImageInfo,
   enrollment: Enrollment = {},
 ): ToolAnswer {
@@ -476,7 +477,11 @@ export function started(
           interactive: result.display === "interactive",
           ...(everyStart === undefined ? {} : { everyStart }),
         }),
-    warnings: [...(older === undefined ? [] : [older]), ...telemetry.warnings],
+    warnings: [
+      ...(result.startedAgain ? [texts.startedAgain()] : []),
+      ...(older === undefined ? [] : [older]),
+      ...telemetry.warnings,
+    ],
     fields: telemetry.fields,
   };
 }
@@ -588,8 +593,8 @@ export const listingWaitMs = 5_000;
  * image answers it does not have is answered with the one it lists that the
  * call most likely meant: `listToolsAt` lists them at the image's endpoint,
  * asking the image itself unless given, and a listing that fails names none.
- * An image that no longer runs is answered with the error it quit on while
- * the call ran, if `loggedWhileCalled` reads one.
+ * An image that no longer runs is answered with what `endOf` knows of its
+ * end: the error it quit on, its VM's crash, or how its VM ended.
  */
 export async function callFailed(
   image: string,
@@ -598,7 +603,7 @@ export async function callFailed(
   rowOf: () => Promise<ImageInfo | undefined>,
   listToolsAt: (endpoint: Endpoint) => Promise<ReadonlyArray<{ name: string }>> = (endpoint) =>
     listTools(endpoint, { timeoutMs: listingWaitMs }),
-  loggedWhileCalled: () => LoggedError | undefined = () => undefined,
+  endOf: () => Promise<ImageEnd> = async () => ({}),
 ): Promise<ToolAnswer | undefined> {
   const failure = isForwardError(error)
     ? error
@@ -618,7 +623,7 @@ export async function callFailed(
     return said(texts.didNotAnswer(image, tool, withoutFinalPeriod(failure.message)));
   }
   if (!row.running) {
-    return stoppedBeforeAnswering(image, tool, loggedWhileCalled);
+    return stoppedBeforeAnswering(image, tool, await endOf().catch(() => ({})));
   }
   switch (failure.kind) {
     case "no-handshake":
@@ -634,23 +639,49 @@ export async function callFailed(
   }
 }
 
-/** An image that stopped during a call, with the error it quit on then and the first frames of its stack, if it logged one. */
-function stoppedBeforeAnswering(image: string, tool: string, loggedWhileCalled: () => LoggedError | undefined): ToolAnswer {
-  let logged: LoggedError | undefined;
-  try {
-    logged = loggedWhileCalled();
-  } catch {
-    // A log that cannot be read says nothing.
+/**
+ * An image that stopped during a call, with the one cause that is known: the
+ * crash its VM ended on, else the error it quit on, else how its VM ended. A
+ * report of an exception the VM may have outlived is given as what the VM
+ * reported while the call ran, and not as the cause.
+ */
+function stoppedBeforeAnswering(image: string, tool: string, end: ImageEnd): ToolAnswer {
+  const { error, crash, vmError, vm } = end;
+  const cause = crash?.cause;
+  const crashed =
+    cause !== undefined && (cause.exceptionCode === undefined || cause.exceptionCode === vm?.exitCode);
+  if (crash !== undefined && cause !== undefined && crashed) {
+    return {
+      ...said(texts.vmCrashed(image, tool, cause, crash.file, vmError)),
+      groups: crashGroups(cause),
+    };
   }
-  if (logged === undefined) {
-    return said(texts.stoppedBeforeAnswering(image, tool));
+  if (error !== undefined) {
+    return {
+      ...said(texts.quitOnError(image, tool, withoutFinalPeriod(error.error))),
+      ...(error.frames.length === 0
+        ? {}
+        : { groups: [{ label: texts.loggedStack(error.frames.length, error.more), lines: error.frames }] }),
+    };
   }
+  const known = [
+    ...(vmError === undefined ? [] : [texts.vmFoundError(withoutFinalPeriod(vmError))]),
+    ...(vm === undefined ? [] : [texts.vmEnded(vm)]),
+    ...(crash === undefined ? [] : [cause === undefined ? texts.unreadCrashReport(crash.file) : texts.reportedException(cause, crash.file)]),
+  ];
   return {
-    ...said(texts.quitOnError(image, tool, withoutFinalPeriod(logged.error))),
-    ...(logged.frames.length === 0
-      ? {}
-      : { groups: [{ label: texts.loggedStack(logged.frames.length, logged.more), lines: logged.frames }] }),
+    ...said(texts.stoppedBeforeAnswering(image, tool, known)),
+    ...(cause === undefined ? {} : { groups: crashGroups(cause) }),
   };
+}
+
+function crashGroups(cause: NonNullable<CrashReport["cause"]>): NonNullable<ToolAnswer["groups"]> {
+  return [
+    ...(cause.cFrames.length === 0 ? [] : [{ label: texts.cStack, lines: cause.cFrames }]),
+    ...(cause.smalltalkFrames.length === 0
+      ? []
+      : [{ label: texts.smalltalkStack(cause.smalltalkFrames.length, cause.moreSmalltalkFrames), lines: cause.smalltalkFrames }]),
+  ];
 }
 
 function noSuchTool(

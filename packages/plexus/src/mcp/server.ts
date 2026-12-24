@@ -31,7 +31,7 @@ import { type Listening, listenForToolChanges } from "../forward/listen.js";
 import { endpointOf } from "../images/endpoint.js";
 import type { Images } from "../images/index.js";
 import type { Answering } from "../images/list.js";
-import type { LoggedError } from "../images/logs.js";
+import type { CallSent, ImageEnd } from "../images/end.js";
 import { checkScope, earlierScopeOfProject, scopeOfDisk, scopeOfProject, scopesNamed } from "../images/names.js";
 import { isPidAlive } from "../images/store.js";
 import { realPath } from "../launcher/files.js";
@@ -69,7 +69,8 @@ import { definedDifferently, sharedTool } from "./sharedTools.js";
  */
 export type ImagesApi = Pick<Images, "templates" | "list" | "create" | "start" | "stop" | "delete"> & {
   answering: (name?: string) => Answering | undefined;
-  loggedError: (name: string, from: number) => LoggedError | undefined;
+  callSent: (name: string) => CallSent;
+  imageEnd: (name: string, sent: CallSent) => Promise<ImageEnd>;
   used: (name: string, use: SessionUse, call?: ImageCall) => void;
   callEnded: (name: string, id: string, call: ImageCall, end: CallEnd) => void;
   useEnded: (name: string, id: string) => void;
@@ -1873,9 +1874,7 @@ async function forward(
     return refused(error);
   }
   const recording = target.telemetry === undefined ? {} : { imageTelemetry: target.telemetry };
-  // What the image logs from now on, the call may have made it log. The debug
-  // log dates its entries by this machine's clock.
-  const sent = Date.now();
+  const sent = images.callSent(target.name);
   try {
     return { result: await callOn(target.endpoint, target.name, rest), image: target.name, ...recording };
   } catch (error) {
@@ -1885,7 +1884,7 @@ async function forward(
       error,
       async () => (await images.list(target.name))[0],
       listToolsAt,
-      () => images.loggedError(target.name, sent),
+      () => images.imageEnd(target.name, sent),
     );
     // A cancelled call is answered nothing: the host gave up on it.
     return { result: answer === undefined ? failure(error) : text(answers.render(answer), true), image: target.name, ...recording };

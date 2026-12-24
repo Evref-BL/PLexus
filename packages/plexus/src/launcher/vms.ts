@@ -109,6 +109,22 @@ export function vmExecutable(vmDirectory: string): string | undefined {
   return known ?? scanForExecutable(vmDirectory);
 }
 
+/**
+ * Whether a VM knows an option, which its library then names. A VM does not
+ * start on one it does not know, and a slot may hold an old one.
+ */
+export function vmKnows(vmPath: string, option: string): boolean {
+  const beside = path.dirname(vmPath);
+  for (const library of ["PharoVMCore.dll", "lib/libPharoVMCore.so", "../lib/libPharoVMCore.so", "Plugins/libPharoVMCore.dylib"]) {
+    try {
+      return fs.readFileSync(path.join(beside, library)).includes(option);
+    } catch {
+      // Not laid out so.
+    }
+  }
+  return false;
+}
+
 /** The directory of slot `vmId` whose VM comes from `url`: the slot's name, but Pharo 9's on Windows. */
 export function slotDirectory(vmId: string, url: string | undefined): string {
   return url === pharo9WindowsVm.url ? pharo9WindowsVm.slot : vmId;

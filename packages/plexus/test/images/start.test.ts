@@ -202,6 +202,72 @@ describe("start", () => {
     expect(launcher.processes).toEqual([]);
   });
 
+  describe("a VM that hangs before the start script", () => {
+    /** As `setup`, with VMs that never reach the script, but for those `healthy` numbers from 1. */
+    function hanging(healthy: number[] = [], reaches = false) {
+      const made = setup({ pollMs: 5_000 });
+      const { home, launcher, dir, plexus, imagePath } = made;
+      made.launcher.launchAnswer = () => {
+        const vm = launcher.run(imagePath, { script: path.join(plexus, "start.st") });
+        if (healthy.includes(launcher.called("startImage").length)) {
+          writeEndpoint(dir, { port: 7001, pid: vm.pid });
+        } else if (reaches) {
+          fs.writeFileSync(path.join(plexus, "start-status.properties"), "status=reached\r");
+        }
+        return launched(vm.pid, home);
+      };
+      return made;
+    }
+
+    it("is ended, and the image started once more", async () => {
+      const { launcher, context } = hanging([2]);
+      const seen: number[] = [];
+
+      const started = await start(context, "dev", { onLaunch: (vm) => seen.push(vm.pid) });
+
+      expect(started).toMatchObject({ pids: [4_001], seconds: 60, startedAgain: true });
+      expect(launcher.called("killProcess")).toEqual([{ pid: 4_000 }]);
+      expect(launcher.processes.map((vm) => vm.pid)).toEqual([4_001]);
+      expect(seen).toEqual([4_000, 4_001]);
+    });
+
+    it("is not started a third time, and the failure says that neither reached it", async () => {
+      const { launcher, context } = hanging();
+      const startedAt = context.now();
+
+      const error = (await start(context, "dev").catch((caught: unknown) => caught)) as Error;
+
+      expect(error).toMatchObject({ code: "start-failed" });
+      expect(error.message).toContain("Image dev did not answer within 300 s. Its VM never reached PLexus's start script.\nVM logs: ");
+      expect(error.message).toContain("Its first VM hung before it reached PLexus's start script: it was ended, and the image started once more.");
+      expect(context.now() - startedAt).toBe(300_000);
+      expect(launcher.called("startImage")).toHaveLength(2);
+      expect(launcher.processes).toEqual([]);
+    });
+
+    it("is waited for when it reached the script, has a window, or leaves too little time for another", async () => {
+      for (const [made, options] of [
+        [hanging([], true), {}],
+        [hanging(), { display: "interactive" }],
+        [hanging(), { timeoutMs: 119_000 }],
+      ] as const) {
+        await expect(start(made.context, "dev", options)).rejects.toMatchObject({ code: "start-failed" });
+        expect(made.launcher.called("startImage")).toHaveLength(1);
+      }
+    });
+
+    it("has no other started beside it when it cannot be ended", async () => {
+      const { launcher, context } = hanging([2]);
+      launcher.nextPid = process.pid;
+      launcher.killProcess = async () => failed("kill EPERM");
+
+      await expect(start(context, "dev")).rejects.toMatchObject({
+        message: expect.stringMatching(/did not answer within 60 s\. .*\n.*\nKilling pid \d+ failed: kill EPERM/),
+      });
+      expect(launcher.called("startImage")).toHaveLength(1);
+    });
+  });
+
   it("says what the launcher said when it could not launch", async () => {
     const { launcher, context } = setup();
     launcher.launchAnswer = () => failed("Profile-scoped image launch could not find image file.");
