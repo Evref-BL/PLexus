@@ -23,6 +23,7 @@ import { prepare, type KeptRepositories } from "./prepare.js";
 import {
   exists,
   imageFiles,
+  imageIdentity,
   isFile,
   isImage,
   ownedName,
@@ -61,14 +62,14 @@ const oldestPharo = 9;
  * Copy the image `from` names into the store as `files`, then prepare it
  * there: its clones made its own, MCP kept or loaded, saved. Whether a VM ran
  * the image copied, whose last save the copy then holds, and the repositories
- * it kept whose clone is outside the copy.
+ * it kept whose clone is outside the copy, and the copy's identity.
  */
 export async function createFromImage(
   context: ImagesContext,
   files: ImageFiles,
   from: string,
   options: { script?: string; everyStart: boolean; disposable: boolean; attaches?: string },
-): Promise<{ sourceRunning: boolean; repositories?: KeptRepositories }> {
+): Promise<{ sourceRunning: boolean; repositories?: KeptRepositories; imageIdentity: string }> {
   const source = sourceOf(context, from);
   checkCopiable(source);
   const sourceRunning = await context.launcher().runsImageFile(source.imagePath);
@@ -118,8 +119,9 @@ export async function createFromImage(
     if (options.everyStart && options.script !== undefined) {
       fs.writeFileSync(files.onStart, `${options.script}\n`, "utf8");
     }
+    const identity = imageIdentity(files) ?? "";
     fs.rmSync(files.building, { force: true });
-    return { sourceRunning, ...(prepared.repositories === undefined ? {} : { repositories: prepared.repositories }) };
+    return { sourceRunning, imageIdentity: identity, ...(prepared.repositories === undefined ? {} : { repositories: prepared.repositories }) };
   } catch (error) {
     if (ours) {
       await removeAfterFailure(context.home, files);

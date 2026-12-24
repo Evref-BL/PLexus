@@ -51,13 +51,14 @@ export function readClaim(context: ImagesContext, file: string, maxAgeMs: number
 
 /**
  * Hold the claim `file` names, taking it over from a holder that is gone.
- * Answers how to release it, or who holds it instead.
+ * Answers how to release it and whether it is still held, which a holder that
+ * took longer than others wait must ask, or who holds it instead.
  */
 export function takeClaim(
   context: ImagesContext,
   file: string,
   maxAgeMs: number,
-): { release: () => Promise<void> } | { heldBy?: ClaimHolder } {
+): { release: () => Promise<void>; held: () => boolean } | { heldBy?: ClaimHolder } {
   const content = claimContent(context);
   // Each round either creates the claim, finds it held, or removes a stale
   // one; losing every round to other processes is losing to a live holder.
@@ -65,7 +66,10 @@ export function takeClaim(
     try {
       fs.writeFileSync(file, content, { flag: "wx" });
       const made = claimFile(file)?.identity;
-      return { release: () => releaseClaim(context, file, made) };
+      return {
+        release: () => releaseClaim(context, file, made),
+        held: () => made !== undefined && claimFile(file)?.identity === made,
+      };
     } catch (error) {
       if (errorCode(error) !== "EEXIST") {
         throw error;

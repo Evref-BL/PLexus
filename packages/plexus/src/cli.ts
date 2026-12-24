@@ -5,13 +5,17 @@ import { startTelemetry } from "./telemetry/sdk.js";
 import { applySettingsFile, quietImageDiagnostics } from "./telemetry/settings.js";
 
 const argv = process.argv.slice(2);
+const serves = argv[0] === "mcp";
 // Joining the tools' telemetry writes the settings file; it enrolls the
 // images this command handles too, unless PLEXUS_TELEMETRY says otherwise.
 if (Object.keys(applySettingsFile(process.env)).length > 0 && process.env.PLEXUS_TELEMETRY === undefined) {
   process.env.PLEXUS_TELEMETRY = "1";
 }
 quietImageDiagnostics(process.env);
-const telemetry = await startTelemetry(process.env, { longLived: argv[0] === "mcp" });
+const telemetry = await startTelemetry(process.env, { longLived: serves });
+
+/** How long `plexus mcp` waits, as it ends, for its host to read what was written: a host that has gone reads nothing. */
+const outputWaitMs = 200;
 
 /**
  * Ends the process once a command is done, `plexus mcp`'s host has closed its
@@ -25,26 +29,44 @@ function end(code: number): void {
   if (ending) return;
   ending = true;
   process.exitCode = code;
-  void telemetry.shutdown().finally(() => process.stdout.write("", () => process.exit(code)));
+  const exit = () => process.exit(code);
+  void telemetry.shutdown().finally(() => {
+    process.stdout.write("", exit);
+    if (serves) setTimeout(exit, outputWaitMs);
+  });
 }
+
+/**
+ * When `plexus mcp` exits after the first signal, whatever it still waits
+ * for: its close keeps a bound of its own, and what is left is for its spans.
+ * Hosts kill it two seconds after their signal.
+ */
+const signalledExitMs = 1_700;
 
 // A signal ends a command at once, through `end`, so that the VM a start
 // waits for, which leads a process group of its own and so gets no signal
 // the terminal sends, is killed as the process exits: a hangup too. `plexus
 // mcp` closes first, and stops the disposable images it launched within the
-// bound its close keeps; a second signal ends it at once.
+// bound its close keeps. A signal that follows changes nothing, and moves no
+// clock: a host that signals the process group of a launcher such as npx,
+// which passes signals on, sends each twice, and another sends SIGTERM right
+// after SIGINT. Only SIGQUIT after another signal, which no launcher passes
+// on, ends it at once: the VMs are killed as it exits, and their images left.
 const closing = new AbortController();
 let signalled: number | undefined;
 // Windows has no SIGQUIT to listen to.
 const signals = [["SIGTERM", 143], ["SIGINT", 130], ["SIGHUP", 129], ...(process.platform === "win32" ? [] : [["SIGQUIT", 131]] as const)] as const;
 for (const [signal, code] of signals) {
   process.on(signal, () => {
-    if (argv[0] !== "mcp" || signalled !== undefined) {
-      end(signalled ?? code);
-      return;
+    if (!serves) {
+      end(code);
+    } else if (signalled === undefined) {
+      signalled = code;
+      setTimeout(() => process.exit(code), signalledExitMs);
+      closing.abort();
+    } else if (signal === "SIGQUIT") {
+      process.exit(signalled);
     }
-    signalled = code;
-    closing.abort();
   });
 }
 

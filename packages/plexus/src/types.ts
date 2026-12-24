@@ -1,4 +1,5 @@
 import type { KillGrace } from "./launcher/kill.js";
+import type { StartedVm } from "./launcher/port.js";
 
 export type Display = "headless" | "interactive";
 
@@ -282,6 +283,13 @@ export interface CreateOptions {
    * its archive changed. A script builds from the archive every time.
    */
   fresh?: boolean;
+  /**
+   * Told what tells the image from one made since under its name, once it is
+   * in the store.
+   *
+   * @internal `plexus mcp`'s, which may have to delete it as it closes.
+   */
+  onCreated?: (imageIdentity: string) => void;
 }
 
 export interface StartOptions {
@@ -289,12 +297,38 @@ export interface StartOptions {
   /** How long the image has to answer: 300000 unless given. */
   timeoutMs?: number;
   /**
-   * Told the pid of the VM as soon as it is launched, before the image
-   * answers.
+   * Start the image only if it is still the one with this identity.
+   *
+   * @internal `plexus mcp`'s, which starts what it just created.
+   */
+  imageIdentity?: string;
+  /**
+   * Told of the VM as soon as it is launched, before the image answers. The
+   * start fails with what it throws, and leaves the VM to it.
    *
    * @internal `plexus mcp`'s, which stops what it launched as it closes.
    */
-  onLaunch?: (pid: number) => void;
+  onLaunch?: (vm: LaunchedVm) => void;
+  /**
+   * Whether the VM is being ended by who was told of it: the start then
+   * fails once it is gone, though no process list ever showed it.
+   *
+   * @internal `plexus mcp`'s, as it closes.
+   */
+  givenUp?: () => boolean;
+}
+
+/**
+ * A VM a start launched, and the image it was launched on.
+ *
+ * @internal
+ */
+export interface LaunchedVm extends StartedVm {
+  pid: number;
+  /** Whether the image is one that every stop deletes. */
+  disposable: boolean;
+  /** What tells the image from one made since under its name. */
+  imageIdentity: string;
 }
 
 export interface StopOptions {
@@ -311,6 +345,14 @@ export interface StopOptions {
    * as it closes.
    */
   kill?: Partial<KillGrace>;
+  /**
+   * Stop this VM of a disposable image and no other, and delete the image
+   * only if it is still the one the VM was launched on and nothing runs it.
+   *
+   * @internal `plexus mcp`'s, whose image another session may have replaced
+   * or started again by the time it closes.
+   */
+  launched?: LaunchedVm;
 }
 
 /** The library reads no environment: what the command takes from it, a program passes here. */

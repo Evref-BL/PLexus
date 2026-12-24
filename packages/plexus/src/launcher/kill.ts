@@ -61,30 +61,111 @@ export function killTreeNow(pid: number): void {
  * Asks the process to stop and kills it outright once `killGraceMs` has
  * passed, then, once it is gone, does the same with what it started, given
  * `groupGraceMs`. Rejects with ESRCH when neither the process nor a group it
- * led runs, and with EINVAL for a pid no VM has.
+ * led runs, and with EINVAL for a pid no VM has. Given `vm`, it goes by it
+ * too: its pid may become another process's within the grace.
  */
-export async function endTree(pid: number, grace: Partial<KillGrace> = {}): Promise<void> {
+export async function endTree(pid: number, grace: Partial<KillGrace> = {}, vm?: StartedVm): Promise<void> {
   refuseNonVm(pid);
   const { killGraceMs, groupGraceMs } = { ...defaultKillGrace, ...grace };
   if (process.platform === "win32") {
     return taskkill(pid);
   }
-  const leads = groupRuns(pid);
-  if (isPidAlive(pid)) {
+  const runs = () => vm?.runs() !== false && isPidAlive(pid);
+  const groupLeft = () => vm?.isLeft() !== false && groupRuns(pid);
+  const leads = groupLeft();
+  if (runs()) {
     process.kill(pid, "SIGTERM");
-    if (!(await gone(() => isPidAlive(pid), killGraceMs))) {
+    if (!(await gone(runs, killGraceMs))) {
       signalQuietly(pid, "SIGKILL");
-      await gone(() => isPidAlive(pid), killedWaitMs);
+      await gone(runs, killedWaitMs);
     }
   } else if (!leads) {
     throw Object.assign(new Error(`kill ESRCH ${pid}`), { code: "ESRCH" });
   }
-  if (!leads || !groupRuns(pid)) {
+  if (!leads || !groupLeft()) {
     return;
   }
   signalQuietly(-pid, "SIGTERM");
-  if (!(await gone(() => groupRuns(pid), groupGraceMs))) {
+  if (!(await gone(groupLeft, groupGraceMs))) {
     signalQuietly(-pid, "SIGKILL");
+  }
+}
+
+/**
+ * The VMs this process started, and those that ended and left something they
+ * started running. The system gives no other process the pid of one until
+ * this process heard that it ended, nor of a group while the group runs: what
+ * is killed here is what was started here, whatever took a pid since.
+ */
+export class StartedVms {
+  /** The latest VM started with each pid. */
+  private readonly latest = new Map<number, StartedVm>();
+
+  started(pid: number): void {
+    // The system gave the pid again: nothing of the VM that had it is left.
+    this.latest.get(pid)?.gone();
+    this.latest.set(pid, new StartedVm(pid));
+  }
+
+  /** The VM ended, as the system just told this process. */
+  ended(pid: number): void {
+    if (this.latest.get(pid)?.ended() === "gone") {
+      this.latest.delete(pid);
+    }
+  }
+
+  runs(pid: number): boolean {
+    return this.latest.get(pid)?.runs() === true;
+  }
+
+  /** The VM that has the pid now, and stays that one should a later VM get its pid. */
+  vm(pid: number): StartedVm {
+    return this.latest.get(pid) ?? new StartedVm(pid, "gone");
+  }
+}
+
+/** One VM this process started, with what it started: never another process that got its pid since. */
+export class StartedVm {
+  constructor(
+    private readonly pid: number,
+    private state: "runs" | "left its group" | "gone" = "runs",
+  ) {}
+
+  /** Records that it ended, and answers whether something it started is left. */
+  ended(): "left its group" | "gone" {
+    return (this.state = process.platform !== "win32" && groupRuns(this.pid) ? "left its group" : "gone");
+  }
+
+  gone(): void {
+    this.state = "gone";
+  }
+
+  /** Whether the VM runs: what it started may outlive it. */
+  runs(): boolean {
+    return this.state === "runs";
+  }
+
+  /** Whether the VM, or what it started, still runs. */
+  isLeft(): boolean {
+    // Alive again, the pid is another process's: the group had ended.
+    if (this.state === "left its group" && (isPidAlive(this.pid) || !groupRuns(this.pid))) {
+      this.state = "gone";
+    }
+    return this.state !== "gone";
+  }
+
+  /** Ends what is left as `endTree` does, without a look at the process list. */
+  async end(grace: Partial<KillGrace>): Promise<void> {
+    if (this.isLeft()) {
+      await endTree(this.pid, grace, this);
+    }
+  }
+
+  /** Kills what is left outright, before it returns. */
+  killNow(): void {
+    if (this.isLeft()) {
+      killTreeNow(this.pid);
+    }
   }
 }
 

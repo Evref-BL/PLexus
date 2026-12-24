@@ -4,7 +4,7 @@ import { PlexusError } from "../errors.js";
 import { evaluationTool } from "../forward/index.js";
 import { isForwardError } from "../forward/jsonRpc.js";
 import type { LauncherProcess } from "../launcher/port.js";
-import type { Endpoint, ImageToolResult, StopOptions, StopResult } from "../types.js";
+import type { Endpoint, ImageToolResult, LaunchedVm, StopOptions, StopResult } from "../types.js";
 import type { ImagesContext } from "./context.js";
 import { buildingState } from "./claims.js";
 import { stillBuilding } from "./create.js";
@@ -13,7 +13,7 @@ import { endpointOf } from "./endpoint.js";
 import { describe } from "./list.js";
 import { hostProcesses, killFailureLines, killVms, vmsOn } from "./processes.js";
 import type { KillGrace } from "../launcher/kill.js";
-import { exists, imageFiles, noSuchImage, readProperties, type ImageFiles } from "./store.js";
+import { exists, imageFiles, imageIdentity, noSuchImage, readProperties, type ImageFiles } from "./store.js";
 
 export type { StopResult } from "../types.js";
 
@@ -46,6 +46,9 @@ const quitCode = "Smalltalk snapshot: false andQuit: true";
  */
 const quitAskMs = 2_000;
 
+/** How long the close's delete of an image it launched tries again while another process holds the image. */
+const heldWaitMs = 1_000;
+
 /**
  * Stop the image without saving: it is asked to quit through its MCP server,
  * and every VM still running it after `quitWaitMs` is killed, as is one that
@@ -59,6 +62,9 @@ export async function stop(
   name: string,
   options: StopOptions = {},
 ): Promise<StopResult> {
+  if (options.launched !== undefined) {
+    return stopLaunched(context, name, options.launched, options.kill);
+  }
   const files = imageFiles(context, name);
   if (!exists(files.dir)) {
     throw noSuchImage(files);
@@ -70,24 +76,57 @@ export async function stop(
     throw stillBuilding(files, building.holder);
   }
   const disposable = readProperties(files.created)?.disposable === "true";
+  const identity = imageIdentity(files);
   if (disposable && options.save) {
     throw new PlexusError("invalid-arguments", texts.disposableNotSaved(name));
   }
   const processes = await hostProcesses(context);
+  // Deleted while the host was looked at, and maybe made again: those VMs are another image's.
+  if (imageIdentity(files) !== identity) {
+    throw noSuchImage(files);
+  }
   const pids = vmsOn(files.imagePath, processes).map((vm) => vm.pid);
   if (pids.length === 0) {
-    return disposable ? deleted(context, name, { name, killed: [] }) : { name, killed: [] };
+    return disposable ? deleted(context, name, { name, killed: [] }, identity) : { name, killed: [] };
   }
   if (options.save) {
     return saveAndStop(context, files, processes);
   }
   const stopped = { name, ...(await quitOrKill(context, files, processes, pids, options.kill)) };
-  return disposable ? deleted(context, name, stopped) : stopped;
+  return disposable ? deleted(context, name, stopped, identity) : stopped;
+}
+
+/**
+ * Stops the VM a start of this process launched on a disposable image, and
+ * deletes the image. The VM is killed first, by its own pid: the process
+ * list, which a loaded machine is slow to give, only says whether another VM
+ * runs the image, which then stays.
+ */
+async function stopLaunched(
+  context: ImagesContext,
+  name: string,
+  vm: LaunchedVm,
+  grace: Partial<KillGrace> = {},
+): Promise<StopResult> {
+  const killed = vm.runs() ? [vm.pid] : [];
+  await vm.end(grace);
+  // Another's delete or start that still saw the VM holds the image until it gives up.
+  for (const startedAt = context.now(); ; await context.sleep(50)) {
+    try {
+      await deleteImage(context, name, vm.imageIdentity);
+      return { name, killed, deleted: true };
+    } catch (error) {
+      const held = error instanceof PlexusError && error.code === "being-started";
+      if (!held || context.now() - startedAt >= heldWaitMs) {
+        throw error;
+      }
+    }
+  }
 }
 
 /** A stop of a disposable image, which deletes it once its VMs are gone. */
-async function deleted(context: ImagesContext, name: string, stopped: StopResult): Promise<StopResult> {
-  await deleteImage(context, name);
+async function deleted(context: ImagesContext, name: string, stopped: StopResult, identity?: string): Promise<StopResult> {
+  await deleteImage(context, name, identity);
   return { ...stopped, deleted: true };
 }
 
@@ -103,8 +142,13 @@ async function quitOrKill(
   pids: readonly number[],
   kill?: Partial<KillGrace>,
 ): Promise<{ killed: number[]; quit?: true }> {
+  const identity = imageIdentity(files);
   const quitters = kill === undefined ? await askToQuit(context, files, processes) : undefined;
   const left = quitters === undefined ? [...pids] : await vmsLeftAfterQuit(context, files, quitters);
+  if (imageIdentity(files) !== identity) {
+    // It quit and another deleted it: what is there now is not this stop's.
+    return { killed: [], quit: true };
+  }
   if (left.length > 0) {
     await killAndWait(context, files, left, kill);
   }

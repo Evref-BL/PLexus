@@ -10,12 +10,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { tmpRoot } from "../home.js";
-import { ownedName } from "../images/store.js";
+import { isPidAlive, ownedName } from "../images/store.js";
 import { findTemplate, hasCatalog, readCatalog, updateCatalog } from "./catalog.js";
 import { createImageFromTemplate } from "./create.js";
 import { currentBuild } from "./download.js";
 import { processesOfImages, scanImages } from "./imageStore.js";
-import { defaultKillGrace, endTree, type KillGrace } from "./kill.js";
+import { defaultKillGrace, endTree, StartedVms, type KillGrace } from "./kill.js";
 import { startImage } from "./launch.js";
 import { removeLaunchLogs } from "./launchLogs.js";
 import type {
@@ -70,6 +70,18 @@ export interface LauncherPort {
    * once its grace has passed, the port's unless given.
    */
   killProcess(input: { pid: number; grace?: Partial<KillGrace> }): Promise<LauncherResult>;
+  /** The VM a detached start of this port started, by its pid. */
+  startedVm(pid: number): StartedVm;
+}
+
+/** A VM a port started, with what it started: never another process that got its pid since. */
+export interface StartedVm {
+  /** Whether the VM runs: what it started may outlive it. */
+  runs(): boolean;
+  /** Ends what is left, asked to stop first, without a look at the process list. */
+  end(grace: Partial<KillGrace>): Promise<void>;
+  /** Kills what is left outright, before it returns. */
+  killNow(): void;
 }
 
 // Downloading a template, or a start that waits while an image loads MCP and
@@ -102,13 +114,14 @@ export function openLauncherPort(
 
   // The VMs this port started: a failed start kills its own even when the
   // process list does not show it on the image.
-  const started = new Set<number>();
+  const started = new StartedVms();
 
   const listProcesses: LauncherPort["listProcesses"] = async () => {
     try {
       const images = scanImages(profile.imagesDir);
       const processes = images.length === 0 ? [] : processesOfImages(images, await listNativeProcesses());
-      return { ok: true, data: { processes } };
+      // One that ended since the system listed it runs nothing.
+      return { ok: true, data: { processes: processes.filter(({ pid }) => isPidAlive(pid)) } };
     } catch (error) {
       return failed(`Could not list the processes: ${message(error)}`);
     }
@@ -161,17 +174,17 @@ export function openLauncherPort(
         timeoutMs: longCommandTimeoutMs,
         ...grace,
         // Once it ended, its pid may be another program's.
-        onExit: (pid) => started.delete(pid),
+        onExit: (pid) => started.ended(pid),
       });
       if (result.launch?.pid !== undefined) {
-        started.add(result.launch.pid);
+        started.started(result.launch.pid);
       }
       return result;
     },
     deleteLaunchLogs: async (input) => removeLaunchLogs(profile.logsDir, profile.imagesDir, input.image),
     listProcesses,
     killProcess: async ({ pid, grace: given }) => {
-      if (!started.has(pid)) {
+      if (!started.runs(pid)) {
         const listed = await listProcesses();
         if (!listed.ok) {
           return failed(listed.diagnostic ?? "Could not list the processes.");
@@ -188,6 +201,10 @@ export function openLauncherPort(
           ? { ok: true }
           : failed(`Could not kill pid ${pid}: ${message(error)}`);
       }
+    },
+    startedVm: (pid) => {
+      const vm = started.vm(pid);
+      return { runs: () => vm.runs(), end: (grace) => vm.end(grace), killNow: () => vm.killNow() };
     },
   };
 }

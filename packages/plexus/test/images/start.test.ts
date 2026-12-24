@@ -334,6 +334,27 @@ describe("start", () => {
     expect(launcher.called("startImage")).toEqual([]);
   });
 
+  it("starts no other image made under the name while it waited, or since the one it is told to start", async () => {
+    const { launcher, plexus, imagePath, context } = setup();
+    const created = path.join(plexus, "created.properties");
+    const lock = path.join(plexus, "launch.lock");
+    fs.mkdirSync(plexus, { recursive: true });
+    fs.writeFileSync(created, "created=before\n");
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date(context.now()).toISOString() }));
+    context.sleep = async () => {
+      fs.rmSync(path.dirname(imagePath), { recursive: true });
+      writeLauncherImage(path.dirname(imagePath), "dev");
+      fs.mkdirSync(plexus, { recursive: true });
+      fs.writeFileSync(created, "created=since\n");
+    };
+
+    await expect(start(context, "dev")).rejects.toMatchObject({ code: "no-such-image" });
+    await expect(start(context, "dev", { imageIdentity: "another" })).rejects.toMatchObject({ code: "no-such-image" });
+    expect(launcher.called("startImage")).toEqual([]);
+    // And leaves it free to start.
+    expect(fs.existsSync(lock)).toBe(false);
+  });
+
   it("looks for a VM on the image only once it holds the launch lock", async () => {
     const { launcher, plexus, context } = setup();
     const locked: boolean[] = [];

@@ -13,8 +13,9 @@ import {
 } from "../../src/images/bases.js";
 import { create } from "../../src/images/create.js";
 import { buildPrefix } from "../../src/images/names.js";
-import { ownerOf, readProperties } from "../../src/images/store.js";
+import { imageFiles, imageIdentity, ownerOf, readProperties } from "../../src/images/store.js";
 import type { StartImageInput } from "../../src/launcher/models.js";
+import type { CreateOptions } from "../../src/types.js";
 import { plexusVersion } from "../../src/version.js";
 import { removalsFail } from "../support/removals.js";
 import {
@@ -61,6 +62,26 @@ function listing(dir: string): string[] {
     return [];
   }
 }
+
+/** Creates the image, and says whether its identity told is that of the image the store then holds. */
+async function toldIdentity(context: ReturnType<typeof testContext>, name: string, given: CreateOptions): Promise<void> {
+  const told: string[] = [];
+  await create(context, name, { ...given, onCreated: (identity) => told.push(identity) });
+  expect(told).toEqual([imageIdentity(imageFiles(context, name))]);
+}
+
+describe("create", () => {
+  it("tells the identity of the image it made, from a base, a script or another image", async () => {
+    const { home, context } = setup("Scope");
+    writeBase(home, key);
+    const script = path.join(home, "load.st");
+    fs.writeFileSync(script, "nil");
+
+    await toldIdentity(context, "dev", { ...options, disposable: true });
+    await toldIdentity(context, "scripted", { ...options, script });
+    await toldIdentity(context, "copied", { from: "dev" });
+  });
+});
 
 describe("create without a script", () => {
   it("copies the base for its template, renamed as the image", async () => {

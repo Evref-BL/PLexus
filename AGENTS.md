@@ -9,6 +9,9 @@ rest.
 - `npm run smoke:start-route-stop` runs a real image in a scratch scope of
   its own. Its options are listed at the top of
   `scripts/smoke-start-route-stop.mjs`. It is not part of `npm run check`.
+- `node scripts/check-mcp-close.mjs` closes real servers as hosts do and
+  counts what is left, on Linux and macOS. Run it after a change to how
+  `plexus mcp` closes. Its options are listed at its top.
 
 ## Issues and pull requests
 

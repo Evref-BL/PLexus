@@ -273,6 +273,26 @@ describe("the port", () => {
     await vi.waitFor(() => expect([isAlive(pid), isAlive(child)]).toEqual([false, false]), { timeout: 2_000, interval: 20 });
   });
 
+  it.skipIf(process.platform === "win32")("lists no VM that ended since the system listed it", async () => {
+    const { home, imagePath } = homeWithFakeVm();
+    const port = openLauncherPort(home, { killGraceMs: 150, groupGraceMs: 150 });
+    const started = await port.startImage({ image: "dev", script: "stubborn", detached: true, displayMode: "interactive" });
+    const pid = started.launch!.pid!;
+    try {
+      await vi.waitFor(() => expect(childPid(imagePath)).toBeDefined(), { timeout: 5_000, interval: 20 });
+      const listed = async () => (await port.listProcesses()).data!.processes.map((vm) => vm.pid);
+      expect(await listed()).toContain(pid);
+
+      vi.spyOn(process, "kill").mockImplementation(() => {
+        throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+      });
+      expect(await listed()).toEqual([]);
+    } finally {
+      vi.restoreAllMocks();
+      process.kill(-pid, "SIGKILL");
+    }
+  });
+
   it("kills no process that is not a VM of the store's images", async () => {
     expect(await openLauncherPort(tempHome()).killProcess({ pid: process.pid })).toEqual({
       ok: false,

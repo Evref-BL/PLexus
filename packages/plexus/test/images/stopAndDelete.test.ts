@@ -8,9 +8,10 @@ import { imagesContext } from "../../src/images/context.js";
 import { deleteImage } from "../../src/images/delete.js";
 import { list } from "../../src/images/list.js";
 import { buildPrefix } from "../../src/images/names.js";
+import { start } from "../../src/images/start.js";
 import { stop } from "../../src/images/stop.js";
-import { ownerOf, removeDirectory } from "../../src/images/store.js";
-import type { ImageToolResult } from "../../src/types.js";
+import { imageFiles, imageIdentity, ownerOf, removeDirectory } from "../../src/images/store.js";
+import type { ImageToolResult, LaunchedVm } from "../../src/types.js";
 import {
   failed,
   FakeLauncher,
@@ -106,6 +107,159 @@ describe("stop", () => {
     fs.writeFileSync(path.join(stopped, "plexus", "created.properties"), "disposable=true\n");
     expect(await stop(context, "idle")).toEqual({ name: "idle", killed: [], deleted: true });
     expect(fs.existsSync(stopped)).toBe(false);
+  });
+
+  describe("of the VM a start launched", () => {
+    /** A disposable image started, and what its start told of its VM. */
+    async function started() {
+      const made = setup();
+      const disposable = () => {
+        fs.mkdirSync(path.join(made.dir, "plexus"), { recursive: true });
+        fs.writeFileSync(path.join(made.dir, "plexus", "created.properties"), `disposable=true\ncreated=${Math.random()}\n`);
+      };
+      disposable();
+      let launched: LaunchedVm | undefined;
+      await start(made.context, "dev", { onLaunch: (vm) => (launched = vm) });
+      return { ...made, disposable, launched: launched! };
+    }
+
+    it("ends it without a look at the process list, then deletes the image", async () => {
+      const { launcher, dir, context, launched } = await started();
+      expect(launched.disposable).toBe(true);
+      launcher.calls.length = 0;
+
+      expect(await stop(context, "dev", { launched })).toEqual({ name: "dev", killed: [launched.pid], deleted: true });
+      expect(launcher.calls.map(({ method }) => method).slice(0, 2)).toEqual(["killProcess", "listProcesses"]);
+      expect(fs.existsSync(dir)).toBe(false);
+    });
+
+    it("leaves an image another made under the name since, also while it looks", async () => {
+      const { launcher, dir, imagePath, context, disposable, launched } = await started();
+      const replace = () => {
+        fs.rmSync(dir, { recursive: true });
+        writeLauncherImage(dir, "dev");
+        disposable();
+      };
+      const listProcesses = launcher.listProcesses.bind(launcher);
+      launcher.listProcesses = async () => {
+        const answer = await listProcesses();
+        replace();
+        return answer;
+      };
+      await expect(stop(context, "dev", { launched })).rejects.toMatchObject({ code: "no-such-image" });
+      expect(fs.existsSync(imagePath)).toBe(true);
+
+      launcher.listProcesses = listProcesses;
+      const theirs = launcher.run(imagePath);
+      await expect(stop(context, "dev", { launched })).rejects.toMatchObject({ code: "no-such-image" });
+      expect(launcher.processes).toEqual([theirs]);
+      expect(fs.existsSync(imagePath)).toBe(true);
+    });
+
+    it("holds off the start of another while it looks, which would run an image it then deletes", async () => {
+      const { launcher, dir, context, launched } = await started();
+      const listProcesses = launcher.listProcesses.bind(launcher);
+      let theirs: Promise<unknown> | undefined;
+      launcher.listProcesses = async () => {
+        launcher.listProcesses = listProcesses;
+        const answer = await listProcesses();
+        // It starts on what the list no longer says, and has all the time to answer.
+        const waiting = testContext(context.home, launcher, { sleep: () => new Promise((resolve) => setTimeout(resolve, 5)) });
+        theirs = start(waiting, "dev").catch((error: unknown) => error);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return answer;
+      };
+
+      expect(await stop(context, "dev", { launched })).toMatchObject({ deleted: true });
+      expect(await theirs).toMatchObject({ code: "no-such-image" });
+      expect(launcher.processes).toEqual([]);
+      expect(fs.existsSync(dir)).toBe(false);
+    });
+
+    it("tries again once another process that saw its VM lets go of the image, for a second at most", async () => {
+      const { dir, context, launched } = await started();
+      const lock = path.join(dir, "plexus", "launch.lock");
+      const theirHold = JSON.stringify({ pid: process.pid, at: new Date(context.now()).toISOString() });
+      fs.writeFileSync(lock, theirHold);
+      const heldFrom = context.now();
+      await expect(stop(context, "dev", { launched })).rejects.toMatchObject({ code: "being-started" });
+      expect(context.now() - heldFrom).toBe(1_000);
+
+      const sleep = context.sleep;
+      context.sleep = async (ms) => {
+        fs.rmSync(lock, { force: true });
+        await sleep(ms);
+      };
+      expect(await stop(context, "dev", { launched })).toMatchObject({ deleted: true });
+      expect(fs.existsSync(dir)).toBe(false);
+    });
+
+    it("leaves an image whose hold another took over while it looked", async () => {
+      const { launcher, dir, imagePath, context, launched } = await started();
+      const lock = path.join(dir, "plexus", "launch.lock");
+      const listProcesses = launcher.listProcesses.bind(launcher);
+      const theirHold = JSON.stringify({ pid: process.pid, at: new Date(context.now()).toISOString(), another: true });
+      launcher.listProcesses = async () => {
+        const answer = await listProcesses();
+        fs.rmSync(lock);
+        fs.writeFileSync(lock, theirHold);
+        return answer;
+      };
+
+      await expect(stop(context, "dev", { launched })).rejects.toMatchObject({ code: "being-started" });
+      expect(fs.existsSync(imagePath)).toBe(true);
+      expect(fs.readFileSync(lock, "utf8")).toBe(theirHold);
+    });
+
+    it("leaves the image to another VM that runs it since", async () => {
+      const { launcher, dir, imagePath, context, launched } = await started();
+      launched.killNow();
+      const theirs = launcher.run(imagePath);
+
+      await expect(stop(context, "dev", { launched })).rejects.toMatchObject({ code: "image-running" });
+      expect(launcher.processes).toEqual([theirs]);
+      expect(fs.existsSync(imagePath)).toBe(true);
+      // And lets go of it.
+      writeEndpoint(dir, { port: 7001, pid: theirs.pid });
+      expect(await start(context, "dev")).toMatchObject({ alreadyRunning: true });
+    });
+  });
+
+  it("leaves an image another made under the name while it looked, or while the one it stops quit", async () => {
+    for (const quits of [false, true]) {
+      const { launcher, dir, imagePath, context } = setup();
+      const created = path.join(dir, "plexus", "created.properties");
+      fs.mkdirSync(path.dirname(created), { recursive: true });
+      fs.writeFileSync(created, "disposable=true\ncreated=before\n");
+      const vm = launcher.run(imagePath);
+      writeEndpoint(dir, { port: 7001, pid: vm.pid });
+      let theirs: { pid: number } | undefined;
+      const replace = () => {
+        fs.rmSync(dir, { recursive: true });
+        writeLauncherImage(dir, "dev");
+        launcher.processes = [];
+        theirs = launcher.run(imagePath);
+        writeEndpoint(dir, { port: 7002, pid: theirs.pid });
+        fs.writeFileSync(created, "created=since\n");
+      };
+      if (quits) {
+        context.callTool = async () => {
+          replace();
+          return { content: [] };
+        };
+      } else {
+        const listProcesses = launcher.listProcesses.bind(launcher);
+        launcher.listProcesses = async () => {
+          if (theirs === undefined) replace();
+          return listProcesses();
+        };
+      }
+
+      await expect(stop(context, "dev"), String(quits)).rejects.toMatchObject({ code: "no-such-image" });
+      expect(launcher.processes, String(quits)).toEqual([theirs]);
+      expect(launcher.called("killProcess")).toEqual([]);
+      expect(fs.readFileSync(path.join(dir, "plexus", "endpoint.properties"), "utf8")).toContain("port=7002");
+    }
   });
 
   it("refuses to save a disposable image, and leaves it as it was", async () => {
@@ -840,6 +994,18 @@ describe("delete", () => {
     });
     expect(fs.existsSync(dir)).toBe(true);
     expect(launcher.called("deleteLaunchLogs")).toEqual([]);
+  });
+
+  it("deletes only the image whose identity it is given", async () => {
+    const { dir, imagePath, context } = setup();
+    fs.mkdirSync(path.join(dir, "plexus"), { recursive: true });
+    const identity = imageIdentity(imageFiles(context, "dev"));
+    fs.writeFileSync(path.join(dir, "plexus", "created.properties"), "created=since\n");
+
+    await expect(deleteImage(context, "dev", identity)).rejects.toMatchObject({ code: "no-such-image" });
+    expect(fs.existsSync(imagePath)).toBe(true);
+    await deleteImage(context, "dev", imageIdentity(imageFiles(context, "dev")));
+    expect(fs.existsSync(dir)).toBe(false);
   });
 
   it("refuses while a start is launching it", async () => {
