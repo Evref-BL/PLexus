@@ -630,7 +630,7 @@ class ToolChangeStreams {
 interface ProjectImages {
   listings: Listings;
   streams: ToolChangeStreams;
-  /** The tools each running image listed the last time one did, which stay listed while none does; absent until a listing. */
+  /** The tools each image had in the host's last listing of running ones; absent until it is needed or there is one. */
   lastListed?: Tool[][];
 }
 
@@ -1155,14 +1155,29 @@ async function listedOnceSaved(parts: ServerParts, endpoint: Endpoint): Promise<
 
 /**
  * The tools the host is listed: the server's own, and those of the images
- * running, or that last ran, in the project of each session given.
- * `image_call` is with them when the host is not `told` that an image's come
- * and go, or when the images define one differently, since a listing holds
- * one definition for a name.
+ * running in the project of each session given. `image_call` is with them
+ * when the host is not `told` that an image's come and go, or when the images
+ * define one differently, since a listing holds one definition for a name.
+ *
+ * When no image of any of these projects lists its tools, as when the last
+ * one stopped, the answer is the one before: a host told that these tools
+ * went tells its agent so in words that can cover the server's own, and
+ * answers a call to one itself, where this server would say to start the
+ * image. A session resumed is listed what the server before listed to it,
+ * for the same reason.
  */
 async function listAll(sessions: ServerParts[], asksProject: boolean, told: boolean): Promise<{ tools: Tool[] }> {
-  const projects = new Map(sessions.map((parts) => [parts.known(), parts])).values();
-  const listed = (await Promise.all([...projects].map(listImages))).flat();
+  const projects = [...new Map(sessions.map((parts) => [parts.known(), parts]))];
+  const running = await Promise.all(projects.map(([, parts]) => listImages(parts)));
+  const anyLists = running.some(({ lists }) => lists);
+  if (anyLists) {
+    for (const [index, [known]] of projects.entries()) {
+      known.lastListed = running[index].lists ? running[index].listed : [];
+    }
+  }
+  const listed = anyLists
+    ? running.flatMap((each) => each.listed)
+    : projects.flatMap(([known, parts]) => (known.lastListed ??= parts.listedBefore.read(parts.startedFor(), parts.served.current?.scope)));
   const byName = new Map<string, Tool[]>();
   for (const tool of listed.flat()) {
     if (!ownToolNames.has(tool.name)) {
@@ -1184,22 +1199,17 @@ async function listAll(sessions: ServerParts[], asksProject: boolean, told: bool
 
 /**
  * The tools each running image of the project lists, none for one that cannot
- * list them now, kept as its listings; and a stream opened to each that did.
- * When no image lists any, as when the last one stopped, the answer is the
- * one before: a host told that these tools went tells its agent so in words
- * that can cover the server's own, and answers a call to one itself, where
- * this server would say to start the image. A session resumed is listed what
- * the server before listed to it, for the same reason.
+ * list them now, and whether any did, kept as its listings; and a stream
+ * opened to each that did.
  */
-async function listImages(parts: ServerParts): Promise<Tool[][]> {
+async function listImages(parts: ServerParts): Promise<{ listed: Tool[][]; lists: boolean }> {
   // Until the server knows its project, no image is its own.
-  const serving = parts.served.current;
-  if (serving === undefined) {
-    return [];
+  const images = parts.served.current?.images;
+  if (images === undefined) {
+    return { listed: [], lists: false };
   }
-  const known = parts.known();
-  const { listings, streams } = known;
-  const running = answering(await serving.images.list().catch(() => []));
+  const { listings, streams } = parts.known();
+  const running = answering(await images.list().catch(() => []));
   const answered = await Promise.allSettled(running.map((image) => listedOnceSaved(parts, image.endpoint)));
   const schemas: ListedSchemas = new Map();
   streams.stopHearing(new Set(running.map((image) => image.name)));
@@ -1215,11 +1225,9 @@ async function listImages(parts: ServerParts): Promise<Tool[][]> {
   });
   listings.schemas = schemas;
   if (schemas.size > 0) {
-    known.lastListed = listed;
-    parts.listedBefore.write(parts.startedFor(), serving.scope, listed);
+    parts.listedBefore.write(parts.startedFor(), parts.served.current?.scope, listed);
   }
-  known.lastListed ??= parts.listedBefore.read(parts.startedFor(), serving.scope);
-  return known.lastListed;
+  return { listed, lists: schemas.size > 0 };
 }
 
 /**

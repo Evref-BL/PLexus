@@ -2287,6 +2287,27 @@ describe("plexus mcp for a host that is not told when its tools change", () => {
     expect(taken).toContain('"required":["newName"]');
   });
 
+  it("lists no tool of a project whose images stopped while another's runs, and the last listing once none runs", async () => {
+    const takes = (name: string) => tool("sync", { [name]: { type: "string" } }, [name]);
+    const { sessions, shop, blog, tools, call, ask } = servingTwoSessions({
+      listTools: async ({ url }) => (url.includes("7001") ? [takes("oldName"), tool("shop_only")] : [takes("newName")]),
+    });
+    void ask("subscriptions/listen", { notifications: { toolsListChanged: true } });
+    await call("image_create", { image: "probe", project: blog.directory }, blog.meta);
+    const blogAlone = await tools();
+    expect(blogAlone.map((each) => each.name)).toEqual([...imageToolNames, "sync"]);
+    expect(blogAlone.at(-1)?.inputSchema.required).toEqual(["newName"]);
+
+    await call("image_create", { image: "probe", project: shop.directory }, shop.meta);
+    expect((await tools()).map((each) => each.name)).toEqual([...imageToolNames, "image_call", "sync", "shop_only"]);
+    shop.images.rows = [];
+    expect(await tools()).toEqual(blogAlone);
+    for (const { images } of sessions) {
+      images.rows = [];
+    }
+    expect(await tools()).toEqual(blogAlone);
+  });
+
   it("asks an image for its tools once, and hears it once, however many sessions work in its project", async () => {
     const heard: Array<() => void> = [];
     const asked: string[] = [];
