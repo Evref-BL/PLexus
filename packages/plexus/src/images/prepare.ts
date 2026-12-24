@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import { realPath } from "../launcher/files.js";
+import { realPath, removeQuietly } from "../launcher/files.js";
 import { failureMessage, launchOutputExcerpt } from "../launcher/port.js";
 import type { ImagesContext } from "./context.js";
 import { prepareScript, type PrepareSource } from "./scripts.js";
+import { newClonesDirectory } from "./shortClones.js";
 import { readProperties, type ImageFiles } from "./store.js";
 
 /**
@@ -39,7 +40,28 @@ export async function prepare(
   context: ImagesContext,
   files: ImageFiles,
   source: PrepareSource,
-): Promise<
+  platform?: NodeJS.Platform,
+): Promise<Prepared> {
+  if (source.kind === "script" || (source.kind === "copy" && source.script !== undefined)) {
+    return runPreparation(context, files, source);
+  }
+  const clonesAt = newClonesDirectory(context.home, platform);
+  if (clonesAt === undefined) {
+    return runPreparation(context, files, source);
+  }
+  try {
+    return await runPreparation(
+      context,
+      files,
+      source.kind === "pin" ? { ...source, clonesAt } : { ...source, pin: { ...source.pin, clonesAt } },
+    );
+  } finally {
+    // What stays is left for the sweep of leftovers.
+    await removeQuietly(clonesAt);
+  }
+}
+
+type Prepared =
   | { failure: string }
   | {
       failure?: undefined;
@@ -47,8 +69,9 @@ export async function prepare(
       telemetry?: boolean;
       mcp?: { loaded: boolean; version?: string };
       repositories?: KeptRepositories;
-    }
-> {
+    };
+
+async function runPreparation(context: ImagesContext, files: ImageFiles, source: PrepareSource): Promise<Prepared> {
   fs.mkdirSync(files.plexusDir, { recursive: true });
   fs.rmSync(files.prepareStatus, { force: true });
   fs.writeFileSync(files.prepareScript, prepareScript(source), "utf8");

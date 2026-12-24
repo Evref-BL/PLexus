@@ -14,15 +14,22 @@ function pharoMcpRepository(version: string) {
   } as const;
 }
 
+/** The pinned MCP to load, and the directory its clones go in when that is not the image's own. */
+interface PinSource {
+  version: string;
+  telemetry?: boolean;
+  clonesAt?: string;
+}
+
 export type PrepareSource =
-  | { kind: "pin"; version: string; telemetry?: boolean }
+  | ({ kind: "pin" } & PinSource)
   | { kind: "script"; script: string }
   | {
       kind: "copy";
       /** The directory copied, as given and as its real path: its clones are the copy's now. */
       sources: readonly string[];
       /** Loaded when the image has no MCP, unless a script is filed in instead. */
-      pin: { version: string; telemetry?: boolean };
+      pin: PinSource;
       script?: string;
       /**
        * A checkout attached once started, by the repository name it takes and
@@ -96,10 +103,10 @@ export function prepareScript(source: PrepareSource): string {
     return copyScript(source);
   }
   const load = source.kind === "pin" ? pinLoad(source) : `  ${smalltalkPath(source.script)} asFileReference fileIn.`;
-  const forget = source.kind === "pin" ? forgetNewClones : "";
+  const forget = source.kind === "pin" ? forgetNewClones(source.clonesAt) : "";
 
   return `"Written by PLexus to prepare this image. Do not edit."
-| dir status repositoriesBefore clones |
+| dir status repositoriesBefore clones sharedLocation |
 dir := FileLocator imageDirectory asFileReference / 'plexus'.
 dir ensureCreateDirectory.
 status := dir / 'prepare-status.properties'.
@@ -163,7 +170,7 @@ function copyScript(source: Extract<PrepareSource, { kind: "copy" }>): string {
           `      aside := order reject: [ :each | (placeOf value: each) ifNil: [ false ] ifNotNil: [ :location | inside value: location ] ].`,
           `      aside do: [ :each | class registry remove: each ifAbsent: [ ] ] ].`,
           `    local ifNotNil: [ (Smalltalk globals at: #SystemResolver) classVarNamed: #UserLocalDirectory put: nil ].`,
-          pinLoad({ kind: "pin", ...source.pin }),
+          pinLoad(source.pin),
           `    loaded := true ].`,
         ].join("\n")
       : `  ${smalltalkPath(source.script)} asFileReference fileIn.`;
@@ -187,7 +194,7 @@ function copyScript(source: Extract<PrepareSource, { kind: "copy" }>): string {
           `          ifFalse: [ each location: nil ] ] ] ].`,
         ].join("\n");
   return `"Written by PLexus to prepare this copy of another image. Do not edit."
-| dir status repositoriesBefore clones here sources local loaded shared remoteType order aside placeOf copiedAt inside elsewhere missing |
+| dir status repositoriesBefore clones sharedLocation here sources local loaded shared remoteType order aside placeOf copiedAt inside elsewhere missing |
 dir := FileLocator imageDirectory asFileReference / 'plexus'.
 dir ensureCreateDirectory.
 status := dir / 'prepare-status.properties'.
@@ -239,7 +246,7 @@ ${load}
   (Smalltalk globals includesKey: #MCP)
     ifFalse: [ Error signal: 'MCP is not in the image after loading.' ].
   loaded ifTrue: [
-${forgetNewClones}
+${forgetNewClones(source.pin.clonesAt)}
     ].
   (loaded and: [ local notNil ])
     ifTrue: [ (Smalltalk globals at: #SystemResolver) classVarNamed: #UserLocalDirectory put: local ].
@@ -329,13 +336,15 @@ const countOutside = [
   `            ifFalse: [ missing := missing + 1 ] ] ] ] ].`,
 ].join("\n");
 
-const forgetNewClones = [
+const forgetNewClones = (clonesAt?: string) => [
   `  (Smalltalk globals at: #IceRepository ifAbsent: [ nil ]) ifNotNil: [ :class |`,
   `    (class registry reject: [ :each | repositoriesBefore includes: each ]) do: [ :each |`,
   `      | location |`,
   `      location := [ each location ifNotNil: [ :place | place asFileReference ] ]`,
   `        on: Error do: [ :error | nil ].`,
-  `      (location isNil or: [ FileLocator imageDirectory asFileReference contains: location ]) ifTrue: [`,
+  clonesAt === undefined
+    ? `      (location isNil or: [ FileLocator imageDirectory asFileReference contains: location ]) ifTrue: [`
+    : `      (location isNil or: [ { FileLocator imageDirectory asFileReference. ${smalltalkPath(clonesAt)} asFileReference } anySatisfy: [ :place | place contains: location ] ]) ifTrue: [`,
   `        class registry remove: each ifAbsent: [ ].`,
   `        location ifNotNil: [ clones add: location fullName ] ] ] ].`,
 ].join("\n");
@@ -347,9 +356,32 @@ const statusLines = [
   `        ifTrue: [ 'on' ] ifFalse: [ 'off' ]); cr.`,
 ].join("\n");
 
-function pinLoad(source: Extract<PrepareSource, { kind: "pin" }>): string {
+/**
+ * Has Iceberg clone into this directory: it is where repositories are shared
+ * for the time of the load, and sharing, which `ownClones` turned off, is on.
+ */
+function cloneInto(dir: string): string {
+  return [
+    `  (Smalltalk globals at: #IceLibgitRepository ifAbsent: [ nil ]) ifNotNil: [ :class |`,
+    `    ((class respondsTo: #shareRepositoriesBetweenImages:) and: [ class classVarNames includes: #SharedRepositoriesLocation ]) ifTrue: [`,
+    `      sharedLocation := { class classVarNamed: #SharedRepositoriesLocation }.`,
+    `      class classVarNamed: #SharedRepositoriesLocation put: ${smalltalkPath(dir)} asFileReference.`,
+    `      class shareRepositoriesBetweenImages: true ] ].`,
+  ].join("\n");
+}
+
+/** Puts back what `cloneInto` changed. */
+const cloneAsBefore = [
+  `  sharedLocation ifNotNil: [`,
+  `    (Smalltalk globals at: #IceLibgitRepository)`,
+  `      classVarNamed: #SharedRepositoriesLocation put: sharedLocation first;`,
+  `      shareRepositoriesBetweenImages: false ].`,
+].join("\n");
+
+function pinLoad(source: PinSource): string {
   const repository = pharoMcpRepository(source.version);
   return [
+    ...(source.clonesAt === undefined ? [] : [cloneInto(source.clonesAt)]),
     `  Metacello new`,
     `    githubUser: ${smalltalkString(repository.githubUser)} project: ${smalltalkString(repository.project)} commitish: ${smalltalkString(repository.commitish)} path: ${smalltalkString(repository.path)};`,
     `    baseline: ${smalltalkString(repository.baseline)};`,
@@ -361,6 +393,7 @@ function pinLoad(source: Extract<PrepareSource, { kind: "pin" }>): string {
           `      ifFalse: [ Error signal: 'MCP has no OpenTelemetry backend after loading its Telemetry group.' ] ].`,
         ]
       : []),
+    ...(source.clonesAt === undefined ? [] : [cloneAsBefore]),
   ].join("\n");
 }
 
