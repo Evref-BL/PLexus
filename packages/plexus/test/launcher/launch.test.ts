@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { startImage } from "../../src/launcher/launch.js";
+import { vmEndIn } from "../../src/launcher/launchLogs.js";
 import type { StartImageResult } from "../../src/launcher/models.js";
 import { homeProfile, type Profile } from "../../src/launcher/profile.js";
 import { tempHome } from "../support/fakeLauncher.js";
@@ -155,6 +156,38 @@ describe("a detached start", () => {
     // while it runs: it ends before the test does.
     const pid = result.launch!.pid!;
     await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 5_000, interval: 20 });
+  });
+
+  it("writes how the VM ended at the end of its error output", async () => {
+    const { profile, staging } = setup();
+    const started = Date.now();
+    const result = await startImage(
+      profile,
+      { image: "dev", script: "fail", detached: true, displayMode: "interactive" },
+      { staging, timeoutMs: 10_000 },
+    );
+    const { stderr } = result.launch!.logs!;
+    await vi.waitFor(() => expect(vmEndIn(fs.readFileSync(stderr, "utf8"))).toBeDefined(), { timeout: 5_000, interval: 20 });
+    const text = fs.readFileSync(stderr, "utf8");
+    expect(text).toMatch(/^VM Error: it failed\n\n\[PLexus\] \S+ The VM exited with code 3\.\n$/);
+    expect(vmEndIn(text)).toMatchObject({ exitCode: 3 });
+    expect(vmEndIn(text)!.time).toBeGreaterThanOrEqual(started);
+  });
+
+  // The shell script is the VM here.
+  it.runIf(process.platform !== "win32")("has a VM that knows how write a bounded crash report, and no other", async () => {
+    const { profile, staging, imagePath } = setup({ vm: "shell" });
+    const argsOf = async () => {
+      const result = await startImage(profile, { image: "dev", detached: true, displayMode: "headless" }, { staging, timeoutMs: 10_000 });
+      return vi.waitFor(() => /^args=(.*)$/m.exec(fs.readFileSync(result.launch!.logs!.stdout, "utf8"))![1], { timeout: 5_000, interval: 20 });
+    };
+    expect(await argsOf()).toBe(`--headless ${imagePath}`);
+    const library = path.join(profile.vmsDir, "140-x64", "lib", "libPharoVMCore.so");
+    fs.mkdirSync(path.dirname(library));
+    fs.writeFileSync(library, "\0logLevel\0");
+    expect(await argsOf()).toBe(`--headless ${imagePath}`);
+    fs.writeFileSync(library, "\0logLevel\0maxFramesToLog\0");
+    expect(await argsOf()).toBe(`--headless --maxFramesToLog=200 ${imagePath}`);
   });
 });
 

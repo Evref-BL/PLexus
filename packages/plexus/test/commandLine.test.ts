@@ -19,7 +19,11 @@ function harness(env: NodeJS.ProcessEnv = {}, stdin = "") {
       return [];
     },
     answering: () => undefined,
-    loggedError: (name) => (name === "used" ? { time: 0, error: "Halt", frames: ["Game>>tick"], more: false } : undefined),
+    callSent: () => ({ time: 1, crashFileSize: 2 }),
+    imageEnd: async (name, sent) => {
+      calls.push(["imageEnd", name, sent]);
+      return name === "used" ? { error: { time: 0, error: "Halt", frames: ["Game>>tick"], more: false } } : {};
+    },
     used: () => undefined,
     callEnded: () => undefined,
     useEnded: () => undefined,
@@ -180,6 +184,7 @@ describe("plexus", () => {
         "  Game>>tick",
       ].join("\n"),
     });
+    expect(cli.calls).toContainEqual(["imageEnd", "used", { time: 1, crashFileSize: 2 }]);
   });
 
   it("calls nothing in an image that is not running, or with arguments it cannot read", async () => {

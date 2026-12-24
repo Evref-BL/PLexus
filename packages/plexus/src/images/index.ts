@@ -21,7 +21,8 @@ import { create } from "./create.js";
 import { deleteImage } from "./delete.js";
 import { endpointOf } from "./endpoint.js";
 import { answeringFromEndpoints, list, type Answering } from "./list.js";
-import { loggedError, logs, type LoggedError } from "./logs.js";
+import { callSent, imageEnd, type CallSent, type ImageEnd } from "./end.js";
+import { logs } from "./logs.js";
 import { endCall, endUse, recordUse, type CallEnd, type SessionUse } from "./sessions.js";
 import { start } from "./start.js";
 import { stop } from "./stop.js";
@@ -75,15 +76,25 @@ export class Images {
   }
 
   /**
-   * The error the image named quit on, when the last entry of its debug log
-   * from `from` on, in milliseconds, is the one Pharo writes as it quits, with
-   * the first frames of its stack; nothing otherwise. It reads the debug log,
-   * and writes nothing.
+   * The moment a call is sent to the image named, as `imageEnd` takes it.
    *
-   * @internal `plexus mcp`'s, which says why an image stopped before answering.
+   * @internal `plexus mcp`'s and the command's, which say why an image
+   * stopped before answering.
    */
-  loggedError(name: string, from: number): LoggedError | undefined {
-    return loggedError(this.context, name, from);
+  callSent(name: string): CallSent {
+    return callSent(this.context, name);
+  }
+
+  /**
+   * What is known of the end of an image that ran when a call was sent, and no
+   * longer does: the error it quit on, the crash its VM reported, how its VM
+   * ended. Only what was written since the call counts. It reads files, and
+   * writes nothing.
+   *
+   * @internal
+   */
+  imageEnd(name: string, sent: CallSent): Promise<ImageEnd> {
+    return imageEnd(this.context, name, sent);
   }
 
   /**

@@ -547,7 +547,7 @@ export async function runCli(
         const [, tool, given] = parsed.positionals;
         const args = toolArguments(given === "-" ? await io.stdin() : given, spec.usage);
         const endpoint = await images.endpoint(name);
-        const sent = Date.now();
+        const sent = images.callSent(name);
         const result = await dependencies.callTool(endpoint, tool, args).catch(async (error: unknown) => {
           const failure = await callFailed(
             name,
@@ -555,7 +555,7 @@ export async function runCli(
             error,
             async () => (await images.list(name))[0],
             undefined,
-            () => images.loggedError(name, sent),
+            () => images.imageEnd(name, sent),
           );
           throw failure === undefined
             ? error

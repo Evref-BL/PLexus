@@ -177,13 +177,78 @@ export function noImageHasTool(names: readonly string[], tool: string, meant?: {
     : `No running image (${names.join(", ")}) has a tool ${tool}, but ${meant.image} lists ${meant.tool}: call that instead.`;
 }
 
-export function stoppedBeforeAnswering(name: string, tool: string): string {
-  return `Image ${name} stopped before answering ${tool}. Start it with image_start; it starts as it was last saved.`;
+const startAgain = "Start it with image_start; it starts as it was last saved.";
+
+/** `known` are the sentences that say what is known of its end. */
+export function stoppedBeforeAnswering(name: string, tool: string, known: readonly string[] = []): string {
+  return [`Image ${name} stopped before answering ${tool}.`, ...known, startAgain].join(" ");
+}
+
+/** While the call ran, the image's VM crashed, and reported it in `file`; `vmError` is the error it found itself, if it did. */
+export function vmCrashed(
+  name: string,
+  tool: string,
+  crash: { signal: string; date: string },
+  file: string,
+  vmError?: string,
+): string {
+  const error = vmError === undefined ? "" : `: ${vmError}`;
+  return `Image ${name} stopped before answering ${tool}: its VM crashed. It reported ${crash.signal}${error}, on ${crash.date}, in ${file}. ${startAgain}`;
+}
+
+/** The VM of an image that stopped had reported an exception while the call ran, which it may have outlived. */
+export function reportedException(crash: { signal: string; date: string }, file: string): string {
+  return `While the call ran, its VM reported ${crash.signal}, on ${crash.date}, in ${file}.`;
+}
+
+export function unreadCrashReport(file: string): string {
+  return `While the call ran, its VM wrote a crash report whose cause cannot be read: ${file}.`;
+}
+
+export function vmFoundError(error: string): string {
+  return `Its VM ended on an error of its own: ${error}.`;
+}
+
+/** Exit codes of Windows that are exceptions, by the name Windows gives them. */
+const windowsExceptions: Record<number, string> = {
+  0xc0000005: "access violation",
+  0xc000001d: "illegal instruction",
+  0xc0000094: "integer division by zero",
+  0xc00000fd: "stack overflow",
+  0xc0000374: "heap corruption",
+  0xc0000409: "stack buffer overrun or fail-fast",
+};
+
+/** The codes the VM exits with, on Linux and macOS, when it is asked to end by a signal. */
+const signalExits: Record<number, string> = { 129: "SIGHUP", 130: "SIGINT", 131: "SIGQUIT", 143: "SIGTERM" };
+
+/** How the VM of an image that stopped ended, and no more: neither a code nor a signal says who caused it. */
+export function vmEnded(end: { exitCode?: number; signal?: string }): string {
+  if (end.exitCode === undefined) {
+    return `Its VM was ended by ${end.signal}; who sent it is not known.`;
+  }
+  if (end.exitCode === 0) {
+    return "Its VM exited with code 0, as when code in the image quits it.";
+  }
+  // Windows gives an exception as an exit code of 0xC0000000 and more.
+  if (end.exitCode >= 0xc0000000 && end.exitCode < 0xd0000000) {
+    const name = windowsExceptions[end.exitCode];
+    return `Its VM ended on the Windows exception 0x${end.exitCode.toString(16).toUpperCase()}${name === undefined ? "" : `, ${name}`}.`;
+  }
+  const signal = signalExits[end.exitCode];
+  return `Its VM exited with code ${end.exitCode}${signal === undefined ? "" : `, as it does on ${signal}`}.`;
+}
+
+export const cStack = "C stack, its first named frames";
+
+/** The label of the `shown` frames of the active Smalltalk process of a VM that crashed, which has `more`. */
+export function smalltalkStack(shown: number, more: boolean): string {
+  return more ? `Smalltalk stack, its first ${plural(shown, "frame")}` : "Smalltalk stack";
 }
 
 /** While the call ran, the image quit on `error`, which no handler took. */
 export function quitOnError(name: string, tool: string, error: string): string {
-  return `Image ${name} quit before answering ${tool}, on an error no handler took: ${error}. A headless image quits on such an error in any of its processes. Start it with image_start; it starts as it was last saved.`;
+  return `Image ${name} quit before answering ${tool}, on an error no handler took: ${error}. A headless image quits on such an error in any of its processes. ${startAgain}`;
 }
 
 /** The label of the `shown` frames of the stack of the error an image quit on, which has `more`. */

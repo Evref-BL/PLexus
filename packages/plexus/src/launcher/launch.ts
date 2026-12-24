@@ -9,10 +9,23 @@ import fs from "node:fs";
 import path from "node:path";
 import { readImageDirectory, readImageRecord } from "./imageStore.js";
 import { defaultKillGrace, endTree, killTreeNow, type KillGrace } from "./kill.js";
-import { launchLogPaths, pruneLaunchLogs, sweepLaunchLogs } from "./launchLogs.js";
+import { launchLogPaths, pruneLaunchLogs, recordVmEnd, sweepLaunchLogs } from "./launchLogs.js";
 import type { LaunchReport, StartImageInput, StartImageResult } from "./models.js";
 import type { Profile } from "./profile.js";
-import { ensureVm, imageVmId } from "./vms.js";
+import { ensureVm, imageVmId, vmKnows } from "./vms.js";
+
+/**
+ * What makes a VM report a crash in `crash.dmp`, and soon. On Windows it
+ * reports one only from the log level of warnings on, and its own is errors.
+ * Everywhere it writes every frame of every process unless told how many: a
+ * deep recursion then takes it from ten seconds to more than a minute, and
+ * the call waits. Pharo's own log stops at 200 frames too.
+ */
+function crashReportOptions(vmPath: string): string[] {
+  return vmKnows(vmPath, ["maxFramesToLog", "logLevel"])
+    ? ["--maxFramesToLog=200", ...(process.platform === "win32" ? ["--logLevel=2"] : [])]
+    : [];
+}
 
 export async function startImage(
   profile: Profile,
@@ -53,6 +66,7 @@ export async function startImage(
   };
   const args = [
     ...(input.displayMode === "headless" ? ["--headless"] : []),
+    ...(input.detached ? crashReportOptions(vm.vmPath) : []),
     entry.imagePath,
     ...(input.script ? ["eval", input.script] : []),
   ];
@@ -107,7 +121,10 @@ async function runDetached(
     }
     const pid = child?.pid;
     if (child !== undefined && pid !== undefined && failure === undefined) {
-      child.once("exit", () => onExit?.(pid));
+      child.once("exit", (exitCode, signal) => {
+        recordVmEnd(logs.stderrPath, exitCode, signal);
+        onExit?.(pid);
+      });
       child.unref();
     }
     result =

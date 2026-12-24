@@ -19,6 +19,7 @@ import { describe, expect, it, vi } from "vitest";
 import * as texts from "../../src/answers/texts.js";
 import { defaultPharoMcpVersion } from "../../src/config/pharoMcpVersion.js";
 import { PlexusError } from "../../src/errors.js";
+import type { CallSent, ImageEnd } from "../../src/images/end.js";
 import type { LoggedError } from "../../src/images/logs.js";
 import { scopeOfProject } from "../../src/images/names.js";
 import type { CallEnd, SessionUse } from "../../src/images/sessions.js";
@@ -206,9 +207,13 @@ class FakeImages implements ImagesApi {
   /** The error each image logged, by name, with the time it was logged; none by default. */
   readonly logged = new Map<string, LoggedError>();
 
-  loggedError(name: string, from: number) {
+  callSent(): CallSent {
+    return { time: Date.now(), crashFileSize: 0 };
+  }
+
+  async imageEnd(name: string, sent: CallSent): Promise<ImageEnd> {
     const logged = this.logged.get(name);
-    return logged !== undefined && logged.time >= from ? logged : undefined;
+    return logged !== undefined && logged.time >= sent.time ? { error: logged } : {};
   }
 
   /** The uses recorded, and those ended, by image and session. */
