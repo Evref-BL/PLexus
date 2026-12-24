@@ -258,4 +258,19 @@ describe("crashReportSince", () => {
     expect(crashReportSince(dir, 0)?.cause).toMatchObject({ signal: "Segmentation fault" });
     expect(performance.now() - started).toBeLessThan(3_000);
   });
+
+  it("reads the last report of Windows past any number of exceptions the VM outlived", () => {
+    const dir = path.join(tempHome(), "image");
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, "crash.dmp");
+    const outlived = windows("STATUS_ACCESS_VIOLATION(-1073741819)", "2026-12-24 10:36:16.046").replace("primitiveWorkerExtractReturnValue", "IsBadReadPtr");
+    fs.writeFileSync(file, outlived.repeat(Math.ceil(crashReportBytes / outlived.length) + 1));
+    fs.appendFileSync(file, windows("STATUS_ACCESS_VIOLATION(-1073741819)", "2026-12-24 10:40:00.000"));
+    const started = performance.now();
+    expect(crashReportSince(dir, 0)?.cause).toMatchObject({
+      date: "2026-12-24 10:40:00.000",
+      cFrames: ["primitiveWorkerExtractReturnValue", "BaseThreadInitThunk", "RtlUserThreadStart"],
+    });
+    expect(performance.now() - started).toBeLessThan(3_000);
+  });
 });

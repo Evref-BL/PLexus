@@ -38,8 +38,8 @@ export interface CrashReport {
 export const cFramesKept = 4;
 export const smalltalkFramesKept = 6;
 /**
- * How much of what was written since is read. A report grows with the depth
- * and the number of the processes; its cause is at its start.
+ * How much of what was written since is read at once. A report grows with the
+ * depth and the number of the processes; its cause is at its start.
  */
 export const crashReportBytes = 32 * 1024 * 1024;
 /** How much of a line is kept. */
@@ -79,6 +79,12 @@ export function crashReportSince(imageDir: string, size: number): CrashReport | 
     }
     const from = now < size ? 0 : size;
     written = readAt(fd, from, Math.min(now - from, crashReportBytes));
+    // On Windows, reports of exceptions the VM outlived may come before the
+    // one that counts, which is the last: there the end is read, not the start.
+    if (now - from > crashReportBytes && written.search(windowsStart) >= 0) {
+      const end = readAt(fd, now - crashReportBytes, crashReportBytes);
+      written = end.search(windowsStart) >= 0 ? end : written;
+    }
   } catch {
     return undefined;
   } finally {
