@@ -1,4 +1,5 @@
 import http from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
 import { SpanKind, type Attributes } from "@opentelemetry/api";
 import { isRecord } from "../json.js";
 import { contentAttributes, errorType, failed, identifierOrOther, inSpan, withTraceContext } from "../telemetry/trace.js";
@@ -411,6 +412,9 @@ function socketError(error: unknown, signal: AbortSignal | undefined): ForwardEr
     return error;
   }
   const failure = error instanceof Error ? error : new Error(String(error));
+  if (gotNoLocalPort(failure)) {
+    failure.message = `this computer had no free local port for the connection, so nothing was sent (${failure.message})`;
+  }
   const code = (failure as NodeJS.ErrnoException).code;
   return forwardError(failure, {
     kind: code === "ECONNREFUSED" ? "refused" : code === "ECONNRESET" || code === "EPIPE" ? "closed" : "other",
@@ -428,14 +432,58 @@ const maxResponseBytes = 64 * 1024 * 1024;
  * The answer is a JSON body, or an event stream, as the request accepts both:
  * the event carrying the response to the request, read as soon as it comes.
  * A body past `maxBytes` fails the request.
+ *
+ * A connection that got no local port is tried again after each of
+ * `portWaitsMs`, for as long as `timeoutMs`. Nothing was sent then, so no
+ * request goes twice. Every other failure, one of a connection once made
+ * above all, is the request's own.
  */
-export function post(
+export async function post(
   url: string,
   payload: Record<string, unknown>,
   timeoutMs: number,
   headers: Record<string, string>,
   signal?: AbortSignal,
   maxBytes: number = maxResponseBytes,
+): Promise<HttpAnswer> {
+  let waited = 0;
+  for (const waitMs of portWaitsMs) {
+    try {
+      return await postOnce(url, payload, timeoutMs, headers, signal, maxBytes);
+    } catch (error) {
+      waited += waitMs;
+      if (!gotNoLocalPort(error) || waited >= timeoutMs) {
+        throw error;
+      }
+    }
+    await delay(waitMs, undefined, signal === undefined ? {} : { signal }).catch(() => {
+      throw cancelled();
+    });
+  }
+  return postOnce(url, payload, timeoutMs, headers, signal, maxBytes);
+}
+
+/**
+ * How long to wait before each new try of a connection that got no local
+ * port. They run out when some program opens connections faster than the
+ * system frees the ports of those closed, and one may be free at any moment.
+ */
+const portWaitsMs = [50, 100, 200, 400, 800, 1600];
+
+/** Whether the system had no local port left for a connection, which was then never made. */
+function gotNoLocalPort(error: unknown): boolean {
+  const { code, syscall } = error as NodeJS.ErrnoException;
+  return code === "EADDRNOTAVAIL" && syscall === "connect";
+}
+
+/** One POST on a connection of its own: see `post`. */
+function postOnce(
+  url: string,
+  payload: Record<string, unknown>,
+  timeoutMs: number,
+  headers: Record<string, string>,
+  signal: AbortSignal | undefined,
+  maxBytes: number,
 ): Promise<HttpAnswer> {
   const target = new URL(url);
   if (target.protocol !== "http:") {
