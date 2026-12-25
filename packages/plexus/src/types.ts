@@ -344,6 +344,13 @@ export interface StopOptions {
    */
   save?: boolean;
   /**
+   * Delete the image once stopped, running or not, as a stop deletes a
+   * disposable one: only if it is still the one the stop found.
+   *
+   * @internal `plexus mcp`'s, for a delete of an image that may run.
+   */
+  delete?: boolean;
+  /**
    * Kill the VMs without asking the image to quit, given these grace periods
    * rather than the usual ones.
    *

@@ -1515,11 +1515,7 @@ async function answerImageTool(
       }
       return eachImage(args.image, async (each) => {
         if (args.stop === true) {
-          const stopped = await launches.ending(images, each, images.stop(each));
-          // A disposable image's stop deleted it.
-          if (stopped.deleted !== true) {
-            await images.delete(each);
-          }
+          const stopped = await launches.ending(images, each, images.stop(each, { delete: true }));
           return stopped.quit === true || stopped.killed.length > 0 ? answers.stoppedAndDeleted(each) : answers.deleted({ name: each });
         }
         try {

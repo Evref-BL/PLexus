@@ -875,10 +875,8 @@ describe("plexus mcp", () => {
       "Stopped image dev without saving, and deleted it and its files. Stopped image idle without saving, and deleted it and its files.",
     );
     expect(images.calls.filter(([method]) => method === "stop" || method === "delete")).toEqual([
-      ["stop", "dev", undefined],
-      ["delete", "dev"],
-      ["stop", "idle", undefined],
-      ["delete", "idle"],
+      ["stop", "dev", { delete: true }],
+      ["stop", "idle", { delete: true }],
     ]);
   });
 

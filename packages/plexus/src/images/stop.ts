@@ -56,6 +56,10 @@ const heldWaitMs = 1_000;
  * server first, and stop it once its image file was written; an image that
  * does not save is left running. Not running is not an error. A disposable
  * image is deleted once stopped, running or not, and refuses a save.
+ *
+ * It stops the VMs that run the image as it looks, and no other: one that
+ * another process starts on the image meanwhile, or an image it makes under
+ * the name, is left as it is.
  */
 export async function stop(
   context: ImagesContext,
@@ -80,20 +84,54 @@ export async function stop(
   if (disposable && options.save) {
     throw new PlexusError("invalid-arguments", texts.disposableNotSaved(name));
   }
+  const deletes = disposable || options.delete === true;
   const processes = await hostProcesses(context);
   // Deleted while the host was looked at, and maybe made again: those VMs are another image's.
   if (imageIdentity(files) !== identity) {
     throw noSuchImage(files);
   }
-  const pids = vmsOn(files.imagePath, processes).map((vm) => vm.pid);
-  if (pids.length === 0) {
-    return disposable ? deleted(context, name, { name, killed: [] }, identity) : { name, killed: [] };
+  const vms = vmsOn(files.imagePath, processes);
+  if (vms.length === 0) {
+    return deletes ? deleted(context, name, { name, killed: [] }, identity) : { name, killed: [] };
   }
+  const stopping: Stopping = {
+    files,
+    processes,
+    pids: vms.map((vm) => vm.pid),
+    imagePath: vms[0].imagePath,
+    identity,
+    endpointAt: modifiedAt(files.endpoint),
+  };
   if (options.save) {
-    return saveAndStop(context, files, processes);
+    return saveAndStop(context, stopping);
   }
-  const stopped = { name, ...(await quitOrKill(context, files, processes, pids, options.kill)) };
-  return disposable ? deleted(context, name, stopped, identity) : stopped;
+  const stopped = { name, ...(await quitOrKill(context, stopping, options.kill)) };
+  return deletes ? deleted(context, name, stopped, identity) : stopped;
+}
+
+/** What a stop is to stop, as it was when the stop looked: another process may start or make the image again since. */
+interface Stopping {
+  files: ImageFiles;
+  processes: readonly LauncherProcess[];
+  /** The VMs that ran the image. */
+  pids: readonly number[];
+  /** The image file they ran, as the process list spells it. */
+  imagePath: string;
+  identity: string | undefined;
+  /** When the endpoint file was written: a start since writes another. */
+  endpointAt: number | undefined;
+}
+
+/** Whether the image was deleted since, and maybe another made under its name. */
+function isReplaced({ files, identity }: Stopping): boolean {
+  return imageIdentity(files) !== identity;
+}
+
+/** Removes the endpoint of the VMs stopped, and not one that a start wrote since. */
+function removeEndpoint({ files, endpointAt }: Stopping): void {
+  if (modifiedAt(files.endpoint) === endpointAt) {
+    fs.rmSync(files.endpoint, { force: true });
+  }
 }
 
 /**
@@ -124,7 +162,7 @@ async function stopLaunched(
   }
 }
 
-/** A stop of a disposable image, which deletes it once its VMs are gone. */
+/** A stop that deletes the image once its VMs are gone, as that of a disposable one does. */
 async function deleted(context: ImagesContext, name: string, stopped: StopResult, identity?: string): Promise<StopResult> {
   await deleteImage(context, name, identity);
   return { ...stopped, deleted: true };
@@ -137,22 +175,20 @@ async function deleted(context: ImagesContext, name: string, stopped: StopResult
  */
 async function quitOrKill(
   context: ImagesContext,
-  files: ImageFiles,
-  processes: readonly LauncherProcess[],
-  pids: readonly number[],
+  stopping: Stopping,
   kill?: Partial<KillGrace>,
 ): Promise<{ killed: number[]; quit?: true }> {
-  const identity = imageIdentity(files);
-  const quitters = kill === undefined ? await askToQuit(context, files, processes) : undefined;
-  const left = quitters === undefined ? [...pids] : await vmsLeftAfterQuit(context, files, quitters);
-  if (imageIdentity(files) !== identity) {
+  const { pids } = stopping;
+  const quitters = kill === undefined ? await askToQuit(context, stopping) : undefined;
+  const left = quitters === undefined ? [...pids] : await vmsLeftAfterQuit(context, stopping, quitters);
+  if (isReplaced(stopping)) {
     // It quit and another deleted it: what is there now is not this stop's.
     return { killed: [], quit: true };
   }
   if (left.length > 0) {
-    await killAndWait(context, files, left, kill);
+    await killAndWait(context, stopping, left, kill);
   }
-  fs.rmSync(files.endpoint, { force: true });
+  removeEndpoint(stopping);
   return { killed: left, ...(quitters !== undefined && left.length < pids.length ? { quit: true as const } : {}) };
 }
 
@@ -162,15 +198,14 @@ async function quitOrKill(
  * closing, an answer that is not an error, or no answer in time may each come
  * from a VM that is quitting; a call the image never got, or an error it
  * answered, did not quit it. Only an image that runs and wrote its endpoint is
- * asked.
+ * asked, and not at an endpoint that a start wrote since.
  */
 async function askToQuit(
   context: ImagesContext,
-  files: ImageFiles,
-  processes: readonly LauncherProcess[],
+  { files, processes, endpointAt }: Stopping,
 ): Promise<number[] | undefined> {
   const row = describe(context, files, processes);
-  if (row.state !== "running" || row.endpoint === undefined) {
+  if (row.state !== "running" || row.endpoint === undefined || modifiedAt(files.endpoint) !== endpointAt) {
     return undefined;
   }
   const endpoint = row.endpoint;
@@ -190,17 +225,17 @@ async function askToQuit(
 
 /**
  * Waits up to `quitWaitMs` for the VMs that took the quit to go, and answers
- * the VMs that still run the image then: those beside them, and those that
- * took it but did not go.
+ * the VMs to stop that still run the image then: those beside them, and those
+ * that took it but did not go.
  */
 async function vmsLeftAfterQuit(
   context: ImagesContext,
-  files: ImageFiles,
+  stopping: Stopping,
   quitters: readonly number[],
 ): Promise<number[]> {
   const startedAt = context.now();
   for (;;) {
-    const running = vmsOn(files.imagePath, await hostProcesses(context)).map((vm) => vm.pid);
+    const running = await vmsStillRunning(context, stopping);
     if (!running.some((pid) => quitters.includes(pid)) || context.now() - startedAt >= context.quitWaitMs) {
       return running;
     }
@@ -208,15 +243,22 @@ async function vmsLeftAfterQuit(
   }
 }
 
+/** Those of the VMs to stop that still run the image. */
+async function vmsStillRunning(context: ImagesContext, { files, pids }: Stopping): Promise<number[]> {
+  return vmsOn(files.imagePath, await hostProcesses(context))
+    .map((vm) => vm.pid)
+    .filter((pid) => pids.includes(pid));
+}
+
 async function killAndWait(
   context: ImagesContext,
-  files: ImageFiles,
+  { files, imagePath }: Stopping,
   pids: readonly number[],
   grace?: Partial<KillGrace>,
 ): Promise<void> {
   // A VM the launcher would not kill is still there, and waiting for it to
   // go would only hide why.
-  const failures = await killVms(context, pids, grace);
+  const failures = await killVms(context, pids, { imagePath, ...(grace === undefined ? {} : { grace }) });
   if (failures.length > 0) {
     const survivors = failures.map((failure) => failure.pid);
     throw new PlexusError(
@@ -256,9 +298,9 @@ async function killAndWait(
  */
 async function saveAndStop(
   context: ImagesContext,
-  files: ImageFiles,
-  processes: readonly LauncherProcess[],
+  stopping: Stopping,
 ): Promise<StopResult> {
+  const { files, processes } = stopping;
   const name = files.name;
   const row = describe(context, files, processes);
   if (row.state === "unreachable") {
@@ -272,6 +314,9 @@ async function saveAndStop(
   const endpoint = endpointOf(row);
   const before = modifiedAt(files.imagePath);
   const saved = await askToSave(context, endpoint);
+  if (isReplaced(stopping)) {
+    throw noSuchImage(files);
+  }
   if (saved === "saved") {
     if (modifiedAt(files.imagePath) === before) {
       throw new PlexusError(
@@ -280,10 +325,10 @@ async function saveAndStop(
         { pids: row.pids },
       );
     }
-    return { name, killed: (await quitOrKill(context, files, processes, row.pids)).killed, saved: true };
+    return { name, killed: (await quitOrKill(context, stopping)).killed, saved: true };
   }
   const asked = saved === "no-save-tool" ? await askToSaveAndQuit(context, endpoint) : saved;
-  return stopOnceSaved(context, files, endpoint.pid === undefined ? row.pids : [endpoint.pid], before, asked);
+  return stopOnceSaved(context, stopping, endpoint.pid === undefined ? row.pids : [endpoint.pid], before, asked);
 }
 
 /** What came of asking the image to save: how long its VM may take to exit, or why it did not take the save. */
@@ -323,16 +368,17 @@ async function askToSave(context: ImagesContext, endpoint: Endpoint): Promise<"s
  */
 async function stopOnceSaved(
   context: ImagesContext,
-  files: ImageFiles,
+  stopping: Stopping,
   savers: readonly number[],
   before: number | undefined,
   asked: SaveAsked,
 ): Promise<StopResult> {
+  const { files } = stopping;
   const name = files.name;
   const startedAt = context.now();
   let left: number[];
   for (;;) {
-    const running = vmsOn(files.imagePath, await hostProcesses(context)).map((vm) => vm.pid);
+    const running = await vmsStillRunning(context, stopping);
     if (!running.some((pid) => savers.includes(pid))) {
       left = running;
       break;
@@ -350,10 +396,13 @@ async function stopOnceSaved(
     await context.sleep(context.pollMs);
   }
 
-  if (left.length > 0) {
-    await killAndWait(context, files, left);
+  if (isReplaced(stopping)) {
+    throw noSuchImage(files);
   }
-  fs.rmSync(files.endpoint, { force: true });
+  if (left.length > 0) {
+    await killAndWait(context, stopping, left);
+  }
+  removeEndpoint(stopping);
   if (modifiedAt(files.imagePath) === before) {
     throw new PlexusError("stopped-unsaved", texts.stoppedUnsaved(name));
   }

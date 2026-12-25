@@ -67,9 +67,11 @@ export interface LauncherPort {
   /**
    * Kills a VM among those `listProcesses` sees, or one this port started,
    * then the processes it started: each asked to stop first, killed outright
-   * once its grace has passed, the port's unless given.
+   * once its grace has passed, the port's unless given. Given `imagePath`,
+   * a VM the port did not start and that runs that image no more is gone,
+   * whatever has its pid.
    */
-  killProcess(input: { pid: number; grace?: Partial<KillGrace> }): Promise<LauncherResult>;
+  killProcess(input: { pid: number; imagePath?: string; grace?: Partial<KillGrace> }): Promise<LauncherResult>;
   /** The VM a detached start of this port started, by its pid. */
   startedVm(pid: number): StartedVm;
 }
@@ -183,13 +185,18 @@ export function openLauncherPort(
     },
     deleteLaunchLogs: async (input) => removeLaunchLogs(profile.logsDir, profile.imagesDir, input.image),
     listProcesses,
-    killProcess: async ({ pid, grace: given }) => {
+    killProcess: async ({ pid, imagePath, grace: given }) => {
       if (!started.runs(pid)) {
         const listed = await listProcesses();
         if (!listed.ok) {
           return failed(listed.diagnostic ?? "Could not list the processes.");
         }
-        if (!listed.data?.processes.some((process) => process.pid === pid)) {
+        const vm = listed.data?.processes.find((process) => process.pid === pid);
+        if (imagePath !== undefined && vm?.imagePath !== imagePath) {
+          // It is gone, and its pid may be another's.
+          return { ok: true };
+        }
+        if (vm === undefined) {
           return failed(`No VM of an image of the store has pid ${pid}.`);
         }
       }
