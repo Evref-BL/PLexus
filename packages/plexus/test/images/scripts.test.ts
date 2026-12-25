@@ -298,6 +298,26 @@ describe("the start script", () => {
     );
   });
 
+  it("has a process that fails end alone once the script did its work, and in this run of the image only", () => {
+    const order = [
+      "run := Smalltalk session.",
+      "(Smalltalk session ~~ run or: [ Processor activePriority >= Processor timingPriority ])",
+      "process terminate",
+      "current class isAnonymous not",
+      "current class removeSubclass: class.",
+      "super quitFrom: aContext withMessage: aString",
+      "Smalltalk globals at: #PLexusOutlives put: outlives.",
+      "[ outliveAll value ] on: Error do: [ :error | nil ].\n  endpoint ensureDelete.\n  temporary renameTo: endpoint basename ]",
+      "on: Error\n    do: [ :error |",
+      "Smalltalk exitFailure ].\n[ (Delay forMilliseconds: 500) wait. Smalltalk session == run ] whileTrue: [",
+      "Smalltalk globals removeKey: #PLexusOutlives",
+      "Semaphore new wait.",
+    ].map((part) => startScript.indexOf(part));
+
+    expect(order.every((index) => index >= 0)).toBe(true);
+    expect([...order].sort((left, right) => left - right)).toEqual(order);
+  });
+
   it("says in the endpoint file whether the server records through OpenTelemetry, and why not", () => {
     const order = [
       "Smalltalk globals at: #PLexusMCPServer put: mcp.",

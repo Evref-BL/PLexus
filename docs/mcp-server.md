@@ -124,10 +124,16 @@ among them, is an error result that says what happened and what to do. A
 forwarded call waits as long as the call's own time limit allows, and at least
 a minute; whatever the image answers, as a JSON body or an event stream,
 passes through as it is, and a call that gets no answer says what became of
-the image. A headless Pharo quits when no handler takes an error, in whatever
-process it happens, and first writes the error to its `PharoDebug.log`, then
-the stacks of all its processes. When the image quit so while the call ran,
-the answer gives that error and the first frames of its stack.
+the image.
+
+A headless Pharo quits when no handler takes an error, in whatever process it
+happens. PLexus ends that process instead, and [keeps the
+image](images.md#a-process-that-fails). The answer of the call that ran, or of
+the next one, then gives the error once: the process it ended, the first
+frames of its stack, and how many times it happened. An image can still quit on
+an error, which it first writes to its `PharoDebug.log`, then the stacks of all
+its processes. When it did so while the call ran, the answer gives that error
+and the first frames of its stack.
 
 When an image stopped while a call ran, the answer says what is known of the
 cause, and nothing else. `plexus image call` says the same.

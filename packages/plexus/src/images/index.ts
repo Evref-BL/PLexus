@@ -23,6 +23,7 @@ import { endpointOf } from "./endpoint.js";
 import { answeringFromEndpoints, list, type Answering } from "./list.js";
 import { callSent, imageEnd, type CallSent, type ImageEnd } from "./end.js";
 import { logs } from "./logs.js";
+import { takeProcessFailures, type ProcessFailures } from "./processFailures.js";
 import { endCall, endUse, recordUse, type CallEnd, type SessionUse } from "./sessions.js";
 import { start } from "./start.js";
 import { stop } from "./stop.js";
@@ -95,6 +96,17 @@ export class Images {
    */
   imageEnd(name: string, sent: CallSent): Promise<ImageEnd> {
     return imageEnd(this.context, name, sent);
+  }
+
+  /**
+   * The processes of the image that failed, and were ended while the image
+   * went on, since this was last asked: each is told once.
+   *
+   * @internal `plexus mcp`'s and the command's, which tell them in the answer
+   * of the call that ran, or of the next one.
+   */
+  processFailures(name: string): ProcessFailures | undefined {
+    return takeProcessFailures(this.context, name);
   }
 
   /**

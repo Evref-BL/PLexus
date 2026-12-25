@@ -422,6 +422,142 @@ const reportCrashes = `  Smalltalk os isWindows ifTrue: [
       on: Error
       do: [ :error | nil ] ].`;
 
+/** How many times the log takes a same error of a process in one run of an image, and how many it takes in all. */
+const [sameLogged, allLogged] = [3, 50];
+/** How many different failures wait to be told in an answer. The others are only counted. */
+const failuresKept = 5;
+/** How many errors a process that ends may meet in its `ensure:` blocks before it is stopped where it is. */
+const endingErrors = 10;
+
+/**
+ * Keeps the image when a process of it fails. Pharo quits a headless image on
+ * an error that no handler takes, whatever process it is in: what does it is
+ * the system's error handler, by `quitFrom:withMessage:`. The one in place is
+ * replaced by one of its own class with that method alone changed, which logs
+ * the error as Pharo does, ends the process, and writes the failure in
+ * `process-failures.json` for PLexus to tell. The class is anonymous, in no
+ * package, and its superclass does not list it: Pharo, which picks its handler
+ * among the subclasses, never finds it.
+ *
+ * - An error at the timing priority still quits: nothing in the image waits
+ *   or wakes without the process that runs the delays.
+ * - The process ends as `Process>>terminate` ends it, its `ensure:` blocks run.
+ *   One that fails too is left there, and those after it still run.
+ * - Morphic's process is started again, and so is the MCP server when it no
+ *   longer takes calls. An image whose server cannot start again quits.
+ * - The log takes a same error a few times, and a bounded number in all.
+ * - Pharo puts its own handler back at each save, and as an image opens. So
+ *   the handler is put in place again after a save, by the script, which goes
+ *   on for this run of the image only: one saved then opened by a person, or
+ *   without PLexus, has nothing of this left and quits as Pharo does.
+ * - A handler with no such method, as an image with a window has, is left.
+ */
+const outliveErrors = `  run := Smalltalk session.
+  failures := OrderedCollection new.
+  others := 0.
+  logged := Dictionary new.
+  loggedInAll := 0.
+  failed := false.
+  ending := IdentityDictionary new.
+  access := Mutex new.
+  told := dir / 'process-failures.json'.
+  oneLine := [ :text :size |
+    | line |
+    line := (text asString copyReplaceAll: String cr with: ' ') copyReplaceAll: String lf with: ' '.
+    line size > size ifTrue: [ (line first: size - 3) , '...' ] ifFalse: [ line ] ].
+  note := [ :context :message |
+    | process error frames same times draft |
+    process := Processor activeProcess.
+    error := oneLine value: message value: 300.
+    frames := OrderedCollection new.
+    [ | frame text |
+      frame := context.
+      [ frame isNil or: [ frames size = 10 ] ] whileFalse: [
+        text := frame printString.
+        (text beginsWith: '[') ifTrue: [
+          text := '[ ]' , (text allButFirst: (text findLastOccurrenceOfString: ' in ' startingAt: 1) - 1) ].
+        frames add: (oneLine value: text value: 200).
+        frame := frame sender ] ] on: Error do: [ :ignored | nil ].
+    times := (logged at: error ifAbsent: [ 0 ]) + 1.
+    (times <= ${sameLogged} and: [ loggedInAll < ${allLogged} ]) ifTrue: [
+      loggedInAll := loggedInAll + 1.
+      logged at: error put: times.
+      Smalltalk logError: (message asString first: (message asString size min: 2000)) inContext: context.
+      Smalltalk logDuring: [ :stream |
+        stream nextPutAll: 'PLexus ended the process that failed, and kept the image.'.
+        times = ${sameLogged} ifTrue: [ stream nextPutAll: ' It logs this error no more.' ].
+        stream cr; cr ] ].
+    told exists ifFalse: [ failures removeAll. others := 0 ].
+    same := failures detect: [ :each | (each at: 'error') = error ] ifNone: [ nil ].
+    same
+      ifNotNil: [ same at: 'times' put: (same at: 'times') + 1 ]
+      ifNil: [
+        failures size < ${failuresKept}
+          ifFalse: [ others := others + 1 ]
+          ifTrue: [
+            failures add: (Dictionary new
+              at: 'error' put: error;
+              at: 'process' put: (oneLine value: process name value: 100);
+              at: 'priority' put: process priority;
+              at: 'frames' put: frames asArray;
+              at: 'times' put: 1;
+              yourself) ] ].
+    draft := dir / 'process-failures.json.tmp'.
+    draft ensureDelete.
+    draft writeStreamDo: [ :stream |
+      stream nextPutAll: ((Smalltalk globals at: #STONJSON) toString: (Dictionary new
+        at: 'failures' put: failures asArray;
+        at: 'others' put: others;
+        yourself)) ].
+    told ensureDelete.
+    draft renameTo: told basename ].
+  outlives := [ :context :message |
+    | process times protected |
+    (Smalltalk session ~~ run or: [ Processor activePriority >= Processor timingPriority ])
+      ifTrue: [ false ]
+      ifFalse: [
+        [ access critical: [ note value: context value: message ] ] on: Error do: [ :ignored | nil ].
+        failed := true.
+        process := Processor activeProcess.
+        times := access critical: [
+          ending keys do: [ :each | each isTerminated ifTrue: [ ending removeKey: each ] ].
+          ending at: process put: (ending at: process ifAbsent: [ 0 ]) + 1 ].
+        times = 1 ifTrue: [ process terminate ].
+        protected := context.
+        [ protected isNil or: [ protected sender notNil and: [
+          #(ensure: ifCurtailed: unwindForTermination unwindTo: resume:through:) includes: protected sender selector ] ] ]
+          whileFalse: [ protected := protected sender ].
+        (protected isNil or: [ times > ${endingErrors} ]) ifTrue: [ process suspend ].
+        protected return: nil ] ].
+  outlive := [ :holder :getter :setter |
+    | current class handler |
+    current := holder perform: getter.
+    ((current respondsTo: #quitFrom:withMessage:) and: [ current class isAnonymous not ]) ifTrue: [
+      class := current class newAnonymousSubclass.
+      current class removeSubclass: class.
+      class addSelectorSilently: #quitFrom:withMessage: withMethod: (class compiler compile: 'quitFrom: aContext withMessage: aString
+	((Smalltalk globals at: #PLexusOutlives ifAbsent: [ nil ])
+		ifNil: [ false ]
+		ifNotNil: [ :outlives | outlives value: aContext value: aString ])
+			ifFalse: [ super quitFrom: aContext withMessage: aString ]').
+      handler := class basicNew.
+      1 to: current class instSize do: [ :index | handler instVarAt: index put: (current instVarAt: index) ].
+      holder perform: setter with: handler ] ].
+  outliveAll := [
+    (Smalltalk globals at: #ErrorHandler ifAbsent: [ nil ])
+      ifNil: [ outlive value: UIManager value: #default value: #default: ]
+      ifNotNil: [ :holder |
+        (holder respondsTo: #defaultErrorHandler:)
+          ifTrue: [ outlive value: holder value: #defaultErrorHandler value: #defaultErrorHandler: ]
+          ifFalse: [ outlive value: holder value: #default value: #default: ] ] ].
+  mend := [
+    [ (Smalltalk globals at: #MorphicUIManager ifAbsent: [ nil ]) ifNotNil: [ :class |
+      (class uiProcess notNil and: [ class uiProcess isTerminated ])
+        ifTrue: [ class new spawnNewProcess ] ] ] on: Error do: [ :error | nil ].
+    ((mcp respondsTo: #isListening) and: [ mcp isListening not ]) ifTrue: [ mcp start ] ].
+  Smalltalk globals at: #PLexusOutlives put: outlives.
+  [ outliveAll value ] on: Error do: [ :error | nil ].`;
+
 /**
  * Start this image's MCP server and say where it listens. The same text for
  * every image, but for whether telemetry is asked: everything else it needs
@@ -453,7 +589,7 @@ export function startScript(options: { telemetry?: boolean } = {}): string {
       ].join("\n")
     : `  telemetry := 'not-asked'.\n`;
   return `"Written by PLexus to start this image's MCP server. Do not edit."
-| dir status mcp port pid endpoint temporary telemetry failure records |
+| dir status mcp port pid endpoint temporary telemetry failure records run failures others logged loggedInAll failed ending access told oneLine note outlives outlive outliveAll mend |
 dir := FileLocator imageDirectory asFileReference / 'plexus'.
 status := dir / 'start-status.properties'.
 [
@@ -504,12 +640,22 @@ ${observability}  mcp port: 0.
         telemetry ifNotNil: [ :reason | stream nextPutAll: 'telemetry.reason='; nextPutAll: reason; cr ].
         failure ifNotNil: [ :text |
           stream nextPutAll: 'telemetry.detail='; nextPutAll: (text first: (text size min: ${detailLength})); cr ] ] ].
+${outliveErrors}
   endpoint ensureDelete.
   temporary renameTo: endpoint basename ]
     on: Error
     do: [ :error |
 ${failureWriter("status", "      ")}
       Smalltalk exitFailure ].
+[ (Delay forMilliseconds: 500) wait. Smalltalk session == run ] whileTrue: [
+  [ outliveAll value ] on: Error do: [ :error | nil ].
+  failed ifTrue: [
+    failed := false.
+    mend on: Error do: [ :error |
+      Smalltalk logError: 'The MCP server did not start again: ' , error description inContext: error signalerContext.
+      Smalltalk exitFailure ] ] ].
+(Smalltalk globals at: #PLexusOutlives ifAbsent: [ nil ]) == outlives
+  ifTrue: [ Smalltalk globals removeKey: #PLexusOutlives ].
 Semaphore new wait.
 `;
 }

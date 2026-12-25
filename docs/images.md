@@ -164,6 +164,35 @@ Pharo gets a version that loads on it. With `--every-start` as well, every
 start files the script in again before the server starts, so an image follows
 the checkout it loads from.
 
+## A process that fails
+
+A headless Pharo quits when no handler takes an error, in whatever process it
+happens, and loses what was not saved. In an image that PLexus starts, only the
+process that failed ends:
+
+- Pharo logs the error in `PharoDebug.log` as it does before it quits. The same
+  error is logged a few times, and the log takes a bounded number of such errors
+  in one run of the image.
+- The process ends as `Process>>terminate` ends it: its `ensure:` blocks run.
+  When one of them fails too, the blocks after it still run.
+- The answer of the call that ran, or of the next one, gives the error once,
+  through `plexus mcp` or `plexus image call`.
+- The process of the user interface is started again. So is the MCP server when
+  it no longer takes calls, and the image quits when that fails.
+
+The image still quits, as Pharo does:
+
+- on an error in its start script, or in a process that the script a start
+  files in forked, before the image takes calls;
+- on an error in the process that runs the delays, at the timing priority,
+  without which nothing in the image wakes.
+
+This is the start script's work, for the run of the image it started. Nothing
+of it is in effect in an image saved, then opened by a person or without
+PLexus: it behaves as any Pharo. A save in the image takes it away too, for
+half a second at most. An image started with a window opens its debugger, as
+before.
+
 ## Copies of other images
 
 `create` with `from` copies an image rather than a template: a Pharo

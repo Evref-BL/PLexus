@@ -50,8 +50,10 @@ import {
   withTraceContext,
 } from "../telemetry/trace.js";
 import type { Display, Endpoint, ImageCall, ImageInfo, ImageMcp, ImageTelemetry, StartOptions } from "../types.js";
+import type { ProcessFailures } from "../images/processFailures.js";
 import type { CallEnd, SessionUse } from "../images/sessions.js";
 import { plexusVersion } from "../version.js";
+import { withProcessFailures } from "./processFailures.js";
 import { checkoutHolding } from "./checkout.js";
 import { calledSessionId, SessionUses, type SessionCall } from "./hostSession.js";
 import { imageCallBesideTools, imageCallTool, ToolChangeSubscriptions } from "./imageCall.js";
@@ -71,6 +73,7 @@ export type ImagesApi = Pick<Images, "templates" | "list" | "create" | "start" |
   answering: (name?: string) => Answering | undefined;
   callSent: (name: string) => CallSent;
   imageEnd: (name: string, sent: CallSent) => Promise<ImageEnd>;
+  processFailures?: (name: string) => ProcessFailures | undefined;
   used: (name: string, use: SessionUse, call?: ImageCall) => void;
   callEnded: (name: string, id: string, call: ImageCall, end: CallEnd) => void;
   useEnded: (name: string, id: string) => void;
@@ -1289,7 +1292,7 @@ async function answerCall(
     const listToolsAt =
       parts.options.listTools ??
       ((endpoint: Endpoint) => listTools(endpoint, { timeoutMs: answers.listingWaitMs, ...forHost(parts.host) }) as Promise<Tool[]>);
-    return forward(images, callOn, listToolsAt, name, args, (image) => listings.toolsOf(image));
+    return withProcessFailures(images, await forward(images, callOn, listToolsAt, name, args, (image) => listings.toolsOf(image)), signal);
   }
   const given = answers.lenientArguments(imageTool, args);
   const refusal = answers.checkArguments(imageTool, given);

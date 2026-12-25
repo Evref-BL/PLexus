@@ -257,7 +257,7 @@ export function smalltalkStack(shown: number, more: boolean): string {
 
 /** While the call ran, the image quit on `error`, which no handler took. */
 export function quitOnError(name: string, tool: string, error: string): string {
-  return `Image ${name} quit before answering ${tool}, on an error no handler took: ${error}. A headless image quits on such an error in any of its processes. ${startAgain}`;
+  return `Image ${name} quit before answering ${tool}, on an error no handler took: ${error}. ${startAgain}`;
 }
 
 /** The label of the `shown` frames of the stack of the error an image quit on, which has `more`. */

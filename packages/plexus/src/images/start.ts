@@ -138,6 +138,7 @@ async function launchOnce(
   const { startedAt, timeoutMs, display, mayStartAgain } = launching;
   fs.rmSync(files.endpoint, { force: true });
   fs.rmSync(files.startStatus, { force: true });
+  fs.rmSync(files.processFailures, { force: true });
   fs.writeFileSync(files.startScript, startScript({ telemetry: context.telemetry }), "utf8");
 
   const launch = await context.launcher().startImage({

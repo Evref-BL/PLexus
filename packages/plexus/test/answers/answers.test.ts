@@ -719,7 +719,7 @@ describe("callFailed", () => {
     const stopped = "Image p13 stopped before answering evaluate.";
     const restart = "Start it with image_start; it starts as it was last saved.";
     const onError = (error: string) =>
-      `Image p13 quit before answering evaluate, on an error no handler took: ${error}. A headless image quits on such an error in any of its processes. ${restart}`;
+      `Image p13 quit before answering evaluate, on an error no handler took: ${error}. ${restart}`;
     const frames = ["SmallInteger>>/", "[ ] in Game>>tick", "[ ] in FullBlockClosure(BlockClosure)>>newProcess"];
 
     expect(await answerLogging(() => ({ time: 0, error: "ZeroDivide", frames, more: false }))).toBe(

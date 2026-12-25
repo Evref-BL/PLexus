@@ -1888,7 +1888,7 @@ describe("plexus mcp", () => {
     images.rows = [row("p13", { port: 7001 })];
     expect(textOf(await call("evaluate"))).toBe(
       [
-        "Image p13 quit before answering evaluate, on an error no handler took: Halt. A headless image quits on such an error in any of its processes. Start it with image_start; it starts as it was last saved.",
+        "Image p13 quit before answering evaluate, on an error no handler took: Halt. Start it with image_start; it starts as it was last saved.",
         "Stack:",
         "  UndefinedObject(Object)>>halt",
         "  [ ] in UndefinedObject>>DoIt",
