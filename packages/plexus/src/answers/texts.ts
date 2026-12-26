@@ -574,7 +574,7 @@ export function stoppedDisposable(name: string, ran: boolean): string {
 
 /** A save asked of a disposable image, refused before anything is done. */
 export function disposableNotSaved(name: string): string {
-  return `Image ${name} is disposable, so a stop deletes it and a save would keep nothing; it was left as it was. image_stop without save stops and deletes it, once what it holds worth keeping is outside it.`;
+  return `Image ${name} is disposable, so a stop deletes it and a save would keep nothing; it was left as it was. To keep what it holds, save it with its save tool, then copy it: image_create with from: "${name}". image_stop without save stops and deletes it.`;
 }
 
 export function savedAndStopped(name: string): string {

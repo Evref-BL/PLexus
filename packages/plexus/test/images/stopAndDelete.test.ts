@@ -271,7 +271,7 @@ describe("stop", () => {
     await expect(stop(context, "dev", { save: true })).rejects.toMatchObject({
       code: "invalid-arguments",
       message:
-        "Image dev is disposable, so a stop deletes it and a save would keep nothing; it was left as it was. image_stop without save stops and deletes it, once what it holds worth keeping is outside it.",
+        "Image dev is disposable, so a stop deletes it and a save would keep nothing; it was left as it was. To keep what it holds, save it with its save tool, then copy it: image_create with from: \"dev\". image_stop without save stops and deletes it.",
     });
     expect(launcher.processes).toEqual([vm]);
     expect(fs.existsSync(imagePath)).toBe(true);
