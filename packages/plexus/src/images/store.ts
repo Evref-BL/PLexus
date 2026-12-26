@@ -26,6 +26,7 @@ export interface ImageFiles {
   startScript: string;
   startStatus: string;
   processFailures: string;
+  processFailuresTold: string;
   launchLock: string;
   building: string;
   prepareScript: string;
@@ -86,6 +87,7 @@ export function filesOfDirectory(
     startScript: path.join(plexusDir, "start.st"),
     startStatus: path.join(plexusDir, "start-status.properties"),
     processFailures: path.join(plexusDir, "process-failures.json"),
+    processFailuresTold: path.join(plexusDir, "process-failures-told.json"),
     launchLock: path.join(plexusDir, "launch.lock"),
     building: path.join(plexusDir, "building"),
     prepareScript: path.join(plexusDir, "prepare.st"),

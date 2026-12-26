@@ -132,7 +132,9 @@ A headless Pharo quits when no handler takes an error, in whatever process it
 happens. PLexus ends that process instead, and [keeps the
 image](images.md#a-process-that-fails). The answer of the call that ran, or of
 the next one, then gives the error once: the process it ended, the first
-frames of its stack, and how many times it happened. An image can still quit on
+frames of its stack, and how many times it happened. When no call follows,
+`image_stop`, `image_delete` with `stop: true` or the next `image_start` gives
+it. An image can still quit on
 an error, which it first writes to its `PharoDebug.log`, then the stacks of all
 its processes. When it did so while the call ran, the answer gives that error
 and the first frames of its stack.

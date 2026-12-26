@@ -178,7 +178,8 @@ process that failed ends:
 - The process ends as `Process>>terminate` ends it: its `ensure:` blocks run.
   When one of them fails too, the blocks after it still run.
 - The answer of the call that ran, or of the next one, gives the error once,
-  through `plexus mcp` or `plexus image call`.
+  through `plexus mcp` or `plexus image call`. When no call follows, the answer
+  of the stop gives it, or that of the next start.
 - The process of the user interface is started again. So is the MCP server when
   it no longer takes calls, and the image quits when that fails.
 

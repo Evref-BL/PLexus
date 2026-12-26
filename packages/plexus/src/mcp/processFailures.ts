@@ -1,4 +1,5 @@
 import type { CallToolResult } from "@modelcontextprotocol/server";
+import type { ToolAnswer } from "../answers/index.js";
 import { processFailuresText, type ProcessFailures } from "../images/processFailures.js";
 
 /**
@@ -17,4 +18,15 @@ export function withProcessFailures<A extends { result: CallToolResult; image?: 
     return answered;
   }
   return { ...answered, result: { ...result, content: [...result.content, { type: "text", text: processFailuresText(image, failed) }] } };
+}
+
+/** The answer of a stop or a start, which `earlier` says, with the failed processes that it found untold. */
+export function tellingFailures(
+  answer: ToolAnswer,
+  { name, processFailures }: { name: string; processFailures?: ProcessFailures },
+  earlier = false,
+): ToolAnswer {
+  return processFailures === undefined
+    ? answer
+    : { ...answer, warnings: [...answer.warnings, processFailuresText(name, processFailures, earlier)] };
 }

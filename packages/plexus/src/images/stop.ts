@@ -11,6 +11,7 @@ import { stillBuilding } from "./create.js";
 import { deleteImage } from "./delete.js";
 import { endpointOf } from "./endpoint.js";
 import { describe } from "./list.js";
+import { takeProcessFailures } from "./processFailures.js";
 import { hostProcesses, killFailureLines, killVms, vmsOn } from "./processes.js";
 import type { KillGrace } from "../launcher/kill.js";
 import { exists, imageFiles, imageIdentity, noSuchImage, readProperties, type ImageFiles } from "./store.js";
@@ -91,8 +92,14 @@ export async function stop(
     throw noSuchImage(files);
   }
   const vms = vmsOn(files.imagePath, processes);
+  const answer = async (stopped: StopResult): Promise<StopResult> => {
+    // Those of an image made meanwhile are not this one's.
+    const processFailures = imageIdentity(files) === identity ? takeProcessFailures(context, name) : undefined;
+    const told = { ...stopped, ...(processFailures === undefined ? {} : { processFailures }) };
+    return deletes ? deleted(context, name, told, identity) : told;
+  };
   if (vms.length === 0) {
-    return deletes ? deleted(context, name, { name, killed: [] }, identity) : { name, killed: [] };
+    return answer({ name, killed: [] });
   }
   const stopping: Stopping = {
     files,
@@ -103,10 +110,9 @@ export async function stop(
     endpointAt: modifiedAt(files.endpoint),
   };
   if (options.save) {
-    return saveAndStop(context, stopping);
+    return answer(await saveAndStop(context, stopping));
   }
-  const stopped = { name, ...(await quitOrKill(context, stopping, options.kill)) };
-  return deletes ? deleted(context, name, stopped, identity) : stopped;
+  return answer({ name, ...(await quitOrKill(context, stopping, options.kill)) });
 }
 
 /** What a stop is to stop, as it was when the stop looked: another process may start or make the image again since. */

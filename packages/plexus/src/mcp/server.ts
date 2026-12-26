@@ -53,7 +53,7 @@ import type { Display, Endpoint, ImageCall, ImageInfo, ImageMcp, ImageTelemetry,
 import type { ProcessFailures } from "../images/processFailures.js";
 import type { CallEnd, SessionUse } from "../images/sessions.js";
 import { plexusVersion } from "../version.js";
-import { withProcessFailures } from "./processFailures.js";
+import { tellingFailures, withProcessFailures } from "./processFailures.js";
 import { checkoutHolding } from "./checkout.js";
 import { calledSessionId, SessionUses, type SessionCall } from "./hostSession.js";
 import { imageCallBesideTools, imageCallTool, ToolChangeSubscriptions } from "./imageCall.js";
@@ -1504,9 +1504,10 @@ async function answerImageTool(
       return (await startImage(images, image, display === undefined ? {} : { display }, asker, use, launches))
         .answer;
     case "image_stop":
-      return eachImage(args.image, async (each) =>
-        answers.stopped(await launches.ending(images, each, images.stop(each, args.save === true ? { save: true } : {}))),
-      );
+      return eachImage(args.image, async (each) => {
+        const stopped = await launches.ending(images, each, images.stop(each, args.save === true ? { save: true } : {}));
+        return tellingFailures(answers.stopped(stopped), stopped);
+      });
     case "image_delete": {
       // withDeleteScope read the scope given: one left is another project's.
       const scope = args.scope as DeleteScope | undefined;
@@ -1516,7 +1517,8 @@ async function answerImageTool(
       return eachImage(args.image, async (each) => {
         if (args.stop === true) {
           const stopped = await launches.ending(images, each, images.stop(each, { delete: true }));
-          return stopped.quit === true || stopped.killed.length > 0 ? answers.stoppedAndDeleted(each) : answers.deleted({ name: each });
+          const ran = stopped.quit === true || stopped.killed.length > 0;
+          return tellingFailures(ran ? answers.stoppedAndDeleted(each) : answers.deleted({ name: each }), stopped);
         }
         try {
           return answers.deleted(await launches.ending(images, each, images.delete(each)));
@@ -1622,7 +1624,7 @@ async function startImage(
   const rows = await images.list().catch(() => []);
   const before = rows.find((each) => each.name.toLowerCase() === image.toLowerCase());
   const result = await launches.start(images, image, options);
-  const answer = answers.started(result, before, asker);
+  const answer = tellingFailures(answers.started(result, before, asker), result, true);
   const sentences = [
     answer.summary,
     ...(result.alreadyRunning ? answers.othersUse(before, asker) : []),

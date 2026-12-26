@@ -1,3 +1,4 @@
+import type { ProcessFailures } from "./images/processFailures.js";
 import type { KillGrace } from "./launcher/kill.js";
 import type { StartedVm } from "./launcher/port.js";
 
@@ -230,6 +231,8 @@ export interface StartResult {
   alreadyRunning?: true;
   /** Its VM hung before it reached PLexus's start script: it was ended, and the image started once more. */
   startedAgain?: true;
+  /** The processes that failed in the image's last run, when nothing told them yet. */
+  processFailures?: ProcessFailures;
 }
 
 export interface StopResult {
@@ -242,6 +245,8 @@ export interface StopResult {
   saved?: true;
   /** The image was disposable, and is deleted. */
   deleted?: true;
+  /** The processes of the image that failed, when nothing told them yet. */
+  processFailures?: ProcessFailures;
 }
 
 export interface DeleteResult {

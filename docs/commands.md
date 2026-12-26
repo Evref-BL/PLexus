@@ -75,7 +75,9 @@ prints the version.
   running is already stopped, and one a create is still making is refused.
   A disposable image is deleted once stopped, running or not, and answered
   with `deleted: true`; `--save` refuses it (`invalid-arguments`) and leaves
-  it as it was.
+  it as it was. Processes of the image that failed, and that no answer has
+  given yet, are in `processFailures`; a start gives those of the last run so
+  (see [A process that fails](images.md#a-process-that-fails)).
 - **delete** removes the image's directory and the logs of its
   starts, and refuses while a VM runs it or a create or a start is still at
   work on it.

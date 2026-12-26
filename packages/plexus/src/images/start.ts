@@ -15,6 +15,7 @@ import type { ImagesContext } from "./context.js";
 import { stillBuilding } from "./create.js";
 import { observeEndpoint } from "./endpoint.js";
 import { imageTelemetry } from "./list.js";
+import { processFailuresText, takeProcessFailures } from "./processFailures.js";
 import { displayOf, hostProcesses, killFailureLines, killVms, vmsOn } from "./processes.js";
 import { startScript } from "./scripts.js";
 import {
@@ -99,6 +100,8 @@ export async function start(
       };
     }
 
+    // The launch removes what the last run left.
+    const processFailures = takeProcessFailures(context, name);
     const launching = { startedAt, timeoutMs, display };
     let outcome = await launchOnce(context, files, options, { ...launching, mayStartAgain: display === "headless" });
     const startedAgain = "hung" in outcome;
@@ -107,7 +110,14 @@ export async function start(
     }
     if (!("endpoint" in outcome)) {
       const failure = "hung" in outcome ? outcome.hung : outcome.failure;
-      throw new PlexusError("start-failed", startedAgain ? `${failure}\n${texts.startedAgain()}` : failure);
+      throw new PlexusError(
+        "start-failed",
+        [
+          failure,
+          ...(startedAgain ? [texts.startedAgain()] : []),
+          ...(processFailures === undefined ? [] : [processFailuresText(name, processFailures, true)]),
+        ].join("\n"),
+      );
     }
     const telemetry = imageTelemetry(outcome, telemetryOf(readProperties(files.created)));
     return {
@@ -118,6 +128,7 @@ export async function start(
       seconds: Math.round((context.now() - startedAt) / 100) / 10,
       ...(telemetry === undefined ? {} : { telemetry }),
       ...(startedAgain ? { startedAgain } : {}),
+      ...(processFailures === undefined ? {} : { processFailures }),
     };
   } finally {
     await release();
@@ -136,7 +147,7 @@ async function launchOnce(
   launching: { startedAt: number; timeoutMs: number; display: "headless" | "interactive"; mayStartAgain: boolean },
 ): Promise<WaitOutcome> {
   const { startedAt, timeoutMs, display, mayStartAgain } = launching;
-  for (const left of [files.endpoint, files.startStatus, files.processFailures]) {
+  for (const left of [files.endpoint, files.startStatus, files.processFailures, files.processFailuresTold]) {
     // Tries again while another program holds the file, as Windows lets it.
     await fs.promises.rm(left, { force: true, maxRetries: 5 });
   }

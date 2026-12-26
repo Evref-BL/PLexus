@@ -53,6 +53,34 @@ describe("a process that failed in an image", () => {
     await client.close();
   });
 
+  it("is told by a stop or a start that finds it untold", async () => {
+    const ended = { name: "dev", processFailures: failures };
+    const images = {
+      list: async () => [row],
+      stop: async () => ({ ...ended, killed: [1] }),
+      start: async () => ({ ...ended, pids: [1], endpoint: row.endpoint!, display: "headless", seconds: 1 }),
+      used: () => undefined,
+      callEnded: () => undefined,
+      useEnded: () => undefined,
+    } as unknown as ImagesApi;
+    const server = createPlexusMcpServer({
+      images,
+      imagesIn: () => images,
+      listTools: async () => [],
+      listenForToolChanges: async () => undefined,
+    } as unknown as Parameters<typeof createPlexusMcpServer>[0]);
+    const client = new Client({ name: "test", version: "1" });
+    const [left, right] = InMemoryTransport.createLinkedPair();
+    await Promise.all([client.connect(left), ("server" in server ? (server as never) : server).connect(right)]);
+    const text = async (name: string, args = {}) =>
+      ((await client.callTool({ name, arguments: { image: "dev", ...args } })).content as Array<{ text: string }>)[0].text;
+
+    expect(await text("image_stop")).toContain(`\nWarning: ${told}`);
+    expect(await text("image_delete", { stop: true })).toContain(`\nWarning: ${told}`);
+    expect(await text("image_start")).toContain("\nWarning: In its last run, an error no handler took ended a process of image dev");
+    await client.close();
+  });
+
   it("is left to the next call when the host cancelled this one, which is answered nothing", () => {
     const asked: string[] = [];
     const images = { processFailures: (name: string) => (asked.push(name), failures) };

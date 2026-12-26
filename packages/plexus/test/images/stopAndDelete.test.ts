@@ -50,6 +50,43 @@ describe("stop", () => {
     expect(fs.existsSync(path.join(dir, "plexus", "endpoint.properties"))).toBe(false);
   });
 
+  describe("of an image whose process failed after the last call", () => {
+    const processFailures = { failures: [{ error: "ZeroDivide", process: "probe", priority: 40, frames: [], times: 1 }], others: 0 };
+
+    function failing(created?: string) {
+      const made = setup();
+      const plexus = path.join(made.dir, "plexus");
+      fs.mkdirSync(plexus, { recursive: true });
+      fs.writeFileSync(path.join(plexus, "process-failures.json"), JSON.stringify({
+          run: "first",
+          failures: processFailures.failures.map((each) => ({ ...each, id: "1" })),
+          others: 0,
+        }));
+      if (created !== undefined) {
+        fs.writeFileSync(path.join(plexus, "created.properties"), created);
+      }
+      return made;
+    }
+
+    it("gives the failure once", async () => {
+      const { launcher, imagePath, context } = failing();
+      const vm = launcher.run(imagePath);
+      expect(await stop(context, "dev")).toEqual({ name: "dev", killed: [vm.pid], processFailures });
+      expect(await stop(context, "dev")).toEqual({ name: "dev", killed: [] });
+    });
+
+    it("gives it when it deletes the image", async () => {
+      const { dir, context } = failing("disposable=true\n");
+      expect(await stop(context, "dev")).toEqual({ name: "dev", killed: [], deleted: true, processFailures });
+      expect(fs.existsSync(dir)).toBe(false);
+    });
+
+    it("leaves it to the next start when the image ended by itself", async () => {
+      const { context } = failing();
+      expect(await start(context, "dev")).toMatchObject({ name: "dev", processFailures });
+    });
+  });
+
   describe("while another program holds the endpoint file, as Windows lets it", () => {
     /** Stops a running image whose endpoint file cannot be removed the first `times` times. */
     async function stopHeld(times: number) {

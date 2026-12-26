@@ -446,6 +446,11 @@ const endingErrors = 10;
  * - Morphic's process is started again, and so is the MCP server when it no
  *   longer takes calls. An image whose server cannot start again quits.
  * - The log takes a same error a few times, and a bounded number in all.
+ * - The file holds the failures of this run and counts them. Only the image
+ *   writes it, and only PLexus writes what it told of it, in
+ *   `process-failures-told.json`: with no file that both change, no failure is
+ *   lost or told twice. The image forgets what was told once it needs the room.
+ *   A failure that it could not write is written at the next try.
  * - Pharo puts its own handler back at each save, and as an image opens. So
  *   the handler is put in place again after a save, by a process that goes on
  *   for this run of the image only: one saved then opened by a person, or
@@ -455,20 +460,41 @@ const endingErrors = 10;
  * - A handler with no such method, as an image with a window has, is left.
  */
 const outliveErrors = `  run := Smalltalk session.
+  runName := DateAndTime now printString.
   failures := OrderedCollection new.
   others := 0.
+  ids := 0.
+  untold := false.
   logged := Dictionary new.
   loggedInAll := 0.
   failed := false.
   ending := IdentityDictionary new.
   access := Mutex new.
-  told := dir / 'process-failures.json'.
   oneLine := [ :text :size |
     | line |
     line := (text asString copyReplaceAll: String cr with: ' ') copyReplaceAll: String lf with: ' '.
     line size > size ifTrue: [ (line first: size - 3) , '...' ] ifFalse: [ line ] ].
+  tell := [
+    | draft |
+    draft := dir / 'process-failures.json.tmp'.
+    draft ensureDelete.
+    draft writeStreamDo: [ :stream |
+      stream nextPutAll: ((Smalltalk globals at: #STONJSON) toString: (Dictionary new
+        at: 'run' put: runName;
+        at: 'failures' put: failures asArray;
+        at: 'others' put: others;
+        yourself)) ].
+    (dir / 'process-failures.json') ensureDelete.
+    draft renameTo: 'process-failures.json'.
+    untold := false ].
+  forget := [
+    | told |
+    told := (Smalltalk globals at: #STONJSON) fromString: (dir / 'process-failures-told.json') contents.
+    (told at: 'run') = runName ifTrue: [
+      failures removeAllSuchThat: [ :each |
+        ((told at: 'times') at: (each at: 'id') ifAbsent: [ 0 ]) = (each at: 'times') ] ] ].
   note := [ :context :message |
-    | process error frames same times draft |
+    | process error frames times failure |
     process := Processor activeProcess.
     error := oneLine value: message value: 300.
     frames := OrderedCollection new.
@@ -481,6 +507,25 @@ const outliveErrors = `  run := Smalltalk session.
         frames add: (oneLine value: text value: 200).
         frame := frame sender ] ] on: Error do: [ :ignored | nil ].
     times := (logged at: error ifAbsent: [ 0 ]) + 1.
+    failure := failures detect: [ :each | (each at: 'error') = error ] ifNone: [ nil ].
+    (failure isNil and: [ failures size = ${failuresKept} ]) ifTrue: [ forget on: Error do: [ :ignored | nil ] ].
+    (failure isNil and: [ failures size < ${failuresKept} ]) ifTrue: [
+      ids := ids + 1.
+      failure := failures add: (Dictionary new
+        at: 'id' put: ids printString;
+        at: 'error' put: error;
+        at: 'times' put: 0;
+        yourself) ].
+    failure
+      ifNil: [ others := others + 1 ]
+      ifNotNil: [
+        failure
+          at: 'process' put: (oneLine value: process name value: 100);
+          at: 'priority' put: process priority;
+          at: 'frames' put: frames asArray;
+          at: 'times' put: (failure at: 'times') + 1 ].
+    untold := true.
+    tell on: Error do: [ :ignored | nil ].
     (times <= ${sameLogged} and: [ loggedInAll < ${allLogged} ]) ifTrue: [
       loggedInAll := loggedInAll + 1.
       logged at: error put: times.
@@ -488,31 +533,7 @@ const outliveErrors = `  run := Smalltalk session.
       Smalltalk logDuring: [ :stream |
         stream nextPutAll: 'PLexus ended the process that failed, and kept the image.'.
         times = ${sameLogged} ifTrue: [ stream nextPutAll: ' It logs this error no more.' ].
-        stream cr; cr ] ].
-    told exists ifFalse: [ failures removeAll. others := 0 ].
-    same := failures detect: [ :each | (each at: 'error') = error ] ifNone: [ nil ].
-    same
-      ifNotNil: [ same at: 'times' put: (same at: 'times') + 1 ]
-      ifNil: [
-        failures size < ${failuresKept}
-          ifFalse: [ others := others + 1 ]
-          ifTrue: [
-            failures add: (Dictionary new
-              at: 'error' put: error;
-              at: 'process' put: (oneLine value: process name value: 100);
-              at: 'priority' put: process priority;
-              at: 'frames' put: frames asArray;
-              at: 'times' put: 1;
-              yourself) ] ].
-    draft := dir / 'process-failures.json.tmp'.
-    draft ensureDelete.
-    draft writeStreamDo: [ :stream |
-      stream nextPutAll: ((Smalltalk globals at: #STONJSON) toString: (Dictionary new
-        at: 'failures' put: failures asArray;
-        at: 'others' put: others;
-        yourself)) ].
-    told ensureDelete.
-    draft renameTo: told basename ].
+        stream cr; cr ] ] ].
   outlives := [ :context :message |
     | process times protected |
     (Smalltalk session ~~ run or: [ Processor activePriority >= Processor timingPriority ])
@@ -595,7 +616,7 @@ export function startScript(options: { telemetry?: boolean } = {}): string {
       ].join("\n")
     : `  telemetry := 'not-asked'.\n`;
   return `"Written by PLexus to start this image's MCP server. Do not edit."
-| dir status mcp port pid endpoint temporary telemetry failure records run failures others logged loggedInAll failed ending access told oneLine note outlives outlive outliveAll mend |
+| dir status mcp port pid endpoint temporary telemetry failure records run failures others logged loggedInAll failed ending access runName ids untold oneLine tell forget note outlives outlive outliveAll mend |
 dir := FileLocator imageDirectory asFileReference / 'plexus'.
 status := dir / 'start-status.properties'.
 [
@@ -654,6 +675,7 @@ ${outliveErrors}
 ${failureWriter("status", "      ")}
       Smalltalk exitFailure ].
 [ (Delay forMilliseconds: 500) wait. Smalltalk session == run ] whileTrue: [
+  untold ifTrue: [ [ access critical: tell ] on: Error do: [ :error | nil ] ].
   failed ifTrue: [
     failed := false.
     mend on: Error do: [ :error |
