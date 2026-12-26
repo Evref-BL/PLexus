@@ -46,7 +46,7 @@ const quitCode = "Smalltalk snapshot: false andQuit: true";
  */
 const quitAskMs = 2_000;
 
-/** How long the close's delete of an image it launched tries again while another process holds the image. */
+/** How long a stop tries again while another process holds the image, or a file of it. */
 const heldWaitMs = 1_000;
 
 /**
@@ -127,10 +127,21 @@ function isReplaced({ files, identity }: Stopping): boolean {
   return imageIdentity(files) !== identity;
 }
 
-/** Removes the endpoint of the VMs stopped, and not one that a start wrote since. */
-function removeEndpoint({ files, endpointAt }: Stopping): void {
-  if (modifiedAt(files.endpoint) === endpointAt) {
-    fs.rmSync(files.endpoint, { force: true });
+/**
+ * Removes the endpoint of the VMs stopped, and not one that a start wrote
+ * since. The image has stopped whatever happens to that file: one that another
+ * program holds, as Windows lets it, is left for the next start to remove.
+ */
+async function removeEndpoint(context: ImagesContext, { files, endpointAt }: Stopping): Promise<void> {
+  for (const startedAt = context.now(); modifiedAt(files.endpoint) === endpointAt; await context.sleep(50)) {
+    try {
+      fs.rmSync(files.endpoint, { force: true });
+      return;
+    } catch {
+      if (context.now() - startedAt >= heldWaitMs) {
+        return;
+      }
+    }
   }
 }
 
@@ -188,7 +199,7 @@ async function quitOrKill(
   if (left.length > 0) {
     await killAndWait(context, stopping, left, kill);
   }
-  removeEndpoint(stopping);
+  await removeEndpoint(context, stopping);
   return { killed: left, ...(quitters !== undefined && left.length < pids.length ? { quit: true as const } : {}) };
 }
 
@@ -402,7 +413,7 @@ async function stopOnceSaved(
   if (left.length > 0) {
     await killAndWait(context, stopping, left);
   }
-  removeEndpoint(stopping);
+  await removeEndpoint(context, stopping);
   if (modifiedAt(files.imagePath) === before) {
     throw new PlexusError("stopped-unsaved", texts.stoppedUnsaved(name));
   }

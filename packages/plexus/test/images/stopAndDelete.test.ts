@@ -50,6 +50,43 @@ describe("stop", () => {
     expect(fs.existsSync(path.join(dir, "plexus", "endpoint.properties"))).toBe(false);
   });
 
+  describe("while another program holds the endpoint file, as Windows lets it", () => {
+    /** Stops a running image whose endpoint file cannot be removed the first `times` times. */
+    async function stopHeld(times: number) {
+      const { launcher, dir, imagePath, context } = setup();
+      const vm = launcher.run(imagePath);
+      writeEndpoint(dir, { port: 7001, pid: vm.pid });
+      const endpoint = path.join(dir, "plexus", "endpoint.properties");
+      const remove = fs.rmSync.bind(fs);
+      let tries = 0;
+      const spy = vi.spyOn(fs, "rmSync").mockImplementation((target, options) => {
+        if (String(target) === endpoint && ++tries <= times) {
+          throw Object.assign(new Error(`EBUSY: resource busy or locked, unlink '${endpoint}'`), { code: "EBUSY" });
+        }
+        remove(target, options);
+      });
+      try {
+        expect(await stop(context, "dev")).toEqual({ name: "dev", killed: [vm.pid] });
+      } finally {
+        spy.mockRestore();
+      }
+      return { context, launcher, endpoint };
+    }
+
+    it("tries again", async () => {
+      const { endpoint } = await stopHeld(2);
+      expect(fs.existsSync(endpoint)).toBe(false);
+    });
+
+    it("answers that the image stopped, and leaves the file to the next start", async () => {
+      const { context, launcher, endpoint } = await stopHeld(Infinity);
+      expect(launcher.processes).toEqual([]);
+      expect(fs.existsSync(endpoint)).toBe(true);
+      expect((await list(context)).map((row) => row.state)).toEqual(["stopped"]);
+      expect(await start(context, "dev")).not.toHaveProperty("alreadyRunning");
+    });
+  });
+
   it("names the VMs a kill did not end", async () => {
     const { launcher, imagePath, context } = setup();
     const vm = launcher.run(imagePath);

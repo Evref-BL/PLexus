@@ -136,9 +136,10 @@ async function launchOnce(
   launching: { startedAt: number; timeoutMs: number; display: "headless" | "interactive"; mayStartAgain: boolean },
 ): Promise<WaitOutcome> {
   const { startedAt, timeoutMs, display, mayStartAgain } = launching;
-  fs.rmSync(files.endpoint, { force: true });
-  fs.rmSync(files.startStatus, { force: true });
-  fs.rmSync(files.processFailures, { force: true });
+  for (const left of [files.endpoint, files.startStatus, files.processFailures]) {
+    // Tries again while another program holds the file, as Windows lets it.
+    await fs.promises.rm(left, { force: true, maxRetries: 5 });
+  }
   fs.writeFileSync(files.startScript, startScript({ telemetry: context.telemetry }), "utf8");
 
   const launch = await context.launcher().startImage({
