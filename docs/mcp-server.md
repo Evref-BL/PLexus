@@ -39,8 +39,8 @@ listing names no session, so the server's own tools go on requiring `project`,
 and a host [told of tool changes](#hosts-not-told-of-tool-changes) is listed
 the tools of the images running in every session's project.
 
-Until it knows a project, the server lists only its own tools.
-They require `project` while the host declares no roots, or once its roots
+Until it knows a project, the server lists no tool of a running image. Its own
+tools require `project` while the host declares no roots, or once its roots
 named no directory, and the host is told when that changes: a host whose roots
 answer never sees the argument.
 
@@ -51,10 +51,27 @@ image to call. A call naming none goes to the only image running; while
 several run, to the only one that lists the tool when every one could be
 asked, and it is refused naming them otherwise. After a create that starts its
 image, a start, a stop or a delete, the server tells the host its tool list
-changed; an image started or stopped elsewhere is seen at the next listing.
-The server also listens to each running image its listing finds, on a
-`subscriptions/listen` stream, and tells the host its tool list changed when
-the image says its own tools did, as a load into the image can make them.
+changed, unless the list is the one the host has; an image started or stopped
+elsewhere is seen at the next listing. The server also listens to each running
+image its listing finds, on a `subscriptions/listen` stream, and tells the host
+the same way when the image says its own tools changed, as a load into the
+image can make them.
+
+A host that searches its tools shows its agent their names, and a tool's schema
+only when the agent looks for it. To such a host, the server also lists the
+tools of the MCP release it creates images with, whether or not an image runs
+and before it knows the project. The list then loses none of them when an image
+stops, nor in another session:
+
+- A tool that a running image lists is listed as that image defines it, and an
+  image's own tools are listed while it runs.
+- A call to a tool while no image runs is refused, and the refusal says to start
+  or create one. A call to a tool that the image called does not have is
+  refused too.
+- The hosts are Claude Code, Antigravity, and Codex from 0.142.2: those to which
+  that MCP release lists every tool. Any other host is listed only the tools of
+  the running images.
+
 Sessions that work in one project share what the server knows of its images:
 an image is asked for its tools once at each listing, and has one stream.
 
@@ -215,7 +232,10 @@ again. A host of the 2026-07-28 revision hears it only on a
 none, and lists the tools once.
 
 To such a host, the server lists one more tool, `image_call`, which other
-hosts are listed only while the running images define a tool differently:
+hosts are listed only while the running images define a tool differently. A
+host that searches its tools, as Codex does, can call most tools directly. It
+needs `image_call` for a tool that only the image has, or that the image defines
+otherwise than the MCP release whose tools are listed:
 
 - given `image`, it lists the image's tools: their arguments' names and what
   each does;
@@ -225,7 +245,8 @@ hosts are listed only while the running images define a tool differently:
   call is then the same as a direct one: the same time limit, the same
   refusals, the same records and spans under the tool's own name.
 
-The answers of `image_create` and `image_start` then say to use it.
+The answers of `image_create` and `image_start` then say to use it, when the
+image has a tool that the session does not list as it is.
 `image_call` can call any tool of an image, so it tells the host it can lose
 what an image holds, and a host may ask before each call.
 

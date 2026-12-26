@@ -53,13 +53,37 @@ jobs:
       - name: Run checks
         run: npm run check
 
+  # A real image of the pinned MCP release lists the tools PLexus ships. It
+  # downloads Pharo and MCP, so it runs only when the list or the pin moves.
+  tools:
+    name: Tools of the pinned MCP release
+    needs: changes
+    if: needs.changes.outputs.tools == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Compare the list with an image's
+        run: npm run update:tool-list -- --check
+
   # The one check to require: it passes when every job above passed, or was
   # skipped because the change touches nothing it checks. A skipped matrix job
   # reports under its unexpanded name, so requiring the matrix's own names
   # would wait forever.
   gate:
     name: All jobs passed
-    needs: [changes, check]
+    needs: [changes, check, tools]
     if: always()
     runs-on: ubuntu-latest
     steps:

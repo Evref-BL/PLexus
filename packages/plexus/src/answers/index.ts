@@ -532,9 +532,9 @@ function known(key: string, value: string | undefined): Pair[] {
   return value === undefined ? [] : [[key, value]];
 }
 
-/** A start's answer to a host that lists no tool of the image it started. */
-export function calledThrough(answer: ToolAnswer, image: string): ToolAnswer {
-  return { ...answer, summary: `${answer.summary} ${texts.toolsNotListed(image)}` };
+/** The answer, with one more sentence after what happened. */
+export function withSentence(answer: ToolAnswer, sentence: string): ToolAnswer {
+  return { ...answer, summary: `${answer.summary} ${sentence}` };
 }
 
 /**

@@ -12,6 +12,12 @@ rest.
 - `node scripts/check-mcp-close.mjs` closes real servers as hosts do and
   counts what is left, on Linux and macOS. Run it after a change to how
   `plexus mcp` closes. Its options are listed at its top.
+- `node scripts/check-tool-list.mjs` lists the tools of a real server after
+  each start, stop and delete, and calls every one. Run it after a change to
+  what `plexus mcp` lists. Its options are listed at its top.
+- `npm run update:tool-list` writes the tools of the pinned MCP release, from a
+  real image, into `packages/plexus/src/config/pharoMcpTools.ts`. Run it when
+  the pin moves, and never edit that file.
 
 ## Issues and pull requests
 

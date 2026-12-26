@@ -27,6 +27,12 @@ export const imageCallTool: Tool = {
   },
 };
 
+/** The same, for a host that is listed the pinned release's tools, which an image may not have, or have others. */
+export const imageCallBesideReleaseTools: Tool = {
+  ...imageCallTool,
+  description: `Call a tool of a running image that this session does not list, or that the image defines otherwise: this session's tool list does not change when an image starts. ${howToCall}`,
+};
+
 /** The same, for a host listed the images' tools, while the images define one differently. */
 export const imageCallBesideTools: Tool = {
   ...imageCallTool,

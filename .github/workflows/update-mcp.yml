@@ -56,6 +56,8 @@ jobs:
           fi
           sed -i -E "s/(defaultPharoMcpVersion = \")[0-9]+\.[0-9]+\.[0-9]+/\1${MCP_VERSION}/" "$pin_file"
           npm ci
+          # The tools of that release, as an image that holds it lists them.
+          npm run update:tool-list
           npm run check
           echo "needed=true" >> "$GITHUB_OUTPUT"
 
@@ -88,7 +90,7 @@ jobs:
           body: |
             Automated update for the published immutable MCP release.
 
-            This only moves the pin. Releasing it is a separate version bump.
+            This only moves the pin, and the list of the release's tools. Releasing it is a separate version bump.
 
       - name: Merge after CI
         if: steps.proposal.outputs.pull-request-number != ''

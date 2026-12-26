@@ -8,6 +8,9 @@ on:
       code:
         description: Whether a check reads any path the change touches.
         value: ${{ jobs.changes.outputs.code }}
+      tools:
+        description: Whether the change touches the list of the pinned MCP release's tools, or what makes it.
+        value: ${{ jobs.changes.outputs.tools }}
 
 permissions:
   contents: read
@@ -19,6 +22,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.changes.outputs.code }}
+      tools: ${{ steps.changes.outputs.tools }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,10 +36,13 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           UNTESTED: '^(.*\.md|\.github/ISSUE_TEMPLATE/.*)$'
+          TOOLS: '^(packages/plexus/src/config/pharoMcp(Tools|Version)\.ts|scripts/update-tool-list\.mjs)$'
         run: |
           if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            echo 'code=true' >> "$GITHUB_OUTPUT"
+            printf 'code=true\ntools=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          tested=$(git diff --no-renames --name-only "$BASE" "$GITHUB_SHA" | grep -vE "$UNTESTED" || true)
+          changed=$(git diff --no-renames --name-only "$BASE" "$GITHUB_SHA")
+          tested=$(grep -vE "$UNTESTED" <<< "$changed" || true)
           if [ -n "$tested" ]; then echo 'code=true'; else echo 'code=false'; fi >> "$GITHUB_OUTPUT"
+          if grep -qE "$TOOLS" <<< "$changed"; then echo 'tools=true'; else echo 'tools=false'; fi >> "$GITHUB_OUTPUT"
