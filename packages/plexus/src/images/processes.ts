@@ -54,18 +54,19 @@ interface KillFailure {
 /**
  * Kill each VM, all at once, since a kill may wait for a VM that ignores the
  * request to stop, and say which kills failed and why. A kill that fails on a
- * VM that is gone meanwhile did what it was asked.
+ * VM that is gone meanwhile did what it was asked. Given `imagePath`, only a
+ * VM that still runs that image is killed, whatever got its number since.
  */
 export async function killVms(
   context: ImagesContext,
   pids: readonly number[],
-  grace?: Partial<KillGrace>,
+  how: { imagePath?: string; grace?: Partial<KillGrace> } = {},
 ): Promise<KillFailure[]> {
   const launcher = context.launcher();
   const reasons = await Promise.all(
     pids.map(async (pid) => {
       try {
-        const result = await launcher.killProcess(grace === undefined ? { pid } : { pid, grace });
+        const result = await launcher.killProcess({ pid, ...how });
         return result.ok ? undefined : failureMessage(result);
       } catch (error) {
         return error instanceof Error ? error.message : String(error);

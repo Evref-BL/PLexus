@@ -293,6 +293,21 @@ describe("the port", () => {
     }
   });
 
+  it("leaves a VM that has the pid of one that ran the image named, and is gone", async () => {
+    const { home, imagePath } = homeWithFakeVm();
+    const theirs = openLauncherPort(home, { killGraceMs: 150, groupGraceMs: 150 });
+    const started = await theirs.startImage({ image: "dev", script: "stubborn", detached: true, displayMode: "interactive" });
+    const pid = started.launch!.pid!;
+    await vi.waitFor(() => expect(childPid(imagePath)).toBeDefined(), { timeout: 5_000, interval: 20 });
+
+    const other = path.join(storeRoot(home), "other", "other.image");
+    const port = openLauncherPort(home, { killGraceMs: 150, groupGraceMs: 150 });
+    expect(await port.killProcess({ pid, imagePath: other })).toEqual({ ok: true });
+    expect(isAlive(pid)).toBe(true);
+    expect(await port.killProcess({ pid, imagePath })).toEqual({ ok: true });
+    await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 2_000, interval: 20 });
+  }, 15_000);
+
   it("kills no process that is not a VM of the store's images", async () => {
     expect(await openLauncherPort(tempHome()).killProcess({ pid: process.pid })).toEqual({
       ok: false,

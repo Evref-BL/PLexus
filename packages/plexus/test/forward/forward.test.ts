@@ -1,6 +1,6 @@
 import http from "node:http";
-import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import net, { type AddressInfo } from "node:net";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { readEndpointHandoff } from "../../src/forward/endpointHandoffFormat.js";
 import { callListedTool, callTool, callWaitMs, listTools, ping } from "../../src/forward/index.js";
 import { post, type ForwardError } from "../../src/forward/jsonRpc.js";
@@ -443,6 +443,73 @@ describe("a forwarded call", () => {
     const failure = await failureOf(callTool({ url }, "class_search"));
     expect(failure.kind).toBe("refused");
     expect(failure.message).toContain("ECONNREFUSED");
+  });
+
+  describe("when the system has no local port left", () => {
+    /** Fails the next `times` connections as macOS and Linux do then, and counts all of them. */
+    function noLocalPort(times: number) {
+      const connect = net.Socket.prototype.connect as (this: net.Socket, ...args: unknown[]) => net.Socket;
+      let left = times;
+      return vi.spyOn(net.Socket.prototype, "connect").mockImplementation(function (this: net.Socket, ...args: unknown[]) {
+        if (left === 0) {
+          return connect.apply(this, args);
+        }
+        left -= 1;
+        process.nextTick(() =>
+          this.destroy(
+            Object.assign(new Error("connect EADDRNOTAVAIL 127.0.0.1:50628 - Local (0.0.0.0:0)"), {
+              code: "EADDRNOTAVAIL",
+              syscall: "connect",
+            }),
+          ),
+        );
+        return this;
+      } as never);
+    }
+
+    afterEach(() => vi.restoreAllMocks());
+
+    it("tries the connection again, and the image receives the call once", async () => {
+      const { url, received } = await fakeMcpServer(standardAnswers);
+      const connections = noLocalPort(3);
+
+      expect((await callTool({ url }, "class_search")).content).toEqual([{ type: "text", text: "class=MCPToolRegistry" }]);
+      expect(connections).toHaveBeenCalledTimes(4);
+      expect(received.map((request) => request.method)).toEqual(["tools/call"]);
+    });
+
+    it("does not try again a call whose connection broke after it was sent", async () => {
+      const { url, received } = await fakeMcpServer(() => "hang up");
+      const connections = noLocalPort(1);
+
+      expect((await failureOf(callTool({ url }, "class_search"))).kind).toBe("closed");
+      expect(connections).toHaveBeenCalledTimes(2);
+      expect(received).toHaveLength(1);
+    });
+
+    it("gives up within the request's time, saying nothing was sent", async () => {
+      const connections = noLocalPort(Infinity);
+
+      expect(await ping({ url: "http://127.0.0.1:50628/" }, 100)).toBe(false);
+      expect(connections).toHaveBeenCalledTimes(2);
+      const failure = await failureOf(post("http://127.0.0.1:50628/", {}, 100, {}));
+      expect(failure).toEqual({
+        message:
+          "this computer had no free local port for the connection, so nothing was sent (connect EADDRNOTAVAIL 127.0.0.1:50628 - Local (0.0.0.0:0))",
+        kind: "other",
+      });
+    });
+
+    it("stops trying once the call is cancelled", async () => {
+      const connections = noLocalPort(Infinity);
+      const cancel = new AbortController();
+      const failure = failureOf(callTool({ url: "http://127.0.0.1:50628/" }, "class_search", {}, { signal: cancel.signal }));
+      await vi.waitFor(() => expect(connections).toHaveBeenCalledTimes(2));
+      cancel.abort();
+
+      expect((await failure).kind).toBe("cancelled");
+      expect(connections).toHaveBeenCalledTimes(2);
+    });
   });
 
   it("says the connection closed after the call was sent, in Node's words", async () => {

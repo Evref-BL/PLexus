@@ -160,6 +160,23 @@ describe("chooseTemplate", () => {
     expect(chosen("Moose Suite 13 (old stable)")).toBe(`Moose Suite 13 (stable) | ${official}`);
   });
 
+  it("finds a mainline name written without its label, or without its minor version", () => {
+    for (const given of ["Pharo 14.0 - 64bit", "Pharo 14 - 64bit", "Pharo 14.0 64bit", "Pharo 14 (stable)", "Pharo 14 - 64 bit (stable)"]) {
+      expect(chosen(given), given).toBe(`Pharo 14.0 - 64bit (stable) | ${official}`);
+    }
+    expect(chosen("Pharo 13 - 64bit")).toBe(`Pharo 13.1 - 64bit (old stable) | ${official}`);
+    expect(chosen("Moose 13 (stable)")).toBe(`Moose Suite 13 (stable) | ${official}`);
+  });
+
+  it("finds any other template without its label when a single one has that name", () => {
+    expect(chosen("Moose Suite 13 - Pharo 14")).toBe(`Moose Suite 13 (stable) - Pharo 14 | ${official}`);
+    expect(chosen("Moose Suite 13 (old stable) - Pharo 14")).toBe(`Moose Suite 13 (stable) - Pharo 14 | ${official}`);
+    expect(chosen("Spec-Toplo Pharo 14")).toBe("Spec-Toplo Pharo 14 (development) | Spec-Toplo");
+    expect(chosen("Pharo-LLM 14")).toBe("Pharo-LLM 14 (development) | Pharo-LLM distributions");
+    const two = ["Pharo-Music (beta)", "Pharo-Music (stable)"].map((name) => ({ name, category: "Music" }));
+    expect(() => chooseTemplate(two, "Pharo-Music")).toThrow(expect.objectContaining({ code: "unknown-template" }));
+  });
+
   it("finds a mainline Moose when Moose is named, and only its plain suite", () => {
     for (const given of ["Moose 13", "moose suite 13", "Moose13", "Moose stable"]) {
       expect(chosen(given), given).toBe(`Moose Suite 13 (stable) | ${official}`);
@@ -189,11 +206,12 @@ describe("chooseTemplate", () => {
     expect(chosen("10", "Pharo Courses")).toBe("Pharo 10.0 - 64bit | Pharo Courses");
   });
 
-  it("finds any other template by its exact name, in any case, and nothing looser", () => {
+  it("finds any other template by its name, in any case, and nothing looser", () => {
     expect(chosen("Pharo-Music (beta)")).toBe("Pharo-Music (beta) | Pharo-Music distributions");
     expect(chosen("pharo-music (BETA)")).toBe("Pharo-Music (beta) | Pharo-Music distributions");
     expect(chosen("Pharo 10.0 - 32bit")).toBe(`Pharo 10.0 - 32bit | ${deprecated}`);
-    for (const given of ["Pharo-LLM 14", "Spec-Toplo 14", "Pharo 10 32bit", "Pharo 9.0 - 32bit (stable)", "16", "99", "61", "131", "Moose 99", "Pharo Mooc 2"]) {
+    expect(chosen("Pharo 9.0 - 32bit (stable)")).toBe(`Pharo 9.0 - 32bit | ${deprecated}`);
+    for (const given of ["Spec-Toplo 14", "Pharo 10 32bit", "16", "99", "61", "131", "Moose 99", "Pharo Mooc 2"]) {
       expect(() => chooseTemplate(launcherList, given), given).toThrow(
         expect.objectContaining({ code: "unknown-template" }),
       );

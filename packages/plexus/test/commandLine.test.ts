@@ -24,6 +24,8 @@ function harness(env: NodeJS.ProcessEnv = {}, stdin = "") {
       calls.push(["imageEnd", name, sent]);
       return name === "used" ? { error: { time: 0, error: "Halt", frames: ["Game>>tick"], more: false } } : {};
     },
+    processFailures: (name) =>
+      name === "failing" ? { failures: [{ error: "ZeroDivide", process: "probe", priority: 30, frames: ["SmallInteger>>/"], times: 1 }], others: 0 } : undefined,
     used: () => undefined,
     callEnded: () => undefined,
     useEnded: () => undefined,
@@ -179,12 +181,20 @@ describe("plexus", () => {
     expect(JSON.parse(cli.stdout())).toEqual({
       ok: false,
       error: [
-        "Image used quit before answering quits, on an error no handler took: Halt. A headless image quits on such an error in any of its processes. Start it with image_start; it starts as it was last saved.",
+        "Image used quit before answering quits, on an error no handler took: Halt. Start it with image_start; it starts as it was last saved.",
         "Stack:",
         "  Game>>tick",
       ].join("\n"),
     });
     expect(cli.calls).toContainEqual(["imageEnd", "used", { time: 1, crashFileSize: 2 }]);
+  });
+
+  it("says after an answer which processes of the image failed", async () => {
+    const cli = harness();
+    expect(await cli.run("image", "call", "failing", "evaluate")).toBe(0);
+    expect(cli.stdout()).toMatch(
+      /\nAn error no handler took ended a process of image failing, and not the image:\nZeroDivide, in process probe, priority 30\n  SmallInteger>>\/\n$/,
+    );
   });
 
   it("calls nothing in an image that is not running, or with arguments it cannot read", async () => {

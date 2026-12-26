@@ -66,12 +66,14 @@ and `Moose Suite <major>[.<minor>][ (<label>)]`:
   is listed. `Moose` or `Moose Suite` before a version means Moose.
 - A label names the template that carries it: `stable`, `old stable`,
   `development`, `latest`, with `Moose` before it for Moose's.
-- A whole mainline name whose label has moved names its version, so `Pharo
-  14.0 - 64bit (next stable)` still finds Pharo 14 once it is labelled
-  `stable`.
+- A mainline name with another label, or with none, names its version:
+  `Pharo 14.0 - 64bit (next stable)`, `Pharo 14.0 - 64bit` and `Pharo 14 -
+  64bit` all find Pharo 14 once it is labelled `stable`.
 
-A 32-bit template, a variant such as `Moose Suite 13 (stable) - Pharo 14`,
-and every other template are found by their name only. When several fit,
+A variant such as `Moose Suite 13 (stable) - Pharo 14`, and every other
+template, is found by its name only, which may leave out the label in
+parentheses or have another, when a single template has the rest of the name.
+A 32-bit template is found only when its name says `32bit`. When several fit,
 Pharo comes before Moose and Moose before the others. A name in several
 categories is taken from the category given, else from `Official
 distributions`, then `Deprecated distributions`; otherwise a name given whole
@@ -163,6 +165,36 @@ in once instead, which is how an image gets MCP from a checkout or an older
 Pharo gets a version that loads on it. With `--every-start` as well, every
 start files the script in again before the server starts, so an image follows
 the checkout it loads from.
+
+## A process that fails
+
+A headless Pharo quits when no handler takes an error, in whatever process it
+happens, and loses what was not saved. In an image that PLexus starts, only the
+process that failed ends:
+
+- Pharo logs the error in `PharoDebug.log` as it does before it quits. The same
+  error is logged a few times, and the log takes a bounded number of such errors
+  in one run of the image.
+- The process ends as `Process>>terminate` ends it: its `ensure:` blocks run.
+  When one of them fails too, the blocks after it still run.
+- The answer of the call that ran, or of the next one, gives the error once,
+  through `plexus mcp` or `plexus image call`. When no call follows, the answer
+  of the stop gives it, or that of the next start.
+- The process of the user interface is started again. So is the MCP server when
+  it no longer takes calls, and the image quits when that fails.
+
+The image still quits, as Pharo does:
+
+- on an error in its start script, or in a process that the script a start
+  files in forked, before the image takes calls;
+- on an error in the process that runs the delays, at the timing priority,
+  without which nothing in the image wakes.
+
+This is the start script's work, for the run of the image it started. Nothing
+of it is in effect in an image saved, then opened by a person or without
+PLexus: it behaves as any Pharo. A save in the image takes it away too, for
+about half a second. An image started with a window opens its debugger, as
+before.
 
 ## Copies of other images
 

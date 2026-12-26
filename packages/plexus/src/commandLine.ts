@@ -12,6 +12,7 @@ import { isRecord } from "./json.js";
 import { Images } from "./images/index.js";
 import type { InternalImagesOptions } from "./images/context.js";
 import { earlierScopeOfProject, scopeOfProject } from "./images/names.js";
+import { processFailuresText } from "./images/processFailures.js";
 import { imageCallTool } from "./mcp/imageCall.js";
 import { imageTools, runPlexusMcpServer, type ImagesApi, type PlexusMcpServerOptions } from "./mcp/server.js";
 import { tracesExport } from "./telemetry/sdk.js";
@@ -548,6 +549,10 @@ export async function runCli(
         const args = toolArguments(given === "-" ? await io.stdin() : given, spec.usage);
         const endpoint = await images.endpoint(name);
         const sent = images.callSent(name);
+        const failed = () => {
+          const failures = images.processFailures?.(name);
+          return failures === undefined ? [] : [processFailuresText(name, failures)];
+        };
         const result = await dependencies.callTool(endpoint, tool, args).catch(async (error: unknown) => {
           const failure = await callFailed(
             name,
@@ -564,10 +569,11 @@ export async function runCli(
                   failure.summary,
                   ...failure.warnings,
                   ...(failure.groups ?? []).flatMap((group) => [`${group.label}:`, ...group.lines.map((line) => `  ${line}`)]),
+                  ...failed(),
                 ].join("\n"),
               );
         });
-        io.stdout(`${answerText(result)}\n`);
+        io.stdout(`${[answerText(result), ...failed()].join("\n")}\n`);
         return result.isError === true ? 1 : 0;
       }
     }

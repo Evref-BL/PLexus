@@ -975,10 +975,8 @@ describe("plexus mcp", () => {
       "Stopped image dev without saving, and deleted it and its files. Stopped image idle without saving, and deleted it and its files.",
     );
     expect(images.calls.filter(([method]) => method === "stop" || method === "delete")).toEqual([
-      ["stop", "dev", undefined],
-      ["delete", "dev"],
-      ["stop", "idle", undefined],
-      ["delete", "idle"],
+      ["stop", "dev", { delete: true }],
+      ["stop", "idle", { delete: true }],
     ]);
   });
 
@@ -1988,7 +1986,7 @@ describe("plexus mcp", () => {
     images.rows = [row("p13", { port: 7001 })];
     expect(textOf(await call("evaluate"))).toBe(
       [
-        "Image p13 quit before answering evaluate, on an error no handler took: Halt. A headless image quits on such an error in any of its processes. Start it with image_start; it starts as it was last saved.",
+        "Image p13 quit before answering evaluate, on an error no handler took: Halt. Start it with image_start; it starts as it was last saved.",
         "Stack:",
         "  UndefinedObject(Object)>>halt",
         "  [ ] in UndefinedObject>>DoIt",

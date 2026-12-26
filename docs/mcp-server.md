@@ -130,7 +130,9 @@ never offered.
 `image_create` given `disposable: true` makes an image for a check that will
 hold no work to keep: every stop deletes it, `image_stop` refuses to save it,
 and `image_list` marks it. So does the server, for those it launched,
-[when it closes](#when-the-server-closes).
+[when it closes](#when-the-server-closes). To keep the work of such an image
+after all, save it with its own tool, then copy it with `image_create` and
+`from`.
 
 Its own tools answer in plain text, for a model: what happened first, then
 what it found. `image_list` gives each image one line under its state, running
@@ -141,10 +143,18 @@ among them, is an error result that says what happened and what to do. A
 forwarded call waits as long as the call's own time limit allows, and at least
 a minute; whatever the image answers, as a JSON body or an event stream,
 passes through as it is, and a call that gets no answer says what became of
-the image. A headless Pharo quits when no handler takes an error, in whatever
-process it happens, and first writes the error to its `PharoDebug.log`, then
-the stacks of all its processes. When the image quit so while the call ran,
-the answer gives that error and the first frames of its stack.
+the image.
+
+A headless Pharo quits when no handler takes an error, in whatever process it
+happens. PLexus ends that process instead, and [keeps the
+image](images.md#a-process-that-fails). The answer of the call that ran, or of
+the next one, then gives the error once: the process it ended, the first
+frames of its stack, and how many times it happened. When no call follows,
+`image_stop`, `image_delete` with `stop: true` or the next `image_start` gives
+it. An image can still quit on
+an error, which it first writes to its `PharoDebug.log`, then the stacks of all
+its processes. When it did so while the call ran, the answer gives that error
+and the first frames of its stack.
 
 When an image stopped while a call ran, the answer says what is known of the
 cause, and nothing else. `plexus image call` says the same.

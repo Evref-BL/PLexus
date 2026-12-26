@@ -45,9 +45,83 @@ describe("stop", () => {
     writeEndpoint(dir, { port: 7001, pid: first.pid });
 
     expect(await stop(context, "dev")).toEqual({ name: "dev", killed: [first.pid, second.pid] });
-    expect(launcher.called("killProcess")).toEqual([{ pid: first.pid }, { pid: second.pid }]);
+    expect(launcher.called("killProcess")).toEqual([{ pid: first.pid, imagePath }, { pid: second.pid, imagePath }]);
     expect(launcher.processes).toEqual([bystander]);
     expect(fs.existsSync(path.join(dir, "plexus", "endpoint.properties"))).toBe(false);
+  });
+
+  describe("of an image whose process failed after the last call", () => {
+    const processFailures = { failures: [{ error: "ZeroDivide", process: "probe", priority: 40, frames: [], times: 1 }], others: 0 };
+
+    function failing(created?: string) {
+      const made = setup();
+      const plexus = path.join(made.dir, "plexus");
+      fs.mkdirSync(plexus, { recursive: true });
+      fs.writeFileSync(path.join(plexus, "process-failures.json"), JSON.stringify({
+          run: "first",
+          failures: processFailures.failures.map((each) => ({ ...each, id: "1" })),
+          others: 0,
+        }));
+      if (created !== undefined) {
+        fs.writeFileSync(path.join(plexus, "created.properties"), created);
+      }
+      return made;
+    }
+
+    it("gives the failure once", async () => {
+      const { launcher, imagePath, context } = failing();
+      const vm = launcher.run(imagePath);
+      expect(await stop(context, "dev")).toEqual({ name: "dev", killed: [vm.pid], processFailures });
+      expect(await stop(context, "dev")).toEqual({ name: "dev", killed: [] });
+    });
+
+    it("gives it when it deletes the image", async () => {
+      const { dir, context } = failing("disposable=true\n");
+      expect(await stop(context, "dev")).toEqual({ name: "dev", killed: [], deleted: true, processFailures });
+      expect(fs.existsSync(dir)).toBe(false);
+    });
+
+    it("leaves it to the next start when the image ended by itself", async () => {
+      const { context } = failing();
+      expect(await start(context, "dev")).toMatchObject({ name: "dev", processFailures });
+    });
+  });
+
+  describe("while another program holds the endpoint file, as Windows lets it", () => {
+    /** Stops a running image whose endpoint file cannot be removed the first `times` times. */
+    async function stopHeld(times: number) {
+      const { launcher, dir, imagePath, context } = setup();
+      const vm = launcher.run(imagePath);
+      writeEndpoint(dir, { port: 7001, pid: vm.pid });
+      const endpoint = path.join(dir, "plexus", "endpoint.properties");
+      const remove = fs.rmSync.bind(fs);
+      let tries = 0;
+      const spy = vi.spyOn(fs, "rmSync").mockImplementation((target, options) => {
+        if (String(target) === endpoint && ++tries <= times) {
+          throw Object.assign(new Error(`EBUSY: resource busy or locked, unlink '${endpoint}'`), { code: "EBUSY" });
+        }
+        remove(target, options);
+      });
+      try {
+        expect(await stop(context, "dev")).toEqual({ name: "dev", killed: [vm.pid] });
+      } finally {
+        spy.mockRestore();
+      }
+      return { context, launcher, endpoint };
+    }
+
+    it("tries again", async () => {
+      const { endpoint } = await stopHeld(2);
+      expect(fs.existsSync(endpoint)).toBe(false);
+    });
+
+    it("answers that the image stopped, and leaves the file to the next start", async () => {
+      const { context, launcher, endpoint } = await stopHeld(Infinity);
+      expect(launcher.processes).toEqual([]);
+      expect(fs.existsSync(endpoint)).toBe(true);
+      expect((await list(context)).map((row) => row.state)).toEqual(["stopped"]);
+      expect(await start(context, "dev")).not.toHaveProperty("alreadyRunning");
+    });
   });
 
   it("names the VMs a kill did not end", async () => {
@@ -271,7 +345,7 @@ describe("stop", () => {
     await expect(stop(context, "dev", { save: true })).rejects.toMatchObject({
       code: "invalid-arguments",
       message:
-        "Image dev is disposable, so a stop deletes it and a save would keep nothing; it was left as it was. image_stop without save stops and deletes it, once what it holds worth keeping is outside it.",
+        "Image dev is disposable, so a stop deletes it and a save would keep nothing; it was left as it was. To keep what it holds, save it with its save tool, then copy it: image_create with from: \"dev\". image_stop without save stops and deletes it.",
     });
     expect(launcher.processes).toEqual([vm]);
     expect(fs.existsSync(imagePath)).toBe(true);
@@ -403,7 +477,105 @@ describe("stop without save", () => {
     };
 
     expect(await stop(context, "dev")).toEqual({ name: "dev", killed: [beside.pid], quit: true });
-    expect(launcher.called("killProcess")).toEqual([{ pid: beside.pid }]);
+    expect(launcher.called("killProcess")).toEqual([{ pid: beside.pid, imagePath: beside.imagePath }]);
+  });
+
+  it("leaves a VM that another process started on the image since, and its endpoint", async () => {
+    const stops: Array<[string, (fixture: ReturnType<typeof runningSetup>) => void, { save: true } | undefined]> = [
+      ["quits", () => undefined, undefined],
+      ["saves", ({ saves }) => saves(), { save: true }],
+      ["saves and quits", () => undefined, { save: true }],
+    ];
+    for (const [how, prepare, options] of stops) {
+      const fixture = runningSetup();
+      const { launcher, context, dir, imagePath, endpointFile } = fixture;
+      prepare(fixture);
+      let theirs: { pid: number } | undefined;
+      const callTool = context.callTool;
+      context.callTool = async (endpoint, name, args, options) => {
+        if (name === "evaluate") {
+          if (how === "saves and quits") {
+            writeImageFile(imagePath);
+          }
+          launcher.processes = [];
+          theirs = launcher.run(imagePath);
+          fs.rmSync(endpointFile);
+          writeEndpoint(dir, { port: 7002, pid: theirs.pid });
+          fs.utimesSync(endpointFile, new Date(), new Date(Date.now() + 5_000));
+        }
+        return callTool(endpoint, name, args, options);
+      };
+
+      expect(await stop(context, "dev", options), how).toMatchObject({ name: "dev", killed: [] });
+      expect(launcher.processes, how).toEqual([theirs]);
+      expect(launcher.called("killProcess"), how).toEqual([]);
+      expect(fs.readFileSync(endpointFile, "utf8"), how).toContain("port=7002");
+    }
+  });
+
+  it("does not ask an image started again since to quit, once it saved", async () => {
+    const { launcher, dir, imagePath, context, calls, endpointFile } = runningSetup();
+    let theirs: { pid: number } | undefined;
+    context.callTool = async (endpoint, name, args, options) => {
+      calls.push({ endpoint, name, args, options });
+      writeImageFile(imagePath);
+      launcher.processes = [];
+      theirs = launcher.run(imagePath);
+      // As on Windows, where an image cannot tell its pid.
+      writeEndpoint(dir, { port: 7002 });
+      fs.utimesSync(endpointFile, new Date(), new Date(Date.now() + 5_000));
+      return savedAnswer;
+    };
+
+    expect(await stop(context, "dev", { save: true })).toMatchObject({ saved: true });
+    expect(calls.map((call) => call.name)).toEqual(["save"]);
+    expect(launcher.processes).toEqual([theirs]);
+    expect(fs.existsSync(endpointFile)).toBe(true);
+  });
+
+  it("leaves an image another made under the name while the one it stops saved", async () => {
+    for (const tool of [true, false]) {
+      const { launcher, dir, imagePath, context } = runningSetup();
+      let theirs: { pid: number } | undefined;
+      context.callTool = async (_endpoint, name) => {
+        if (name === "save" && !tool) {
+          return noSaveTool;
+        }
+        fs.rmSync(dir, { recursive: true });
+        writeLauncherImage(dir, "dev");
+        launcher.processes = [];
+        theirs = launcher.run(imagePath);
+        writeEndpoint(dir, { port: 7002, pid: theirs.pid });
+        fs.writeFileSync(path.join(dir, "plexus", "created.properties"), "created=since\n");
+        throw forwardFailure("socket hang up", { kind: "closed" });
+      };
+
+      await expect(stop(context, "dev", { save: true }), String(tool)).rejects.toMatchObject({ code: "no-such-image" });
+      expect(launcher.processes, String(tool)).toEqual([theirs]);
+      expect(launcher.called("killProcess")).toEqual([]);
+      expect(fs.readFileSync(path.join(dir, "plexus", "endpoint.properties"), "utf8")).toContain("port=7002");
+    }
+  });
+
+  it("deletes the image once stopped when asked to, and not one another made under the name since", async () => {
+    const { launcher, dir, imagePath, context } = setup();
+    const vm = launcher.run(imagePath);
+    expect(await stop(context, "dev", { delete: true })).toEqual({ name: "dev", killed: [vm.pid], deleted: true });
+    expect(fs.existsSync(dir)).toBe(false);
+
+    writeLauncherImage(dir, "dev");
+    launcher.run(imagePath);
+    const killProcess = launcher.killProcess.bind(launcher);
+    launcher.killProcess = async (input) => {
+      const killed = await killProcess(input);
+      fs.rmSync(dir, { recursive: true });
+      writeLauncherImage(dir, "dev");
+      fs.mkdirSync(path.join(dir, "plexus"));
+      fs.writeFileSync(path.join(dir, "plexus", "created.properties"), "created=since\n");
+      return killed;
+    };
+    await expect(stop(context, "dev", { delete: true })).rejects.toMatchObject({ code: "no-such-image" });
+    expect(fs.existsSync(imagePath)).toBe(true);
   });
 
   it("kills a VM that took the quit but did not go in time", async () => {
@@ -412,7 +584,7 @@ describe("stop without save", () => {
 
     expect(await stop(context, "dev")).toEqual({ name: "dev", killed: [vm.pid] });
     expect(context.clock.now - Date.parse("2026-11-13T12:00:00Z")).toBe(3_000);
-    expect(launcher.called("killProcess")).toEqual([{ pid: vm.pid }]);
+    expect(launcher.called("killProcess")).toEqual([{ pid: vm.pid, imagePath: vm.imagePath }]);
   });
 
   it("kills at once an image that did not take the quit", async () => {
@@ -429,7 +601,7 @@ describe("stop without save", () => {
 
       expect(await stop(fixture.context, "dev")).toEqual({ name: "dev", killed: [fixture.vm.pid] });
       expect(fixture.context.clock.now - Date.parse("2026-11-13T12:00:00Z")).toBeLessThanOrEqual(2_000);
-      expect(fixture.launcher.called("killProcess")).toEqual([{ pid: fixture.vm.pid }]);
+      expect(fixture.launcher.called("killProcess")).toEqual([{ pid: fixture.vm.pid, imagePath: fixture.vm.imagePath }]);
     }
   });
 
@@ -481,7 +653,7 @@ describe("stop with save", () => {
 
     expect(await stop(context, "dev", { save: true })).toEqual({ name: "dev", killed: [vm.pid, beside.pid], saved: true });
     expect(context.clock.now - Date.parse("2026-11-13T12:00:00Z")).toBe(3_000);
-    expect(launcher.called("killProcess")).toEqual([{ pid: vm.pid }, { pid: beside.pid }]);
+    expect(launcher.called("killProcess")).toEqual([{ pid: vm.pid, imagePath: vm.imagePath }, { pid: beside.pid, imagePath: beside.imagePath }]);
     expect(launcher.processes).toEqual([]);
   });
 
@@ -818,7 +990,7 @@ describe("stop with save, on an image whose MCP server has no save tool", () => 
     answer({ writes: true, exits: true });
 
     expect(await stop(context, "dev", { save: true })).toEqual({ name: "dev", killed: [other.pid], saved: true });
-    expect(launcher.called("killProcess")).toEqual([{ pid: other.pid }]);
+    expect(launcher.called("killProcess")).toEqual([{ pid: other.pid, imagePath: other.imagePath }]);
     expect(launcher.processes).toEqual([]);
   });
 
