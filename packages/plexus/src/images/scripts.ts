@@ -447,9 +447,11 @@ const endingErrors = 10;
  *   longer takes calls. An image whose server cannot start again quits.
  * - The log takes a same error a few times, and a bounded number in all.
  * - Pharo puts its own handler back at each save, and as an image opens. So
- *   the handler is put in place again after a save, by the script, which goes
- *   on for this run of the image only: one saved then opened by a person, or
- *   without PLexus, has nothing of this left and quits as Pharo does.
+ *   the handler is put in place again after a save, by a process that goes on
+ *   for this run of the image only: one saved then opened by a person, or
+ *   without PLexus, has nothing of this left and quits as Pharo does. Its
+ *   priority is the highest at which a failed process ends alone, so that no
+ *   such process delays it.
  * - A handler with no such method, as an image with a window has, is left.
  */
 const outliveErrors = `  run := Smalltalk session.
@@ -556,7 +558,11 @@ const outliveErrors = `  run := Smalltalk session.
         ifTrue: [ class new spawnNewProcess ] ] ] on: Error do: [ :error | nil ].
     ((mcp respondsTo: #isListening) and: [ mcp isListening not ]) ifTrue: [ mcp start ] ].
   Smalltalk globals at: #PLexusOutlives put: outlives.
-  [ outliveAll value ] on: Error do: [ :error | nil ].`;
+  [ outliveAll value ] on: Error do: [ :error | nil ].
+  [ [ (Delay forMilliseconds: 500) wait. Smalltalk session == run ] whileTrue: [
+    [ outliveAll value ] on: Error do: [ :error | nil ] ] ]
+    forkAt: Processor timingPriority - 1
+    named: 'PLexus error handler'.`;
 
 /**
  * Start this image's MCP server and say where it listens. The same text for
@@ -648,7 +654,6 @@ ${outliveErrors}
 ${failureWriter("status", "      ")}
       Smalltalk exitFailure ].
 [ (Delay forMilliseconds: 500) wait. Smalltalk session == run ] whileTrue: [
-  [ outliveAll value ] on: Error do: [ :error | nil ].
   failed ifTrue: [
     failed := false.
     mend on: Error do: [ :error |

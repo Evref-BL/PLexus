@@ -192,7 +192,7 @@ The image still quits, as Pharo does:
 This is the start script's work, for the run of the image it started. Nothing
 of it is in effect in an image saved, then opened by a person or without
 PLexus: it behaves as any Pharo. A save in the image takes it away too, for
-half a second at most. An image started with a window opens its debugger, as
+about half a second. An image started with a window opens its debugger, as
 before.
 
 ## Copies of other images
