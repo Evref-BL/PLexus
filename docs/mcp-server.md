@@ -112,9 +112,10 @@ never offered.
 
 `image_create` given `disposable: true` makes an image for a check that will
 hold no work to keep: every stop deletes it, `image_stop` refuses to save it,
-and `image_list` marks it. To keep its work after all, save it with its own
-tool, then copy it with `image_create` and `from`. So does the server, for those it launched,
-[when it closes](#when-the-server-closes).
+and `image_list` marks it. So does the server, for those it launched,
+[when it closes](#when-the-server-closes). To keep the work of such an image
+after all, save it with its own tool, then copy it with `image_create` and
+`from`.
 
 Its own tools answer in plain text, for a model: what happened first, then
 what it found. `image_list` gives each image one line under its state, running
