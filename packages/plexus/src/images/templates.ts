@@ -112,6 +112,11 @@ function normalized(text: string): string {
   return text.trim().toLowerCase().replace(/[-_]/g, " ").replace(/\s+/g, " ");
 }
 
+/** A name without the label that ends it or stands before its " - ": "Moose Suite 13 (stable) - Pharo 14" -> "moose suite 13 pharo 14". */
+function unlabelled(name: string): string {
+  return normalized(name.replace(/\([^()]*\)/g, " "));
+}
+
 /** What a loose request asks for: a version of a family, or a label of one. */
 type Wanted =
   | { family?: Family; major: number; minor?: number; pharoDigits?: boolean }
@@ -128,12 +133,8 @@ const labelWords: Record<string, string> = {
 };
 
 function wanted(given: string): Wanted | undefined {
-  const whole = mainline(given.trim());
-  if (whole !== undefined) {
-    // A whole name whose label has moved: its version decides.
-    return whole.bits === 32 ? undefined : { family: whole.family, major: whole.major, minor: whole.minor };
-  }
-  const request = /^(pharo|moose suite|moose)? ?(.*)$/.exec(normalized(given));
+  // In a name written with its version, the version decides: its label may have moved.
+  const request = /^(pharo|moose suite|moose)? ?(.*)$/.exec(unlabelled(given).replace(/(\d) 64 ?bits?$/, "$1"));
   if (request === null) {
     return undefined;
   }
@@ -176,8 +177,10 @@ function pharoMajor(digits: number): number | undefined {
  *    (`14`, `14.0`, `140`, `Pharo 14`, `Moose 13`) names the newest template
  *    of its major, or of its minor when that is listed; a label (`stable`,
  *    `old stable`, `development`, `latest`) the template carrying it; and a
- *    whole mainline name whose label has moved, its version. A 32-bit
- *    template is found by its name only.
+ *    mainline name with another label or none, its version. A 32-bit
+ *    template is found by its name only;
+ * 4. else the one template of that name but for the label in parentheses,
+ *    when a single one has it.
  *
  * With none given, the current stable Pharo. On a conflict Pharo comes
  * first, then Moose, then the others; the same name in several categories
@@ -199,10 +202,14 @@ export function chooseTemplate(listed: readonly Template[], given?: string, cate
   }
   const loose = wanted(given);
   const found = loose === undefined ? undefined : looseMatch(candidates, loose);
-  if (found === undefined) {
+  if (found !== undefined) {
+    return found;
+  }
+  const butForLabel = candidates.filter((each) => unlabelled(each.name) === unlabelled(given));
+  if (new Set(butForLabel.map((each) => each.name)).size !== 1) {
     throw new PlexusError("unknown-template", texts.unknownTemplate(given));
   }
-  return found;
+  return oneCategory(butForLabel[0].name, butForLabel);
 }
 
 function stablePharo(listed: readonly Template[]): Template {

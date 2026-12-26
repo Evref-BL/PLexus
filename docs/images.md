@@ -66,12 +66,14 @@ and `Moose Suite <major>[.<minor>][ (<label>)]`:
   is listed. `Moose` or `Moose Suite` before a version means Moose.
 - A label names the template that carries it: `stable`, `old stable`,
   `development`, `latest`, with `Moose` before it for Moose's.
-- A whole mainline name whose label has moved names its version, so `Pharo
-  14.0 - 64bit (next stable)` still finds Pharo 14 once it is labelled
-  `stable`.
+- A mainline name with another label, or with none, names its version:
+  `Pharo 14.0 - 64bit (next stable)`, `Pharo 14.0 - 64bit` and `Pharo 14 -
+  64bit` all find Pharo 14 once it is labelled `stable`.
 
-A 32-bit template, a variant such as `Moose Suite 13 (stable) - Pharo 14`,
-and every other template are found by their name only. When several fit,
+A variant such as `Moose Suite 13 (stable) - Pharo 14`, and every other
+template, is found by its name only, which may leave out the label in
+parentheses or have another, when a single template has the rest of the name.
+A 32-bit template is found only when its name says `32bit`. When several fit,
 Pharo comes before Moose and Moose before the others. A name in several
 categories is taken from the category given, else from `Official
 distributions`, then `Deprecated distributions`; otherwise a name given whole
