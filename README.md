@@ -8,7 +8,8 @@ and every call looks at both when it is made.
 
 ## Requirements
 
-- Node.js 22.15 or later.
+- Node.js 22.15 or later. On Windows, prefer 24.16 or later of Node.js 24:
+  before it, Node.js can end without a word as it opens a connection.
 - Network access to create an image, and to start one whose VM is not
   installed: the template catalog, the template, its VM and MCP are
   downloaded.
