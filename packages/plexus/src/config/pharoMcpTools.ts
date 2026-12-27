@@ -2,7 +2,7 @@
 import type { ReleaseTools } from "../mcp/releaseTools.js";
 
 export const pharoMcpTools: ReleaseTools = {
-  "version": "4.17.0",
+  "version": "4.18.0",
   "hosts": [
     {
       "name": "claude-code"
@@ -620,7 +620,7 @@ export const pharoMcpTools: ReleaseTools = {
         "properties": {
           "force": {
             "default": false,
-            "description": "Restore a change even where the image changed the element since its save, discarding that change.",
+            "description": "Restore a change even where the image changed the element since its save, discarding that change, or where others need a load first.",
             "type": "boolean"
           },
           "elements": {
