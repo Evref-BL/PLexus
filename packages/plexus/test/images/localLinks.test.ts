@@ -139,6 +139,8 @@ describe("the scripts of an image with a link", () => {
     expect(script).toContain("links := {  }.");
     const link = localLink(home, dir, "win32")!;
     await create(context, "copy", { from: dir });
-    expect(script).toContain(`links := { '${smalltalk(link)}' asFileReference }.`);
+    // By the home as given, and by its real path where that is another, as below a directory named in the short 8.3 form.
+    const links = [...new Set([link, path.join(real(home), path.relative(home, link))])];
+    expect(script).toContain(`links := { ${links.map((each) => `'${smalltalk(each)}' asFileReference`).join(". ")} }.`);
   });
 });
