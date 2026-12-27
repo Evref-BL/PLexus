@@ -153,6 +153,45 @@ describe("create without a script", () => {
     expect(listing(tmpRoot(home))).toEqual([]);
   });
 
+  it("waits for the new base while a rebuild has moved the old one out, and says when none comes", async () => {
+    for (const comes of [true, false]) {
+      const { home, context } = setup();
+      const base = writeBase(home, key, "image of the old base");
+      const rebuilt = writeBase(home, "rebuilt", "image of the new base");
+      const copyFile = fs.copyFileSync.bind(fs);
+      const copying = vi.spyOn(fs, "copyFileSync").mockImplementation((from, to, mode) => {
+        copyFile(from, to, mode);
+        if (!fs.existsSync(path.join(home, "aside"))) {
+          fs.renameSync(base, path.join(home, "aside"));
+        }
+      });
+      const began = context.now();
+      const sleep = context.sleep;
+      context.sleep = async (ms) => {
+        await sleep(ms);
+        if (comes && context.now() - began >= 10_000 && fs.existsSync(rebuilt)) {
+          fs.renameSync(rebuilt, base);
+        }
+      };
+      try {
+        const created = create(context, "dev", { ...options });
+        if (comes) {
+          await created;
+          expect(fs.readFileSync(path.join(storeRoot(home), "dev", "dev.image"), "utf8")).toBe("image of the new base");
+        } else {
+          await expect(created).rejects.toMatchObject({
+            code: "create-failed",
+            message: expect.stringContaining("The base this image is copied from is gone. Create the image again"),
+          });
+          expect(listing(storeRoot(home))).toEqual([]);
+        }
+      } finally {
+        copying.mockRestore();
+      }
+      expect(listing(tmpRoot(home))).toEqual([]);
+    }
+  });
+
   it("records a disposable image as one, which it says from then on", async () => {
     const { home, context } = setup("Scope");
     writeBase(home, key);
@@ -758,6 +797,36 @@ describe("bases that follow their builds", () => {
     expect(created.olderBuild).toBeUndefined();
     expect(imageOf(home, "first")).toBe("theirs");
     expect(fs.existsSync(path.join(basesRoot(home), `${developmentKey}.build-failed`))).toBe(false);
+  });
+
+  // Windows holds a directory just written for a moment, and only there does a rename wait for it.
+  it.runIf(process.platform === "win32")("makes the images of creates at the same moment, each building the base again, while a new base is held", async () => {
+    const { home, launcher, context } = setup();
+    // The held rename is tried again on the real clock, so the creates wait on it too.
+    context.now = () => Date.now();
+    context.sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    writeBase(home, developmentKey, "build a");
+    fs.writeFileSync(path.join(basesRoot(home), `${developmentKey}.build`), '"a"\n');
+    launcher.archiveBuilds[development.name] = '"b"';
+
+    const base = path.join(basesRoot(home), developmentKey);
+    const rename = fs.renameSync.bind(fs);
+    const held = new Set<string>();
+    const renaming = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      // Every new base but the first is held once as it takes its place, after the earlier one was moved out.
+      if (String(to) === base && !held.has(String(from)) && held.add(String(from)).size > 1) {
+        throw Object.assign(new Error(`EPERM: operation not permitted, rename '${String(from)}'`), { code: "EPERM" });
+      }
+      rename(from, to);
+    });
+
+    const names = ["first", "second", "third"];
+    const created = await Promise.allSettled(names.map((name) => create(context, name, fromDevelopment)));
+    renaming.mockRestore();
+
+    expect(created.map((one) => (one.status === "rejected" ? String(one.reason) : "created"))).toEqual(names.map(() => "created"));
+    expect(names.map((name) => imageOf(home, name))).toEqual(names.map(() => "image"));
+    expect(listing(tmpRoot(home))).toEqual([]);
   });
 
   it("keeps the earlier base and says why when the new one cannot take its place", async () => {

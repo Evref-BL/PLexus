@@ -546,6 +546,10 @@ function treeBytes(dir: string): number {
  * image half of each: an image with changes it was not saved with. So when
  * the base in place is no longer the one the copy began from, the copy is
  * made again, from the new one.
+ *
+ * Between the old base and the new one there is none for a moment, longer
+ * where Windows holds the new one (see `putInPlace`). A copy that finds none
+ * waits for it: trying again at once would find none each time.
  */
 export async function copyBase(
   context: ImagesContext,
@@ -554,16 +558,16 @@ export async function copyBase(
   finish: (assembled: ImageFiles) => void,
 ): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
+    const began = await identityInPlace(context, base);
     const assembly = ownedName(path.join(tmpRoot(context.home), `${files.diskName}-`));
     try {
-      const began = directoryIdentity(base);
       let failure: unknown;
       try {
         copyTree(base, assembly);
       } catch (error) {
         failure = error;
       }
-      const swapped = began === undefined || directoryIdentity(base) !== began;
+      const swapped = directoryIdentity(base) !== began;
       if (swapped && attempt < copyAttempts) {
         continue;
       }
@@ -587,6 +591,27 @@ export async function copyBase(
 
 /** How many times a create copies a base that rebuilds keep swapping out as it copies. */
 const copyAttempts = 3;
+
+/**
+ * How long a create waits for a base that a rebuild moved out: as long as
+ * the rename of the new one is tried again, and then that of the old one back.
+ */
+const baseSwapMs = 30_000;
+
+/** Which directory is the base at `dir`, once there is one. */
+async function identityInPlace(context: ImagesContext, dir: string): Promise<string> {
+  const deadline = context.now() + baseSwapMs;
+  for (;;) {
+    const identity = directoryIdentity(dir);
+    if (identity !== undefined) {
+      return identity;
+    }
+    if (context.now() >= deadline) {
+      throw new PlexusError("create-failed", "The base this image is copied from is gone. Create the image again: that builds a new one.");
+    }
+    await context.sleep(context.pollMs);
+  }
+}
 
 /** Which directory is at `dir`: a rename keeps it, a directory renamed in its place is another. Nothing when there is none. */
 function directoryIdentity(dir: string): string | undefined {
