@@ -3,6 +3,7 @@ import { PlexusError } from "../errors.js";
 import type { ImagesContext } from "./context.js";
 import { buildingState } from "./claims.js";
 import { stillBuilding } from "./create.js";
+import { removeDeadLinks } from "./localLinks.js";
 import { hostProcesses, vmsOn } from "./processes.js";
 import { beingStarted, claimLaunch, launchHolder } from "./start.js";
 import { exists, imageFiles, imageIdentity, isImage, noSuchImage, removeDirectory, type ImageFiles } from "./store.js";
@@ -59,6 +60,7 @@ export async function deleteImage(
     }
     throw error;
   }
+  removeDeadLinks(context.home);
   await deleteLaunchLogs(context, files);
   return { name };
 }

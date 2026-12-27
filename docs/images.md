@@ -142,9 +142,9 @@ spec, a fork or a branch, clones it anew.
 On Windows, the pinned MCP is cloned into a directory with a short path, in
 `$PLEXUS_HOME/tmp` or in the system's temporary directory when its path is
 shorter, and that directory is deleted once MCP is loaded: Iceberg refuses a
-path of more than 260 characters, which a clone inside the image would reach
-with a long `PLEXUS_HOME`. What a `--script` build clones stays in the image,
-and needs a short `PLEXUS_HOME`.
+path of more than 260 characters, which a clone inside the image could reach.
+What a `--script` build or a running image clones stays in the image, which
+reaches it by a short path: see [Long paths on Windows](#long-paths-on-windows).
 
 Before anything loads, PLexus has Iceberg clone `github://` repositories over
 HTTPS (`Iceberg remoteTypeSelector: #httpsUrl`), which a public repository
@@ -165,6 +165,31 @@ in once instead, which is how an image gets MCP from a checkout or an older
 Pharo gets a version that loads on it. With `--every-start` as well, every
 start files the script in again before the server starts, so an image follows
 the checkout it loads from.
+
+## Long paths on Windows
+
+Iceberg clones a project into the image's own directory, in
+`pharo-local/iceberg`. On Windows it refuses a path of more than 260
+characters, for a file of the project and for the name of a remote branch.
+The path of an image's directory holds the home, the scope and the name, so
+little is left for the project.
+
+So PLexus makes a link, `$PLEXUS_HOME/l/<8 characters>`, to the image's
+`pharo-local`, and the image uses the link as its local directory:
+
+- The clones stay in the image's directory. Each image has its own, a copy
+  takes them with it, and a delete removes them and the link.
+- The link is a directory junction, which any user may make. Its name comes
+  from the image's name on disk, so it is the same at every start.
+- The image uses the link from the start script on, for that run. No setting
+  of Pharo or Iceberg changes, and an image opened without PLexus uses
+  `pharo-local` by its own path. Iceberg registers a clone by its place in the
+  local directory, so it finds the clone both ways.
+- An image made by an older PLexus gets its link at its next start.
+- An image whose user set another local directory keeps it, and has no short
+  path. So does one on a disk that has no links.
+
+macOS and Linux have no such limit, and no links.
 
 ## A process that fails
 

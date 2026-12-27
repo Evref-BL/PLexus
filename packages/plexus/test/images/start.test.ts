@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { localLink } from "../../src/images/localLinks.js";
 import { startScript } from "../../src/images/scripts.js";
 import { start } from "../../src/images/start.js";
 import type { Endpoint } from "../../src/types.js";
@@ -20,7 +21,10 @@ function setup(overrides: Parameters<typeof testContext>[2] = {}) {
   writeLauncherImage(launcher.imageDir("Scope-dev"), "Scope-dev");
   const dir = launcher.imageDir("Scope-dev");
   const context = testContext(home, launcher, { scope: "Scope", ...overrides });
+  const link = localLink(home, dir);
   return {
+    /** What its start script is given on Windows: the link to its local directory. */
+    linked: link === undefined ? {} : { localLink: link },
     home,
     launcher,
     dir,
@@ -33,7 +37,7 @@ function setup(overrides: Parameters<typeof testContext>[2] = {}) {
 describe("start", () => {
   it("launches the image with the start script and answers once its server does", async () => {
     const pinged: Endpoint[] = [];
-    const { launcher, plexus, context } = setup({
+    const { launcher, plexus, context, linked } = setup({
       ping: async (endpoint) => {
         pinged.push(endpoint);
         return true;
@@ -64,16 +68,16 @@ describe("start", () => {
         timeoutMs: expect.any(Number),
       },
     ]);
-    expect(fs.readFileSync(path.join(plexus, "start.st"), "utf8")).toBe(startScript());
+    expect(fs.readFileSync(path.join(plexus, "start.st"), "utf8")).toBe(startScript(linked));
     expect(fs.existsSync(path.join(plexus, "launch.lock"))).toBe(false);
     expect(fs.existsSync(path.join(plexus, "start-status.properties"))).toBe(false);
     expect(fs.existsSync(path.join(plexus, "process-failures.json"))).toBe(false);
   });
 
   it("writes the start script that switches to OpenTelemetry when telemetry is on", async () => {
-    const { plexus, context } = setup({ telemetry: true });
+    const { plexus, context, linked } = setup({ telemetry: true });
     await start(context, "dev");
-    expect(fs.readFileSync(path.join(plexus, "start.st"), "utf8")).toBe(startScript({ telemetry: true }));
+    expect(fs.readFileSync(path.join(plexus, "start.st"), "utf8")).toBe(startScript({ telemetry: true, ...linked }));
   });
 
   it("says whether the server records its calls, as the start script wrote, and why not", async () => {

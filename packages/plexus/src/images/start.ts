@@ -15,6 +15,7 @@ import type { ImagesContext } from "./context.js";
 import { stillBuilding } from "./create.js";
 import { observeEndpoint } from "./endpoint.js";
 import { imageTelemetry } from "./list.js";
+import { localLink } from "./localLinks.js";
 import { processFailuresText, takeProcessFailures } from "./processFailures.js";
 import { displayOf, hostProcesses, killFailureLines, killVms, vmsOn } from "./processes.js";
 import { startScript } from "./scripts.js";
@@ -151,7 +152,12 @@ async function launchOnce(
     // Tries again while another program holds the file, as Windows lets it.
     await fs.promises.rm(left, { force: true, maxRetries: 5 });
   }
-  fs.writeFileSync(files.startScript, startScript({ telemetry: context.telemetry }), "utf8");
+  const link = localLink(context.home, files.dir);
+  fs.writeFileSync(
+    files.startScript,
+    startScript({ telemetry: context.telemetry, ...(link === undefined ? {} : { localLink: link }) }),
+    "utf8",
+  );
 
   const launch = await context.launcher().startImage({
     image: files.diskName,

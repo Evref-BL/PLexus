@@ -23,14 +23,18 @@ interface PinSource {
 
 export type PrepareSource =
   | ({ kind: "pin" } & PinSource)
-  | { kind: "script"; script: string }
+  | { kind: "script"; script: string; localLink?: string }
   | {
       kind: "copy";
       /** The directory copied, as given and as its real path: its clones are the copy's now. */
       sources: readonly string[];
+      /** The links its local directory was reached through, when it had one: the clones a full path names there are the copy's too. */
+      sourceLinks?: readonly string[];
       /** Loaded when the image has no MCP, unless a script is filed in instead. */
       pin: PinSource;
       script?: string;
+      /** The copy's own link, for what the script clones. */
+      localLink?: string;
       /**
        * A checkout attached once started, by the repository name it takes and
        * the packages it holds: a repository the image has of that name is
@@ -71,6 +75,29 @@ const ownClones = [
   `    (class respondsTo: #shareRepositoriesBetweenImages:) ifTrue: [ class shareRepositoriesBetweenImages: false ] ].`,
 ].join("\n");
 
+/**
+ * Has the image reach its local directory through this link, whose path is
+ * short, for this run: Iceberg clones there. It goes in what Pharo resolves
+ * its directories with, which it makes anew each time an image opens: no
+ * setting changes, and an image opened without PLexus has nothing of it. A
+ * local directory the user set elsewhere is left as it is.
+ */
+function useLocalLink(link: string): string {
+  return [
+    `  [ | link |`,
+    `    link := ${smalltalkPath(link)} asFileReference.`,
+    `    (link isDirectory and: [ (Smalltalk globals at: #SystemResolver) userLocalDirectory = (Smalltalk globals at: #SystemResolver) defaultLocalDirectory ]) ifTrue: [`,
+    `      (((Smalltalk globals at: #FileLocator) classVarNamed: #Resolver) instVarNamed: 'cache') at: #localDirectory put: link ] ]`,
+    `    on: Error do: [ :error | nil ].`,
+  ].join("\n");
+}
+
+/** Ends what `useLocalLink` did. */
+const localLinkUnused = [
+  `  [ (((Smalltalk globals at: #FileLocator) classVarNamed: #Resolver) instVarNamed: 'cache') removeKey: #localDirectory ifAbsent: [ ] ]`,
+  `    on: Error do: [ :error | nil ].`,
+].join("\n");
+
 function failureWriter(file: string, indent: string): string {
   return [
     `${indent}${file} ensureDelete.`,
@@ -102,7 +129,7 @@ export function prepareScript(source: PrepareSource): string {
   if (source.kind === "copy") {
     return copyScript(source);
   }
-  const load = source.kind === "pin" ? pinLoad(source) : `  ${smalltalkPath(source.script)} asFileReference fileIn.`;
+  const load = source.kind === "pin" ? pinLoad(source) : scriptLoad(source);
   const forget = source.kind === "pin" ? forgetNewClones(source.clonesAt) : "";
 
   return `"Written by PLexus to prepare this image. Do not edit."
@@ -173,7 +200,7 @@ function copyScript(source: Extract<PrepareSource, { kind: "copy" }>): string {
           pinLoad(source.pin),
           `    loaded := true ].`,
         ].join("\n")
-      : `  ${smalltalkPath(source.script)} asFileReference fileIn.`;
+      : scriptLoad({ script: source.script, ...(source.localLink === undefined ? {} : { localLink: source.localLink }) });
   const attaches =
     source.attaches === undefined
       ? ""
@@ -194,7 +221,7 @@ function copyScript(source: Extract<PrepareSource, { kind: "copy" }>): string {
           `          ifFalse: [ each location: nil ] ] ] ].`,
         ].join("\n");
   return `"Written by PLexus to prepare this copy of another image. Do not edit."
-| dir status repositoriesBefore clones sharedLocation here sources local loaded shared remoteType order aside placeOf copiedAt inside elsewhere missing |
+| dir status repositoriesBefore clones sharedLocation here sources links ownLinks local loaded shared remoteType order aside placeOf copiedAt inside elsewhere missing |
 dir := FileLocator imageDirectory asFileReference / 'plexus'.
 dir ensureCreateDirectory.
 status := dir / 'prepare-status.properties'.
@@ -205,8 +232,11 @@ placeOf := [ :repository |
   [ repository location ifNotNil: [ :place | place asFileReference ] ] on: Error do: [ :error | nil ] ].
 copiedAt := [ :location |
   (sources detect: [ :one | one = location or: [ one contains: location ] ] ifNone: [ nil ])
-    ifNotNil: [ :copied | here resolve: (location relativeTo: copied) ] ].
-inside := [ :location | location = here or: [ here contains: location ] ].
+    ifNotNil: [ :copied | here resolve: (location relativeTo: copied) ]
+    ifNil: [
+      (links detect: [ :one | one contains: location ] ifNone: [ nil ])
+        ifNotNil: [ :link | FileLocator localDirectory resolve: (location relativeTo: link) ] ] ].
+inside := [ :location | location = here or: [ (here contains: location) or: [ ownLinks anySatisfy: [ :one | one contains: location ] ] ] ].
 elsewhere := 0.
 missing := 0.
 [
@@ -215,6 +245,8 @@ missing := 0.
       class managedServers copy do: [ :each | [ each stop ] on: Error do: [ :error | nil ] ] ] ].
   here := FileLocator imageDirectory asFileReference.
   sources := { ${source.sources.map((each) => `${smalltalkPath(each)} asFileReference`).join(". ")} }.
+  links := { ${(source.sourceLinks ?? []).map((each) => `${smalltalkPath(each)} asFileReference`).join(". ")} }.
+  ownLinks := { ${source.localLink === undefined ? "" : `${smalltalkPath(source.localLink)} asFileReference`} }.
 ${ownDirectories}
   remoteType := (Smalltalk globals at: #Iceberg ifAbsent: [ nil ]) ifNotNil: [ :class |
     (class respondsTo: #remoteTypeSelector) ifTrue: [ class remoteTypeSelector ] ].
@@ -377,6 +409,11 @@ const cloneAsBefore = [
   `      classVarNamed: #SharedRepositoriesLocation put: sharedLocation first;`,
   `      shareRepositoriesBetweenImages: false ].`,
 ].join("\n");
+
+function scriptLoad({ script, localLink }: { script: string; localLink?: string }): string {
+  const fileIn = `  ${smalltalkPath(script)} asFileReference fileIn.`;
+  return localLink === undefined ? fileIn : [useLocalLink(localLink), fileIn, localLinkUnused].join("\n");
+}
 
 function pinLoad(source: PinSource): string {
   const repository = pharoMcpRepository(source.version);
@@ -587,8 +624,9 @@ const outliveErrors = `  run := Smalltalk session.
 
 /**
  * Start this image's MCP server and say where it listens. The same text for
- * every image, but for whether telemetry is asked: everything else it needs
- * it finds from the image's own directory.
+ * every image, but for whether telemetry is asked and the link the image has to
+ * its local directory: everything else it needs it finds from the image's own
+ * directory.
  *
  * Port 0 asks the system for a free port; the file names the port bound and
  * the pid that bound it, written under another name and renamed so that a
@@ -604,7 +642,7 @@ const outliveErrors = `  run := Smalltalk session.
  * through OpenTelemetry (`telemetry=on`), and when not, why
  * (`telemetry.reason`, `telemetry.detail`): see `TelemetryOffReason`.
  */
-export function startScript(options: { telemetry?: boolean } = {}): string {
+export function startScript(options: { telemetry?: boolean; localLink?: string } = {}): string {
   const observability = options.telemetry
     ? [
         `  telemetry := 'no-backend'.`,
@@ -623,7 +661,7 @@ status := dir / 'start-status.properties'.
   status ensureDelete.
   status writeStreamDo: [ :stream | stream nextPutAll: 'status=reached'; cr ].
 ${reportCrashes}
-  (dir / 'on-start') exists ifTrue: [
+${options.localLink === undefined ? "" : `${useLocalLink(options.localLink)}\n`}  (dir / 'on-start') exists ifTrue: [
     (dir / 'on-start') contents lines
       detect: [ :line | line trimBoth notEmpty ]
       ifFound: [ :line | line trimBoth asFileReference fileIn ] ].

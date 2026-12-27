@@ -1016,7 +1016,8 @@ describe("create with a script", () => {
     expect(created.state).toBe("stopped");
     expect(created.mcp).toEqual({ source: "script", script: loader });
     const dir = path.join(storeRoot(home), "Scope-mcp");
-    expect(listing(dir)).toEqual([
+    // On Windows a link leads to the local directory, which is made for it.
+    expect(listing(dir).filter((entry) => entry !== "pharo-local")).toEqual([
       "Pharo14.0-64bit.sources",
       "Scope-mcp.changes",
       "Scope-mcp.image",
