@@ -77,24 +77,38 @@ const ownClones = [
 
 /**
  * Has the image reach its local directory through this link, whose path is
- * short, for this run: Iceberg clones there. It goes in what Pharo resolves
- * its directories with, which it makes anew each time an image opens: no
- * setting changes, and an image opened without PLexus has nothing of it. A
- * local directory the user set elsewhere is left as it is.
+ * short, for this run: Iceberg clones there. It is a resolver before Pharo's
+ * own among those that find its directories, which Pharo makes anew each time
+ * an image opens: no setting changes, and an image opened without PLexus has
+ * nothing of it. It decides each time it is asked, so a local directory the
+ * user sets, before or during the run, is the one used. Its class has no
+ * name, so nothing lists it.
  */
 function useLocalLink(link: string): string {
+  const localDirectory = [
+    `localDirectory`,
+    `^ self class userLocalDirectory = self class defaultLocalDirectory`,
+    `ifTrue: [ ${smalltalkPath(link)} asFileReference ]`,
+    `ifFalse: [ super localDirectory ]`,
+  ].join(" ");
   return [
-    `  [ | link |`,
-    `    link := ${smalltalkPath(link)} asFileReference.`,
-    `    (link isDirectory and: [ (Smalltalk globals at: #SystemResolver) userLocalDirectory = (Smalltalk globals at: #SystemResolver) defaultLocalDirectory ]) ifTrue: [`,
-    `      (((Smalltalk globals at: #FileLocator) classVarNamed: #Resolver) instVarNamed: 'cache') at: #localDirectory put: link ] ]`,
+    `  [ ${smalltalkPath(link)} asFileReference isDirectory ifTrue: [`,
+    `    | resolvers class linked |`,
+    `    resolvers := (Smalltalk globals at: #FileLocator) classVarNamed: #Resolver.`,
+    `    class := (Smalltalk globals at: #SystemResolver) newAnonymousSubclass.`,
+    `    class addSelectorSilently: #localDirectory withMethod: (class compiler compile: ${smalltalkString(localDirectory)}).`,
+    `    linked := class new.`,
+    `    linked addResolver: resolvers next.`,
+    `    resolvers instVarNamed: 'next' put: linked ] ]`,
     `    on: Error do: [ :error | nil ].`,
   ].join("\n");
 }
 
 /** Ends what `useLocalLink` did. */
 const localLinkUnused = [
-  `  [ (((Smalltalk globals at: #FileLocator) classVarNamed: #Resolver) instVarNamed: 'cache') removeKey: #localDirectory ifAbsent: [ ] ]`,
+  `  [ | resolvers |`,
+  `    resolvers := (Smalltalk globals at: #FileLocator) classVarNamed: #Resolver.`,
+  `    resolvers next class isAnonymous ifTrue: [ resolvers instVarNamed: 'next' put: resolvers next next ] ]`,
   `    on: Error do: [ :error | nil ].`,
 ].join("\n");
 

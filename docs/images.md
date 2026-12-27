@@ -186,8 +186,9 @@ So PLexus makes a link, `$PLEXUS_HOME/l/<8 characters>`, to the image's
   `pharo-local` by its own path. Iceberg registers a clone by its place in the
   local directory, so it finds the clone both ways.
 - An image made by an older PLexus gets its link at its next start.
-- An image whose user set another local directory keeps it, and has no short
-  path. So does one on a disk that has no links.
+- A local directory that the user sets in the image, before or during the run,
+  is used in place of the link, and has no short path.
+- An image on a disk that has no links uses `pharo-local` by its own path.
 
 macOS and Linux have no such limit, and no links.
 

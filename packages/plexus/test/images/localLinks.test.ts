@@ -100,12 +100,12 @@ describe("the link to an image's local directory on Windows", () => {
 });
 
 describe("the scripts of an image with a link", () => {
-  const used = "instVarNamed: 'cache') at: #localDirectory put: link";
-  const unused = "instVarNamed: 'cache') removeKey: #localDirectory";
+  const used = "resolvers instVarNamed: 'next' put: linked";
+  const unused = "resolvers instVarNamed: 'next' put: resolvers next next";
 
   it("use it from before a script is filed in, and for a build not after", () => {
     const start = startScript({ localLink: "C:\\it's\\l\\1" });
-    expect(start).toContain("link := 'C:/it''s/l/1' asFileReference.");
+    expect(start).toContain("'C:/it''s/l/1' asFileReference isDirectory ifTrue:");
     expect(start.indexOf(used)).toBeGreaterThan(0);
     expect(start.indexOf(used)).toBeLessThan(start.indexOf("(dir / 'on-start') exists"));
     expect(startScript()).not.toContain("#localDirectory");
@@ -121,10 +121,13 @@ describe("the scripts of an image with a link", () => {
     }
   });
 
-  it("leave a local directory the user set elsewhere", () => {
-    expect(startScript({ localLink: "/l/1" })).toContain(
-      "userLocalDirectory = (Smalltalk globals at: #SystemResolver) defaultLocalDirectory",
+  it("leave a local directory the user sets elsewhere, asking each time and keeping none", () => {
+    const start = startScript({ localLink: "C:\\it's\\l\\1" });
+    expect(start).toContain(
+      "compile: 'localDirectory ^ self class userLocalDirectory = self class defaultLocalDirectory " +
+        "ifTrue: [ ''C:/it''''s/l/1'' asFileReference ] ifFalse: [ super localDirectory ]')",
     );
+    expect(start).not.toContain("'cache'");
   });
 
   it("have a copy take the clones a full path names through the link of the image copied", async () => {
