@@ -52,8 +52,12 @@ prints the version.
   A start that finds another start at work on the image waits for it, within
   its own time. A headless VM that hangs before it runs PLexus's start script
   is ended after a minute, and the image started once more within the same
-  time: the answer then has `startedAgain: true`. It fails as soon as the VM
-  reports a failure or exits, naming the logs of its VM, which PLexus keeps for
+  time: the answer then has `startedAgain: true`. A VM that crashes before it
+  runs that script is started again at once, up to three times, and
+  `vmCrashes` says how many crashed: see
+  [A start soon after another](images.md#a-start-soon-after-another). It fails
+  as soon as the VM reports a failure or exits, saying how the VM ended, or the
+  error the image quit on, and naming the logs of its VM, which PLexus keeps for
   the image's last few starts. It never creates: a missing image is refused.
 - **stop** does not save: the image starts again as it was last saved. The
   image is asked to quit, by evaluating `Smalltalk snapshot: false andQuit:

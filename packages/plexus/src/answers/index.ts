@@ -12,7 +12,7 @@ import { listTools } from "../forward/index.js";
 import { forwardError, isForwardError } from "../forward/jsonRpc.js";
 import { endpointOf } from "../images/endpoint.js";
 import type { CrashReport } from "../images/crashReport.js";
-import type { ImageEnd } from "../images/end.js";
+import { crashEndedOn, type ImageEnd } from "../images/end.js";
 import type { StartResult } from "../images/start.js";
 import type { Endpoint, ImageInfo, ImageSession, ImageState, ImageTelemetry, ImageTool, Template } from "../types.js";
 import * as texts from "./texts.js";
@@ -463,7 +463,7 @@ export function projectAttached(root: string, said: string, refused: boolean): T
  * calls.
  */
 export function started(
-  result: Pick<StartResult, "name" | "display" | "telemetry" | "alreadyRunning" | "startedAgain">,
+  result: Pick<StartResult, "name" | "display" | "telemetry" | "alreadyRunning" | "startedAgain" | "vmCrashes">,
   row?: ImageInfo,
   enrollment: Enrollment = {},
 ): ToolAnswer {
@@ -478,7 +478,7 @@ export function started(
           ...(everyStart === undefined ? {} : { everyStart }),
         }),
     warnings: [
-      ...(result.startedAgain ? [texts.startedAgain()] : []),
+      ...(result.startedAgain ? [result.vmCrashes === undefined ? texts.startedAgain() : texts.vmCrashedAtStart(result.vmCrashes)] : []),
       ...(older === undefined ? [] : [older]),
       ...telemetry.warnings,
     ],
@@ -648,12 +648,11 @@ export async function callFailed(
 function stoppedBeforeAnswering(image: string, tool: string, end: ImageEnd): ToolAnswer {
   const { error, crash, vmError, vm } = end;
   const cause = crash?.cause;
-  const crashed =
-    cause !== undefined && (cause.exceptionCode === undefined || cause.exceptionCode === vm?.exitCode);
-  if (crash !== undefined && cause !== undefined && crashed) {
+  const crashed = crashEndedOn(end);
+  if (crashed !== undefined) {
     return {
-      ...said(texts.vmCrashed(image, tool, cause, crash.file, vmError)),
-      groups: crashGroups(cause),
+      ...said(texts.vmCrashed(image, tool, crashed.cause, crashed.file, vmError)),
+      groups: crashGroups(crashed.cause),
     };
   }
   if (error !== undefined) {

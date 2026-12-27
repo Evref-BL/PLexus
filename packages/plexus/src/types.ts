@@ -229,8 +229,10 @@ export interface StartResult {
   telemetry?: ImageTelemetry;
   /** The image was already running and answering, and was left as it was. */
   alreadyRunning?: true;
-  /** Its VM hung before it reached PLexus's start script: it was ended, and the image started once more. */
+  /** Its VM hung or crashed before it reached PLexus's start script, and the image was started again. */
   startedAgain?: true;
+  /** How many of its VMs crashed so, when any did. */
+  vmCrashes?: number;
   /** The processes that failed in the image's last run, when nothing told them yet. */
   processFailures?: ProcessFailures;
 }

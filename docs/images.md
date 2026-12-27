@@ -221,6 +221,19 @@ PLexus: it behaves as any Pharo. A save in the image takes it away too, for
 about half a second. An image started with a window opens its debugger, as
 before.
 
+## A start soon after another
+
+On Windows, an image that was saved while its MCP server ran, and is started
+again within a few seconds, may crash its VM as it opens. The cause is in the
+VM. It gives each run a session number, and keeps this number with each socket,
+to know the sockets of an earlier run. The number is the time in seconds plus
+the milliseconds since the VM started, so two runs a few seconds apart can get
+the same one. The VM then uses the socket of the earlier run that the image was
+saved with, and reads memory that is not its own.
+
+This happens before the start script runs, and the image file is only read, so
+PLexus starts the image again. The next run gets another number.
+
 ## Copies of other images
 
 `create` with `from` copies an image rather than a template: a Pharo

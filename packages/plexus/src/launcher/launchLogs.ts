@@ -64,6 +64,15 @@ export interface VmEnd {
   signal?: string;
 }
 
+/** What a VM ends on when it follows a bad pointer: its own report of it ends in an abort. */
+const crashSignals = ["SIGSEGV", "SIGBUS", "SIGABRT"];
+const accessViolation = 0xc0000005;
+
+/** Whether the VM ended on an access to memory that is not its own. */
+export function isVmCrash(end: Pick<VmEnd, "exitCode" | "signal"> | undefined): boolean {
+  return end?.exitCode === accessViolation || (end?.signal !== undefined && crashSignals.includes(end.signal));
+}
+
 const vmEndLine = /^\[PLexus\] (\S+) The VM (?:exited with code (\d+)|was ended by (SIG\w+))\.$/gm;
 
 /**
