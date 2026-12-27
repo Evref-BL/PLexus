@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { localLink } from "../../src/images/localLinks.js";
 import { startScript } from "../../src/images/scripts.js";
 import { start } from "../../src/images/start.js";
+import { recordVmEnd } from "../../src/launcher/launchLogs.js";
 import type { Endpoint } from "../../src/types.js";
 import {
   failed,
@@ -20,7 +22,10 @@ function setup(overrides: Parameters<typeof testContext>[2] = {}) {
   writeLauncherImage(launcher.imageDir("Scope-dev"), "Scope-dev");
   const dir = launcher.imageDir("Scope-dev");
   const context = testContext(home, launcher, { scope: "Scope", ...overrides });
+  const link = localLink(home, dir);
   return {
+    /** What its start script is given on Windows: the link to its local directory. */
+    linked: link === undefined ? {} : { localLink: link },
     home,
     launcher,
     dir,
@@ -33,7 +38,7 @@ function setup(overrides: Parameters<typeof testContext>[2] = {}) {
 describe("start", () => {
   it("launches the image with the start script and answers once its server does", async () => {
     const pinged: Endpoint[] = [];
-    const { launcher, plexus, context } = setup({
+    const { launcher, plexus, context, linked } = setup({
       ping: async (endpoint) => {
         pinged.push(endpoint);
         return true;
@@ -64,16 +69,16 @@ describe("start", () => {
         timeoutMs: expect.any(Number),
       },
     ]);
-    expect(fs.readFileSync(path.join(plexus, "start.st"), "utf8")).toBe(startScript());
+    expect(fs.readFileSync(path.join(plexus, "start.st"), "utf8")).toBe(startScript(linked));
     expect(fs.existsSync(path.join(plexus, "launch.lock"))).toBe(false);
     expect(fs.existsSync(path.join(plexus, "start-status.properties"))).toBe(false);
     expect(fs.existsSync(path.join(plexus, "process-failures.json"))).toBe(false);
   });
 
   it("writes the start script that switches to OpenTelemetry when telemetry is on", async () => {
-    const { plexus, context } = setup({ telemetry: true });
+    const { plexus, context, linked } = setup({ telemetry: true });
     await start(context, "dev");
-    expect(fs.readFileSync(path.join(plexus, "start.st"), "utf8")).toBe(startScript({ telemetry: true }));
+    expect(fs.readFileSync(path.join(plexus, "start.st"), "utf8")).toBe(startScript({ telemetry: true, ...linked }));
   });
 
   it("says whether the server records its calls, as the start script wrote, and why not", async () => {
@@ -162,6 +167,7 @@ describe("start", () => {
     // A pid that runs, as the VM's would while the process list shows it on
     // no image; the fake launcher only records the kill.
     launcher.launchAnswer = () => launched(process.pid, home);
+    launcher.startedVm = () => ({ runs: () => true, end: async () => {}, killNow: () => {} });
 
     await expect(start(context, "dev")).rejects.toMatchObject({
       code: "start-failed",
@@ -177,6 +183,110 @@ describe("start", () => {
 
     await expect(start(context, "dev")).rejects.toMatchObject({ code: "start-failed" });
     expect(launcher.called("killProcess")).toEqual([]);
+  });
+
+  describe("a VM that ends before its server answers", () => {
+    /** As `setup`, with VMs that end at once as `end` says, but for the one `healthy` numbers from 1. */
+    function ending(end: { exitCode: number | null; signal?: string }, more: { healthy?: number; before?: (made: ReturnType<typeof setup>) => void } = {}) {
+      const made = setup();
+      const { home, launcher, dir, imagePath } = made;
+      const errors = path.join(home, "profiles", "logs", "launch.err.log");
+      fs.mkdirSync(path.dirname(errors), { recursive: true });
+      launcher.launchAnswer = () => {
+        if (more.healthy === launcher.called("startImage").length) {
+          const vm = launcher.run(imagePath);
+          writeEndpoint(dir, { port: 7001, pid: vm.pid });
+          return launched(vm.pid, home);
+        }
+        more.before?.(made);
+        fs.writeFileSync(errors, "");
+        recordVmEnd(errors, end.exitCode, end.signal ?? null);
+        return launched(2_147_483_646, home);
+      };
+      return made;
+    }
+    const failure = async (made: ReturnType<typeof setup>, options = {}) => {
+      const error = (await start(made.context, "dev", options).catch((caught: unknown) => caught)) as Error;
+      expect(error).toMatchObject({ code: "start-failed" });
+      return error.message;
+    };
+    const crash = { exitCode: 0xc0000005 };
+
+    it("is told at once, with how it ended", async () => {
+      const made = ending({ exitCode: 1 });
+      const startedAt = made.context.now();
+      expect(await failure(made)).toMatch(
+        /^Image dev exited during start\. Its VM never reached PLexus's start script\. Its VM exited with code 1\.\nVM logs: /,
+      );
+      expect(made.context.now()).toBe(startedAt);
+      expect(made.launcher.called("startImage")).toHaveLength(1);
+    });
+
+    it("is told with the error the image quit on", async () => {
+      const made = ending(
+        { exitCode: 1 },
+        {
+          before: ({ dir }) => {
+            const now = new Date(Date.now() + 1_000);
+            const hour = now.getHours();
+            const month = now.toLocaleString("en-US", { month: "long" });
+            const time = `${hour % 12 || 12}:${String(now.getMinutes()).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")} ${hour < 12 ? "am" : "pm"}`;
+            fs.writeFileSync(
+              path.join(dir, "PharoDebug.log"),
+              [
+                "THERE_BE_DRAGONS_HERE",
+                "KeyNotFound: key #strategy not found in ZnOptions",
+                `${now.getDate()} ${month} ${now.getFullYear()} ${time}`,
+                "",
+                "VM: Win32",
+                "Processes and their stacks:",
+                "",
+              ].join("\n"),
+            );
+          },
+        },
+      );
+      expect(await failure(made)).toContain("It quit on an error no handler took: KeyNotFound: key #strategy not found in ZnOptions.\n");
+    });
+
+    it("is started again when it crashed before the start script, and the answer says how many did", async () => {
+      const { launcher, context } = ending(crash, { healthy: 3 });
+      const startedAt = context.now();
+      expect(await start(context, "dev")).toMatchObject({ pids: [4_000], startedAgain: true, vmCrashes: 2 });
+      expect(context.now()).toBe(startedAt);
+      expect(launcher.called("killProcess")).toEqual([]);
+    });
+
+    it("is started again three times at most", async () => {
+      const made = ending(crash);
+      const message = await failure(made);
+      expect(message).toContain("Its VM ended on the Windows exception 0xC0000005, access violation.");
+      expect(message).toContain("\nIts VM crashed 3 times before it reached PLexus's start script, and the image was started again each time.");
+      expect(made.launcher.called("startImage")).toHaveLength(4);
+    });
+
+    it("is told and not started again on a crash of macOS or Linux", async () => {
+      for (const signal of ["SIGSEGV", "SIGBUS", "SIGABRT"]) {
+        const made = ending({ exitCode: null, signal });
+        expect(await failure(made)).toContain(`Its VM was ended by ${signal}`);
+        expect(made.launcher.called("startImage")).toHaveLength(1);
+      }
+    });
+
+    it("is not started again once the start script ran, when something else ended it, or when the start was given up", async () => {
+      const reached = ending(crash, {
+        before: ({ plexus }) => fs.writeFileSync(path.join(plexus, "start-status.properties"), "status=reached\r"),
+      });
+      for (const [made, options] of [
+        [reached, {}],
+        [ending({ exitCode: null, signal: "SIGKILL" }), {}],
+        [ending(crash), { givenUp: () => true }],
+      ] as const) {
+        const message = await failure(made, options);
+        expect(message.includes("never reached")).toBe(made !== reached);
+        expect(made.launcher.called("startImage")).toHaveLength(1);
+      }
+    });
   });
 
   it("says why a VM it gave up on could not be killed", async () => {

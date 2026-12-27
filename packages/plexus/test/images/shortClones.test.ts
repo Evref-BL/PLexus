@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { tmpRoot } from "../../src/home.js";
 import { removeLeftovers } from "../../src/images/leftovers.js";
+import { localLink } from "../../src/images/localLinks.js";
 import { prepare } from "../../src/images/prepare.js";
 import { prepareScript, type PrepareSource } from "../../src/images/scripts.js";
 import { clonesRoot } from "../../src/images/shortClones.js";
@@ -37,7 +38,7 @@ async function prepared(source: PrepareSource, platform: NodeJS.Platform, fails 
   };
   const context = testContext(home, launcher);
   const result = await prepare(context, imageFiles(context, "dev"), source, platform).catch((error: unknown) => error);
-  return { ...ran, result };
+  return { ...ran, result, link: localLink(home, launcher.imageDir("dev"), platform) };
 }
 
 describe("the clones of a load of MCP on Windows", () => {
@@ -55,8 +56,12 @@ describe("the clones of a load of MCP on Windows", () => {
 
   it("stay with the image elsewhere, and those of a script everywhere", async () => {
     expect((await prepared(pin, "linux")).text).toBe(prepareScript(pin));
-    expect((await prepared(script, "win32")).text).toBe(prepareScript(script));
-    expect((await prepared({ ...copy, script: "/load.st" }, "win32")).clonesAt).toBeUndefined();
+    for (const source of [script, { ...copy, script: "/load.st" }]) {
+      expect((await prepared(source, "linux")).text).toBe(prepareScript(source));
+      const { text, clonesAt, link } = await prepared(source, "win32");
+      expect(text).toBe(prepareScript({ ...source, localLink: link! }));
+      expect(clonesAt).toBeUndefined();
+    }
   });
 
   it("go in the home's own tmp unless the system's has a shorter path", () => {

@@ -93,6 +93,30 @@ export function startedAgain(): string {
   return "Its first VM hung before it reached PLexus's start script: it was ended, and the image started once more.";
 }
 
+/** Said of a start, whatever came of it, whose first VMs crashed before they did anything of PLexus's. */
+export function vmCrashedAtStart(crashes: number): string {
+  return `Its VM crashed ${crashes === 1 ? "once" : `${crashes} times`} before it reached PLexus's start script, and the image was started again${crashes === 1 ? "" : " each time"}.`;
+}
+
+/** The VM of a start ended before its server answered; `known` are the sentences that say what is known of its end. */
+export function exitedDuringStart(name: string, reachedScript: boolean, known: readonly string[]): string {
+  return [
+    `Image ${name} exited during start.`,
+    ...(reachedScript ? [] : ["Its VM never reached PLexus's start script."]),
+    ...known,
+  ].join(" ");
+}
+
+/** What the VM of a start reported of its crash; `vmError` is the error it found itself, if it did. */
+export function crashReported(crash: { signal: string; date: string }, file: string, vmError?: string): string {
+  return `Its VM crashed: it reported ${crash.signal}${vmError === undefined ? "" : `: ${vmError}`}, on ${crash.date}, in ${file}.`;
+}
+
+/** The image quit on `error`, which no handler took, before its server answered. */
+export function quitDuringStart(error: string): string {
+  return `It quit on an error no handler took: ${error}.`;
+}
+
 export function beingStarted(name: string, holder?: number): string {
   return `Image ${name} is being started${holder === undefined ? "" : ` by process ${holder}`}: image_list shows when it runs.`;
 }

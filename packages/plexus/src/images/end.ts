@@ -1,7 +1,7 @@
 /**
- * Why an image stopped while a call ran, from what its VM and Pharo wrote
- * since the call was sent, and from how the VM ended. It reads files and
- * writes nothing.
+ * Why an image stopped while a call ran or as it started, from what its VM and
+ * Pharo wrote since then, and from how the VM ended. It reads files and writes
+ * nothing.
  */
 import { setTimeout as delay } from "node:timers/promises";
 import { launchLogsOf, vmEndIn, type VmEnd } from "../launcher/launchLogs.js";
@@ -19,7 +19,7 @@ export interface CallSent {
   crashFileSize: number;
 }
 
-/** What is known of the end of an image that stopped while a call ran: each part only when it is. */
+/** What is known of the end of an image that stopped: each part only when it is. */
 export interface ImageEnd {
   /** The error it quit on, which no handler took. */
   error?: LoggedError;
@@ -29,6 +29,17 @@ export interface ImageEnd {
   vmError?: string;
   /** How its VM ended. Only the process that started a VM is told, so it is not known when that one is gone. */
   vm?: Omit<VmEnd, "time">;
+}
+
+/**
+ * The crash the VM ended on, and what it reported of it. A report of an
+ * exception the VM may have outlived is none.
+ */
+export function crashEndedOn({ crash, vm }: ImageEnd): { cause: NonNullable<CrashReport["cause"]>; file: string } | undefined {
+  const cause = crash?.cause;
+  return crash !== undefined && cause !== undefined && (cause.exceptionCode === undefined || cause.exceptionCode === vm?.exitCode)
+    ? { cause, file: crash.file }
+    : undefined;
 }
 
 /**
@@ -53,12 +64,22 @@ export function callSent(context: ImagesContext, name: string): CallSent {
 /** What is known of the end of an image that no longer runs, and did when the call was sent. */
 export async function imageEnd(context: ImagesContext, name: string, sent: CallSent): Promise<ImageEnd> {
   const files = existingImage(context, name);
-  const crash = crashReportSince(files.dir, sent.crashFileSize);
-  const error = loggedError(context, name, sent.time);
   // The start whose VM the call went to.
   const stderrPath = launchLogsOf(homeProfile(context.home).logsDir, files.diskName)
     .filter((start) => Date.parse(start.started) <= sent.time)
     .at(-1)?.stderrPath;
+  return endSince(context, name, stderrPath, sent);
+}
+
+/** What is known of the end of the VM that wrote this error output, from what was written since a moment it ran. */
+export async function endSince(
+  context: ImagesContext,
+  name: string,
+  stderrPath: string | undefined,
+  sent: CallSent,
+): Promise<ImageEnd> {
+  const crash = crashReportSince(existingImage(context, name).dir, sent.crashFileSize);
+  const error = loggedError(context, name, sent.time);
   const vm = await recordedEnd(stderrPath, sent.time);
   const vmError = vmErrorIn(readPart(stderrPath, outputBytes, "start").text, sent.time);
   return {

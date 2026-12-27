@@ -18,6 +18,7 @@ import { plexusVersion } from "../version.js";
 import { moveIntoStore, renameImage } from "./bases.js";
 import { claimContent } from "./claims.js";
 import type { ImagesContext } from "./context.js";
+import { existingLocalLink } from "./localLinks.js";
 import { canonicalPath, diskName } from "./names.js";
 import { prepare, type KeptRepositories } from "./prepare.js";
 import {
@@ -165,9 +166,12 @@ function prepareCopy(
   options: { script?: string; attaches?: string },
   telemetry: boolean,
 ): ReturnType<typeof prepare> {
+  const sources = [...new Set([source.givenDir, source.dir])];
+  const links = [...new Set(sources.flatMap((dir) => existingLocalLink(dir) ?? []))];
   return prepare(context, files, {
     kind: "copy",
-    sources: [...new Set([source.givenDir, source.dir])],
+    sources,
+    ...(links.length === 0 ? {} : { sourceLinks: links }),
     pin: { version: defaultPharoMcpVersion, ...(telemetry ? { telemetry: true } : {}) },
     ...(options.script === undefined ? {} : { script: options.script }),
     ...(options.attaches === undefined ? {} : { attaches: attachedCheckout(options.attaches) }),

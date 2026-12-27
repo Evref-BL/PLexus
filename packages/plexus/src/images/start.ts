@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import * as texts from "../answers/texts.js";
 import { PlexusError } from "../errors.js";
+import { isAccessViolation } from "../launcher/launchLogs.js";
 import {
   exitedLaunchHint,
   launchedPid,
@@ -13,8 +14,10 @@ import type { Endpoint, ImageTelemetry, StartOptions, StartResult } from "../typ
 import { buildingState, readClaim, takeClaim, type ClaimHolder } from "./claims.js";
 import type { ImagesContext } from "./context.js";
 import { stillBuilding } from "./create.js";
+import { callSent, crashEndedOn, endSince, type ImageEnd } from "./end.js";
 import { observeEndpoint } from "./endpoint.js";
 import { imageTelemetry } from "./list.js";
+import { localLink } from "./localLinks.js";
 import { processFailuresText, takeProcessFailures } from "./processFailures.js";
 import { displayOf, hostProcesses, killFailureLines, killVms, vmsOn } from "./processes.js";
 import { startScript } from "./scripts.js";
@@ -38,6 +41,20 @@ const defaultStartTimeoutMs = 300_000;
  */
 const reachScriptMs = 60_000;
 
+/**
+ * How many times an image is started again on Windows when its VM crashes
+ * before it reaches the start script. The VM numbers the network session of each run
+ * with the time in seconds plus its `clock()`, which on Windows counts the
+ * milliseconds it has run: a run a few seconds after another may get the same
+ * number. An image saved while its MCP server runs holds the server's open
+ * socket. With the same number, the VM takes that socket of the other run for
+ * one of its own, and follows its pointer, which means nothing now. About one
+ * start in ten soon after another ends so, and each has its own chance.
+ * Nothing shows that a new start helps on another system: a crash there is
+ * told at once.
+ */
+const crashStarts = 3;
+
 export type { StartResult } from "../types.js";
 
 /**
@@ -46,7 +63,9 @@ export type { StartResult } from "../types.js";
  * whose server already answers is what a start is for, and is answered as
  * it is (`alreadyRunning`); one a VM runs that does not answer is refused.
  * A VM that hangs before it reaches the start script is ended, and the image
- * started once more, when the time left allows it as long (`startedAgain`).
+ * started once more, when the time left allows it as long. On Windows, an
+ * image whose VM crashes before then is started again too, a few times: that VM
+ * has gone, and ran nothing of PLexus's. Either is said (`startedAgain`).
  * Nothing is recorded: the next look at the host is what says it runs, and
  * whether it records its calls.
  */
@@ -103,18 +122,31 @@ export async function start(
     // The launch removes what the last run left.
     const processFailures = takeProcessFailures(context, name);
     const launching = { startedAt, timeoutMs, display };
-    let outcome = await launchOnce(context, files, options, { ...launching, mayStartAgain: display === "headless" });
-    const startedAgain = "hung" in outcome;
-    if ("hung" in outcome) {
-      outcome = await launchOnce(context, files, options, { ...launching, mayStartAgain: false });
+    let hung = false;
+    let crashes = 0;
+    let outcome: WaitOutcome;
+    for (;;) {
+      outcome = await launchOnce(context, files, options, { ...launching, mayStartAgain: display === "headless" && !hung });
+      if ("hung" in outcome) {
+        hung = true;
+      } else if (
+        "crashed" in outcome &&
+        crashes < crashStarts &&
+        context.now() - startedAt < timeoutMs &&
+        options.givenUp?.() !== true
+      ) {
+        crashes += 1;
+      } else {
+        break;
+      }
     }
     if (!("endpoint" in outcome)) {
-      const failure = "hung" in outcome ? outcome.hung : outcome.failure;
       throw new PlexusError(
         "start-failed",
         [
-          failure,
-          ...(startedAgain ? [texts.startedAgain()] : []),
+          "crashed" in outcome ? outcome.crashed : outcome.failure,
+          ...(hung ? [texts.startedAgain()] : []),
+          ...(crashes > 0 ? [texts.vmCrashedAtStart(crashes)] : []),
           ...(processFailures === undefined ? [] : [processFailuresText(name, processFailures, true)]),
         ].join("\n"),
       );
@@ -127,7 +159,8 @@ export async function start(
       display,
       seconds: Math.round((context.now() - startedAt) / 100) / 10,
       ...(telemetry === undefined ? {} : { telemetry }),
-      ...(startedAgain ? { startedAgain } : {}),
+      ...(hung || crashes > 0 ? { startedAgain: true as const } : {}),
+      ...(crashes > 0 ? { vmCrashes: crashes } : {}),
       ...(processFailures === undefined ? {} : { processFailures }),
     };
   } finally {
@@ -151,8 +184,14 @@ async function launchOnce(
     // Tries again while another program holds the file, as Windows lets it.
     await fs.promises.rm(left, { force: true, maxRetries: 5 });
   }
-  fs.writeFileSync(files.startScript, startScript({ telemetry: context.telemetry }), "utf8");
+  const link = localLink(context.home, files.dir);
+  fs.writeFileSync(
+    files.startScript,
+    startScript({ telemetry: context.telemetry, ...(link === undefined ? {} : { localLink: link }) }),
+    "utf8",
+  );
 
+  const before = callSent(context, files.name);
   const launch = await context.launcher().startImage({
     image: files.diskName,
     detached: true,
@@ -194,7 +233,8 @@ async function launchOnce(
       launch,
       logs: launchLogPaths(launch),
       givenUp: () => options.givenUp?.() === true,
-      ended: () => options.givenUp?.() === true && vm?.runs() === false,
+      ended: () => vm?.runs() === false,
+      end: () => endSince(context, files.name, launch.launch?.logs?.stderr, before),
       mayStartAgain,
     });
   } catch (error) {
@@ -205,10 +245,10 @@ async function launchOnce(
     return outcome;
   }
   const failures = await killOnFailure(outcome.pids);
-  if ("hung" in outcome && failures.length === 0) {
+  if (failures.length === 0) {
     return outcome;
   }
-  const failure = "hung" in outcome ? outcome.hung : outcome.failure;
+  const failure = "hung" in outcome ? outcome.hung : "crashed" in outcome ? outcome.crashed : outcome.failure;
   return { failure: [failure, ...killFailureLines(failures)].join("\n"), pids: outcome.pids };
 }
 
@@ -227,12 +267,14 @@ function notAnswering(
 /**
  * The endpoint that answered and what its start said of telemetry, or why the
  * start failed and which VMs ran then: `hung` when they never reached the
- * start script and the image may be started once more.
+ * start script and the image may be started once more, `crashed` when Windows
+ * ended its VM on a crash before it did.
  */
 type WaitOutcome =
   | { endpoint: Endpoint; telemetry?: ImageTelemetry; pids: number[] }
   | { failure: string; pids: number[] }
-  | { hung: string; pids: number[] };
+  | { hung: string; pids: number[] }
+  | { crashed: string; pids: number[] };
 
 async function waitForEndpoint(
   context: ImagesContext,
@@ -243,7 +285,10 @@ async function waitForEndpoint(
     launch: StartImageResult;
     logs: string[];
     givenUp: () => boolean;
+    /** Whether the VM launched has ended, as the system told this process. */
     ended: () => boolean;
+    /** What is known of its end. */
+    end: () => Promise<ImageEnd>;
     mayStartAgain: boolean;
   },
 ): Promise<WaitOutcome> {
@@ -257,6 +302,7 @@ async function waitForEndpoint(
     // looks is then caught by the status, not reported as a silent exit.
     const vms = vmsOn(files.imagePath, await hostProcesses(context));
     const pids = vms.map((vm) => vm.pid);
+    const ended = launch.ended();
     const elapsed = context.now() - launch.startedAt;
     const running = context.now() - launchedAt;
 
@@ -274,16 +320,16 @@ async function waitForEndpoint(
       if ("endpoint" in observed && (await context.ping(observed.endpoint))) {
         return { ...observed, pids };
       }
-    } else if (sawVm || running >= context.vmAppearMs || launch.ended()) {
-      const hint = exitedLaunchHint(launch.launch, launch.logs);
-      return {
-        failure: `Image ${files.name} exited during start.${logLine}${hint ? `\n${hint}` : ""}`,
-        pids,
-      };
     }
-
     // The script says so first of all, and an endpoint is its last word.
     reached ||= status !== undefined || fs.existsSync(files.endpoint);
+    if (vms.length === 0 && (sawVm || ended || running >= context.vmAppearMs)) {
+      const end = await launch.end().catch((): ImageEnd => ({}));
+      const hint = exitedLaunchHint(launch.launch, launch.logs);
+      const failure = `${texts.exitedDuringStart(files.name, reached, endKnown(end))}${logLine}${hint ? `\n${hint}` : ""}`;
+      return !reached && isAccessViolation(end.vm) ? { crashed: failure, pids } : { failure, pids };
+    }
+
     if (elapsed >= launch.timeoutMs) {
       return {
         failure: `${texts.didNotStart(files.name, Math.round(launch.timeoutMs / 1000), reached)}${logLine}`,
@@ -298,6 +344,21 @@ async function waitForEndpoint(
     }
     await context.sleep(context.pollMs);
   }
+}
+
+/** What is known of the end of a VM that never answered: its crash, else the error the image quit on, else how it ended. */
+function endKnown(end: ImageEnd): string[] {
+  const crashed = crashEndedOn(end);
+  if (crashed !== undefined) {
+    return [texts.crashReported(crashed.cause, crashed.file, end.vmError)];
+  }
+  if (end.error !== undefined) {
+    return [texts.quitDuringStart(end.error.error.replace(/\.$/, ""))];
+  }
+  return [
+    ...(end.vmError === undefined ? [] : [texts.vmFoundError(end.vmError.replace(/\.$/, ""))]),
+    ...(end.vm === undefined ? [] : [texts.vmEnded(end.vm)]),
+  ];
 }
 
 /** How long a launch lock holds: longer than any start it was taken for. */

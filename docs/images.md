@@ -142,9 +142,9 @@ spec, a fork or a branch, clones it anew.
 On Windows, the pinned MCP is cloned into a directory with a short path, in
 `$PLEXUS_HOME/tmp` or in the system's temporary directory when its path is
 shorter, and that directory is deleted once MCP is loaded: Iceberg refuses a
-path of more than 260 characters, which a clone inside the image would reach
-with a long `PLEXUS_HOME`. What a `--script` build clones stays in the image,
-and needs a short `PLEXUS_HOME`.
+path of more than 260 characters, which a clone inside the image could reach.
+What a `--script` build or a running image clones stays in the image, which
+reaches it by a short path: see [Long paths on Windows](#long-paths-on-windows).
 
 Before anything loads, PLexus has Iceberg clone `github://` repositories over
 HTTPS (`Iceberg remoteTypeSelector: #httpsUrl`), which a public repository
@@ -165,6 +165,32 @@ in once instead, which is how an image gets MCP from a checkout or an older
 Pharo gets a version that loads on it. With `--every-start` as well, every
 start files the script in again before the server starts, so an image follows
 the checkout it loads from.
+
+## Long paths on Windows
+
+Iceberg clones a project into the image's own directory, in
+`pharo-local/iceberg`. On Windows it refuses a path of more than 260
+characters, for a file of the project and for the name of a remote branch.
+The path of an image's directory holds the home, the scope and the name, so
+little is left for the project.
+
+So PLexus makes a link, `$PLEXUS_HOME/l/<8 characters>`, to the image's
+`pharo-local`, and the image uses the link as its local directory:
+
+- The clones stay in the image's directory. Each image has its own, a copy
+  takes them with it, and a delete removes them and the link.
+- The link is a directory junction, which any user may make. Its name comes
+  from the image's name on disk, so it is the same at every start.
+- The image uses the link from the start script on, for that run. No setting
+  of Pharo or Iceberg changes, and an image opened without PLexus uses
+  `pharo-local` by its own path. Iceberg registers a clone by its place in the
+  local directory, so it finds the clone both ways.
+- An image made by an older PLexus gets its link at its next start.
+- A local directory that the user sets in the image, before or during the run,
+  is used in place of the link, and has no short path.
+- An image on a disk that has no links uses `pharo-local` by its own path.
+
+macOS and Linux have no such limit, and no links.
 
 ## A process that fails
 
@@ -195,6 +221,22 @@ of it is in effect in an image saved, then opened by a person or without
 PLexus: it behaves as any Pharo. A save in the image takes it away too, for
 about half a second. An image started with a window opens its debugger, as
 before.
+
+## A start soon after another
+
+On Windows, an image that was saved while its MCP server ran, and is started
+again within a few seconds, may crash its VM as it opens. The cause is in the
+VM. It gives each run a session number, and keeps this number with each socket,
+to know the sockets of an earlier run. The number is the time in seconds plus
+the milliseconds since the VM started, so two runs a few seconds apart can get
+the same one. The VM then uses the socket of the earlier run that the image was
+saved with, and reads memory that is not its own.
+
+This happens before the start script runs, and the image file is only read, so
+PLexus starts the image again. The next run gets another number.
+
+On macOS and Linux, PLexus says that the VM crashed and does not start the
+image again: nothing shows that it would help there.
 
 ## Copies of other images
 

@@ -3,6 +3,7 @@ import path from "node:path";
 import { realPath, removeQuietly } from "../launcher/files.js";
 import { failureMessage, launchOutputExcerpt } from "../launcher/port.js";
 import type { ImagesContext } from "./context.js";
+import { localLink } from "./localLinks.js";
 import { prepareScript, type PrepareSource } from "./scripts.js";
 import { newClonesDirectory } from "./shortClones.js";
 import { readProperties, type ImageFiles } from "./store.js";
@@ -43,7 +44,8 @@ export async function prepare(
   platform?: NodeJS.Platform,
 ): Promise<Prepared> {
   if (source.kind === "script" || (source.kind === "copy" && source.script !== undefined)) {
-    return runPreparation(context, files, source);
+    const link = localLink(context.home, files.dir, platform);
+    return runPreparation(context, files, link === undefined ? source : { ...source, localLink: link });
   }
   const clonesAt = newClonesDirectory(context.home, platform);
   if (clonesAt === undefined) {

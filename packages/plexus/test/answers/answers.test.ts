@@ -384,6 +384,9 @@ describe("image_create, image_start, image_stop and image_delete", () => {
     expect(started({ name: "p13", display: "headless", startedAgain: true }).warnings).toEqual([
       "Its first VM hung before it reached PLexus's start script: it was ended, and the image started once more.",
     ]);
+    expect(started({ name: "p13", display: "headless", startedAgain: true, vmCrashes: 1 }).warnings).toEqual([
+      "Its VM crashed once before it reached PLexus's start script, and the image was started again.",
+    ]);
     expect(started({ name: "p13", display: "interactive" }).summary).toBe("Started image p13, with its window open.");
     expect(started({ name: "mine", display: "headless" }, row("mine", { mcp: { source: "script", script: "/abs/load.st", everyStart: true } })).summary).toBe(
       "Started image mine, with /abs/load.st filed in again.",

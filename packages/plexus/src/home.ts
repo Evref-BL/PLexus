@@ -40,3 +40,11 @@ export function basesRoot(home: string): string {
 export function tmpRoot(home: string): string {
   return path.join(home, "tmp");
 }
+
+/**
+ * On Windows, the links that give the images' local directories a short path
+ * (see `images/localLinks.ts`). Its name is short for the same reason.
+ */
+export function linksRoot(home: string): string {
+  return path.join(home, "l");
+}

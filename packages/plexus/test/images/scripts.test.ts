@@ -89,7 +89,11 @@ describe("the preparation of a copy", () => {
     expect(source).toContain("sources := { '/images/It''s' asFileReference. '/private/images/It''s' asFileReference }.");
     inOrder(source, [
       "(sources detect: [ :one | one = location or: [ one contains: location ] ] ifNone: [ nil ])",
-      "ifNotNil: [ :copied | here resolve: (location relativeTo: copied) ] ].",
+      "ifNotNil: [ :copied | here resolve: (location relativeTo: copied) ]",
+      "(links detect: [ :one | one contains: location ] ifNone: [ nil ])",
+      "ifNotNil: [ :link | FileLocator localDirectory resolve: (location relativeTo: link) ] ] ].",
+      "links := {  }.",
+      "ownLinks := {  }.",
       "class registry copy do: [ :each |",
       "(copiedAt value: location) ifNotNil: [ :target |",
       // A clone left out of the copy, or a worktree whose .git is another's, would have the copy write the image copied.
@@ -119,7 +123,7 @@ describe("the preparation of a copy", () => {
   it("sets the repositories not in the copy aside while the pinned MCP loads, and puts them back in their order once its clones are forgotten", () => {
     inOrder(copy(), [
       "aside := #().",
-      "inside := [ :location | location = here or: [ here contains: location ] ].",
+      "inside := [ :location | location = here or: [ (here contains: location) or: [ ownLinks anySatisfy: [ :one | one contains: location ] ] ] ].",
       "(Smalltalk globals includesKey: #MCP) ifFalse: [",
       "order := class registry copy.",
       // One with no location too: Metacello forgets one of a project's name that has no clone.
