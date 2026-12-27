@@ -52,8 +52,8 @@ prints the version.
   A start that finds another start at work on the image waits for it, within
   its own time. A headless VM that hangs before it runs PLexus's start script
   is ended after a minute, and the image started once more within the same
-  time: the answer then has `startedAgain: true`. A VM that crashes before it
-  runs that script is started again at once, up to three times, and
+  time: the answer then has `startedAgain: true`. On Windows, a VM that
+  crashes before it runs that script is started again at once, up to three times, and
   `vmCrashes` says how many crashed: see
   [A start soon after another](images.md#a-start-soon-after-another). It fails
   as soon as the VM reports a failure or exits, saying how the VM ended, or the

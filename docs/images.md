@@ -235,6 +235,9 @@ saved with, and reads memory that is not its own.
 This happens before the start script runs, and the image file is only read, so
 PLexus starts the image again. The next run gets another number.
 
+On macOS and Linux, PLexus says that the VM crashed and does not start the
+image again: nothing shows that it would help there.
+
 ## Copies of other images
 
 `create` with `from` copies an image rather than a template: a Pharo

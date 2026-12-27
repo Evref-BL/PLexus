@@ -257,16 +257,19 @@ describe("start", () => {
       expect(launcher.called("killProcess")).toEqual([]);
     });
 
-    it("is started again three times at most, on a crash that another system tells by a signal too", async () => {
-      for (const [end, how] of [
-        [crash, "Its VM ended on the Windows exception 0xC0000005, access violation."],
-        [{ exitCode: null, signal: "SIGSEGV" }, "Its VM was ended by SIGSEGV"],
-      ] as const) {
-        const made = ending(end);
-        const message = await failure(made);
-        expect(message).toContain(how);
-        expect(message).toContain("\nIts VM crashed 3 times before it reached PLexus's start script, and the image was started again each time.");
-        expect(made.launcher.called("startImage")).toHaveLength(4);
+    it("is started again three times at most", async () => {
+      const made = ending(crash);
+      const message = await failure(made);
+      expect(message).toContain("Its VM ended on the Windows exception 0xC0000005, access violation.");
+      expect(message).toContain("\nIts VM crashed 3 times before it reached PLexus's start script, and the image was started again each time.");
+      expect(made.launcher.called("startImage")).toHaveLength(4);
+    });
+
+    it("is told and not started again on a crash of macOS or Linux", async () => {
+      for (const signal of ["SIGSEGV", "SIGBUS", "SIGABRT"]) {
+        const made = ending({ exitCode: null, signal });
+        expect(await failure(made)).toContain(`Its VM was ended by ${signal}`);
+        expect(made.launcher.called("startImage")).toHaveLength(1);
       }
     });
 

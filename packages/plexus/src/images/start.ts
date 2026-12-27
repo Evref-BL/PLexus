@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import * as texts from "../answers/texts.js";
 import { PlexusError } from "../errors.js";
-import { isVmCrash } from "../launcher/launchLogs.js";
+import { isAccessViolation } from "../launcher/launchLogs.js";
 import {
   exitedLaunchHint,
   launchedPid,
@@ -42,14 +42,16 @@ const defaultStartTimeoutMs = 300_000;
 const reachScriptMs = 60_000;
 
 /**
- * How many times an image is started again when its VM crashes before it
- * reaches the start script. The VM numbers the network session of each run
+ * How many times an image is started again on Windows when its VM crashes
+ * before it reaches the start script. The VM numbers the network session of each run
  * with the time in seconds plus its `clock()`, which on Windows counts the
  * milliseconds it has run: a run a few seconds after another may get the same
  * number. An image saved while its MCP server runs holds the server's open
  * socket. With the same number, the VM takes that socket of the other run for
  * one of its own, and follows its pointer, which means nothing now. About one
  * start in ten soon after another ends so, and each has its own chance.
+ * Nothing shows that a new start helps on another system: a crash there is
+ * told at once.
  */
 const crashStarts = 3;
 
@@ -61,9 +63,9 @@ export type { StartResult } from "../types.js";
  * whose server already answers is what a start is for, and is answered as
  * it is (`alreadyRunning`); one a VM runs that does not answer is refused.
  * A VM that hangs before it reaches the start script is ended, and the image
- * started once more, when the time left allows it as long. An image whose VM
- * crashes before then is started again too, a few times: that VM has gone, and
- * ran nothing of PLexus's. Either is said (`startedAgain`).
+ * started once more, when the time left allows it as long. On Windows, an
+ * image whose VM crashes before then is started again too, a few times: that VM
+ * has gone, and ran nothing of PLexus's. Either is said (`startedAgain`).
  * Nothing is recorded: the next look at the host is what says it runs, and
  * whether it records its calls.
  */
@@ -265,8 +267,8 @@ function notAnswering(
 /**
  * The endpoint that answered and what its start said of telemetry, or why the
  * start failed and which VMs ran then: `hung` when they never reached the
- * start script and the image may be started once more, `crashed` when its VM
- * ended on a crash before it did.
+ * start script and the image may be started once more, `crashed` when Windows
+ * ended its VM on a crash before it did.
  */
 type WaitOutcome =
   | { endpoint: Endpoint; telemetry?: ImageTelemetry; pids: number[] }
@@ -325,7 +327,7 @@ async function waitForEndpoint(
       const end = await launch.end().catch((): ImageEnd => ({}));
       const hint = exitedLaunchHint(launch.launch, launch.logs);
       const failure = `${texts.exitedDuringStart(files.name, reached, endKnown(end))}${logLine}${hint ? `\n${hint}` : ""}`;
-      return !reached && isVmCrash(end.vm) ? { crashed: failure, pids } : { failure, pids };
+      return !reached && isAccessViolation(end.vm) ? { crashed: failure, pids } : { failure, pids };
     }
 
     if (elapsed >= launch.timeoutMs) {
