@@ -73,7 +73,8 @@ and `Moose Suite <major>[.<minor>][ (<label>)]`:
 A variant such as `Moose Suite 13 (stable) - Pharo 14`, and every other
 template, is found by its name only, which may leave out the label in
 parentheses or have another, when a single template has the rest of the name.
-A 32-bit template is found only when its name says `32bit`. When several fit,
+A 32-bit template is found only when its name says `32bit`, and is then
+refused. When several fit,
 Pharo comes before Moose and Moose before the others. A name in several
 categories is taken from the category given, else from `Official
 distributions`, then `Deprecated distributions`; otherwise a name given whole
@@ -81,6 +82,19 @@ is refused as ambiguous, and a version or a label takes the first category
 listing it. A template given with its category is taken as it is, without
 reading the catalog, so a create from a base already built needs no
 network.
+
+A list of templates leaves out those that cannot work:
+
+- one made with a Pharo older than 9, on which MCP does not load, or with 32
+  bits. The name or the URL of most templates says it. For the others, the
+  list reads the end of the archive, which names the files in it, when its
+  server gives a part of a file;
+- one whose archive is not there: its server answers 404 or 410.
+
+It asks all the servers at once, and waits one second at most. A template
+whose server did not answer by then is listed. A create asks nothing of these
+servers before its download. It refuses a template whose name or URL says a
+Pharo that PLexus does not run.
 
 ## Where templates and VMs come from
 

@@ -11,6 +11,7 @@ import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { tmpRoot } from "../home.js";
 import { isPidAlive, ownedName } from "../images/store.js";
+import { lookAtArchives, type ArchiveLook } from "./archives.js";
 import { findTemplate, hasCatalog, readCatalog, updateCatalog } from "./catalog.js";
 import { createImageFromTemplate } from "./create.js";
 import { currentBuild } from "./download.js";
@@ -54,6 +55,11 @@ export interface LauncherPort {
    * server does not answer.
    */
   templateBuild(input: { template: string; category: string }): Promise<string | undefined>;
+  /**
+   * What the servers of these templates' archives say of them, in the same
+   * order, within a second or so: nothing of one that takes longer.
+   */
+  templateArchives(templates: readonly CatalogTemplate[]): Promise<ArchiveLook[]>;
   startImage(input: StartImageInput): Promise<StartImageResult>;
   /** Deletes the logs of a deleted image's starts. */
   deleteLaunchLogs(input: { image: string }): Promise<void>;
@@ -170,6 +176,7 @@ export function openLauncherPort(
       const template = current.data === undefined ? undefined : findTemplate(current.data, input.template, input.category);
       return template === undefined ? undefined : currentBuild(template.url);
     },
+    templateArchives: (templates) => lookAtArchives(templates),
     startImage: async (input) => {
       const result = await startImage(profile, input, {
         staging,

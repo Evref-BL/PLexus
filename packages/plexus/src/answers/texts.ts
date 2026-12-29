@@ -145,6 +145,11 @@ export function unknownTemplate(template: string): string {
   return `There is no template named ${template}. image_templates lists the templates there are.`;
 }
 
+/** A template of the catalog PLexus makes no image from, for `reason`. */
+export function cannotUseTemplate(template: string, reason: string): string {
+  return `No image can be made from template ${template}: ${reason}. image_templates lists the templates there are.`;
+}
+
 export function noStableTemplate(): string {
   return "The template list has no stable Pharo to create from: name a template. image_templates lists the templates there are.";
 }
