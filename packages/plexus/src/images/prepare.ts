@@ -1,11 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
+import * as texts from "../answers/texts.js";
 import { realPath, removeQuietly } from "../launcher/files.js";
+import { isAccessViolation } from "../launcher/launchLogs.js";
 import { failureMessage, launchOutputExcerpt } from "../launcher/port.js";
 import type { ImagesContext } from "./context.js";
 import { localLink } from "./localLinks.js";
 import { prepareScript, type PrepareSource } from "./scripts.js";
 import { newClonesDirectory } from "./shortClones.js";
+import { crashStarts } from "./start.js";
 import { readProperties, type ImageFiles } from "./store.js";
 
 /**
@@ -73,18 +76,31 @@ type Prepared =
       repositories?: KeptRepositories;
     };
 
+/**
+ * Runs the preparation script. A copy of an image saved while it served holds
+ * its open sockets, on which Windows may crash the VM as a start's does (see
+ * `crashStarts`): the copy is started again when that came before the script.
+ */
 async function runPreparation(context: ImagesContext, files: ImageFiles, source: PrepareSource): Promise<Prepared> {
   fs.mkdirSync(files.plexusDir, { recursive: true });
   fs.rmSync(files.prepareStatus, { force: true });
   fs.writeFileSync(files.prepareScript, prepareScript(source), "utf8");
 
-  const result = await context.launcher().startImage({
-    image: files.diskName,
-    script: files.prepareScript,
-    detached: false,
-    displayMode: "headless",
+  const run = async () => ({
+    result: await context.launcher().startImage({
+      image: files.diskName,
+      script: files.prepareScript,
+      detached: false,
+      displayMode: "headless",
+    }),
+    status: readProperties(files.prepareStatus),
   });
-  const status = readProperties(files.prepareStatus);
+  let { result, status } = await run();
+  let crashes = 0;
+  while (source.kind === "copy" && status === undefined && isAccessViolation(result.launch) && crashes < crashStarts) {
+    crashes += 1;
+    ({ result, status } = await run());
+  }
   if (status?.status === "refused") {
     return { refused: status.message || "the image gave no reason" };
   }
@@ -117,6 +133,7 @@ async function runPreparation(context: ImagesContext, files: ImageFiles, source:
       : [
           result.ok ? "The preparation ended without saying whether MCP loaded." : failureMessage(result),
           ...launchOutputExcerpt(result),
+          ...(crashes > 0 ? [texts.vmCrashedAtStart(crashes, "script")] : []),
         ]
   ).join("\n");
   return { failure };

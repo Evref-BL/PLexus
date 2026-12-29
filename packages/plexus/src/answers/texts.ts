@@ -94,8 +94,8 @@ export function startedAgain(): string {
 }
 
 /** Said of a start, whatever came of it, whose first VMs crashed before they did anything of PLexus's. */
-export function vmCrashedAtStart(crashes: number): string {
-  return `Its VM crashed ${crashes === 1 ? "once" : `${crashes} times`} before it reached PLexus's start script, and the image was started again${crashes === 1 ? "" : " each time"}.`;
+export function vmCrashedAtStart(crashes: number, script: "start script" | "script" = "start script"): string {
+  return `Its VM crashed ${crashes === 1 ? "once" : `${crashes} times`} before it reached PLexus's ${script}, and the image was started again${crashes === 1 ? "" : " each time"}.`;
 }
 
 /** The VM of a start ended before its server answered; `known` are the sentences that say what is known of its end. */

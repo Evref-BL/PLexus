@@ -324,6 +324,15 @@ describe("the start script", () => {
     expect([...order].sort((left, right) => left - right)).toEqual(order);
   });
 
+  it("has the server it starts log no closed connection, which Zinc cannot always print, each time it starts it", () => {
+    expect(startScript).toContain(
+      "[ (Smalltalk globals at: #ZnServer) managedServers do: [ :each |\n        each port = served port ifTrue: [ each logLevel: 2 ] ] ]\n      on: Error do: [ :error | nil ] ]",
+    );
+    expect(startScript).toMatch(/\n  mcp start\.\n  quiet := [^]*?\.\n  quiet value: mcp\.\n/);
+    expect(startScript).toContain("ifTrue: [ mcp start. quiet value: mcp ]");
+    expect(startScript.match(/mcp start\b/g)).toHaveLength(2);
+  });
+
   it("writes the commits its projects were registered with, those with a clone first, before it says where it listens, and starts without them", () => {
     const order = [
       "mcp start.",

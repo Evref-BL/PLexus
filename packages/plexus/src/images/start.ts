@@ -53,7 +53,7 @@ const reachScriptMs = 60_000;
  * Nothing shows that a new start helps on another system: a crash there is
  * told at once.
  */
-const crashStarts = 3;
+export const crashStarts = 3;
 
 export type { StartResult } from "../types.js";
 

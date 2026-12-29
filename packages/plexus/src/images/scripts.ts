@@ -175,7 +175,8 @@ ${failureWriter("status", "      ")}
 }
 
 /**
- * Make a copy of another image the copy's own, save it and quit:
+ * Make a copy of another image the copy's own, save it and quit. Its status
+ * file says first that the script was reached, as a start's does:
  *
  * - the servers the image was saved running are stopped, so that the copy,
  *   saved with none, never serves on the ports of the image copied;
@@ -256,6 +257,8 @@ inside := [ :location | location = here or: [ (here contains: location) or: [ ow
 elsewhere := 0.
 missing := 0.
 [
+  status ensureDelete.
+  status writeStreamDo: [ :stream | stream nextPutAll: 'status=reached'; cr ].
   (Smalltalk globals at: #ZnServer ifAbsent: [ nil ]) ifNotNil: [ :class |
     (class respondsTo: #managedServers) ifTrue: [
       class managedServers copy do: [ :each | [ each stop ] on: Error do: [ :error | nil ] ] ] ].
@@ -476,6 +479,19 @@ const reportCrashes = `  Smalltalk os isWindows ifTrue: [
       do: [ :error | nil ] ].`;
 
 /**
+ * Has the server of the MCP just started log no connection, only what Zinc
+ * logs at level 2: its start, its stop and the requests. Zinc logs a
+ * connection closed at level 3, and fails to print it when the socket is dead
+ * and has no address. An image saved while a host was connected closes such
+ * connections as it opens. If it prints Zinc's log, that failure ended it
+ * before it ran any script, so neither it nor a copy of it could start.
+ */
+const quietConnections = `[ :served |
+    [ (Smalltalk globals at: #ZnServer) managedServers do: [ :each |
+        each port = served port ifTrue: [ each logLevel: 2 ] ] ]
+      on: Error do: [ :error | nil ] ]`;
+
+/**
  * Writes the commits the image has the code of its projects from, for PLexus
  * to compare a checkout with: Pharo registers each project it is built from
  * with its commit, without a clone. One loaded since from a clone comes first.
@@ -644,7 +660,7 @@ const outliveErrors = `  run := Smalltalk session.
     [ (Smalltalk globals at: #MorphicUIManager ifAbsent: [ nil ]) ifNotNil: [ :class |
       (class uiProcess notNil and: [ class uiProcess isTerminated ])
         ifTrue: [ class new spawnNewProcess ] ] ] on: Error do: [ :error | nil ].
-    ((mcp respondsTo: #isListening) and: [ mcp isListening not ]) ifTrue: [ mcp start ] ].
+    ((mcp respondsTo: #isListening) and: [ mcp isListening not ]) ifTrue: [ mcp start. quiet value: mcp ] ].
   Smalltalk globals at: #PLexusOutlives put: outlives.
   [ outliveAll value ] on: Error do: [ :error | nil ].
   [ [ (Delay forMilliseconds: 500) wait. Smalltalk session == run ] whileTrue: [
@@ -687,7 +703,7 @@ export function startScript(options: { telemetry?: boolean; localLink?: string }
       ].join("\n")
     : `  telemetry := 'not-asked'.\n`;
   return `"Written by PLexus to start this image's MCP server. Do not edit."
-| dir status mcp port pid endpoint temporary telemetry failure records run failures others logged loggedInAll failed ending access runName ids untold oneLine tell forget note outlives outlive outliveAll mend |
+| dir status mcp quiet port pid endpoint temporary telemetry failure records run failures others logged loggedInAll failed ending access runName ids untold oneLine tell forget note outlives outlive outliveAll mend |
 dir := FileLocator imageDirectory asFileReference / 'plexus'.
 status := dir / 'start-status.properties'.
 [
@@ -712,6 +728,8 @@ ${options.localLink === undefined ? "" : `${useLocalLink(options.localLink)}\n`}
   mcp := (Smalltalk globals at: #MCP) new.
 ${observability}  mcp port: 0.
   mcp start.
+  quiet := ${quietConnections}.
+  quiet value: mcp.
   port := mcp port.
   (port isInteger and: [ port > 0 ])
     ifFalse: [ Error signal: 'MCP did not report a bound port after starting.' ].

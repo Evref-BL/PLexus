@@ -90,7 +90,7 @@ describe("a start that waits", () => {
       { staging, timeoutMs: 10_000, ...grace },
     );
 
-    expect(result).toMatchObject({ ok: false, diagnostic: "The VM exited with code 3." });
+    expect(result).toMatchObject({ ok: false, diagnostic: "The VM exited with code 3.", launch: { exitCode: 3 } });
     expect(result.launch?.output?.stderr).toBe("VM Error: it failed\n");
   });
 

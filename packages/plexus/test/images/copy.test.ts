@@ -491,6 +491,48 @@ describe("create from another image", () => {
     expect(snapshot(source)).toEqual(before);
   });
 
+  describe("whose VM crashes as it opens", () => {
+    /** Prepares the image on the run given, and ends the others on a crash of the VM. */
+    function crashing(launcher: FakeLauncher, { until, exitCode = 0xc0000005, status }: { until: number; exitCode?: number; status?: string }) {
+      launcher.prepareAnswer = (input) => {
+        const file = path.join(path.dirname(input.script!), "prepare-status.properties");
+        if (launcher.called("startImage").length === until) {
+          fs.writeFileSync(file, "status=ok\r");
+          return ok();
+        }
+        if (status !== undefined) {
+          fs.writeFileSync(file, status);
+        }
+        const launch = { vmId: "140-x64", vmDirectory: "140-x64", vmUpdated: false, exitCode };
+        return { ...failed(`The VM exited with code ${exitCode}.`), launch };
+      };
+    }
+
+    it("is prepared again on Windows, three times at most", async () => {
+      const { launcher, context } = setup();
+      crashing(launcher, { until: 3 });
+      expect(await create(context, "work", { from: launcherImage() })).toMatchObject({ name: "work" });
+      expect(launcher.called("startImage")).toHaveLength(3);
+
+      const other = setup();
+      crashing(other.launcher, { until: 5 });
+      await expect(create(other.context, "work", { from: launcherImage() })).rejects.toMatchObject({
+        code: "create-failed",
+        message: expect.stringContaining("Its VM crashed 3 times before it reached PLexus's script, and the image was started again each time."),
+      });
+      expect(other.launcher.called("startImage")).toHaveLength(4);
+    });
+
+    it("is not prepared again once the script ran, or when something else ended the VM", async () => {
+      for (const end of [{ status: "status=reached\r" }, { exitCode: 1 }]) {
+        const { launcher, context } = setup();
+        crashing(launcher, { until: 2, ...end });
+        await expect(create(context, "work", { from: launcherImage() })).rejects.toMatchObject({ code: "create-failed" });
+        expect(launcher.called("startImage")).toHaveLength(1);
+      }
+    });
+  });
+
   it("says why the preparation failed when the copy cannot be removed either", async () => {
     const { home, launcher, context } = setup();
     launcher.prepareAnswer = (input) => {

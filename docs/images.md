@@ -247,7 +247,8 @@ the same one. The VM then uses the socket of the earlier run that the image was
 saved with, and reads memory that is not its own.
 
 This happens before the start script runs, and the image file is only read, so
-PLexus starts the image again. The next run gets another number.
+PLexus starts the image again. The next run gets another number. A copy of such
+an image can crash the same way when it is prepared, and is started again too.
 
 On macOS and Linux, PLexus says that the VM crashed and does not start the
 image again: nothing shows that it would help there.
@@ -279,6 +280,11 @@ saved.
   template, category or `fresh`.
 - **An image a VM runs** is copied as it was last saved, and the answer says
   so. One saved while it was copied is refused, and nothing is kept.
+- **An image that prints Zinc's log** (`ZnLogEvent logToTranscript`) can be
+  copied and started after a save too. Zinc fails to print the end of a
+  connection that the image was saved with, and that error ended the image as it
+  opened. So the server PLexus starts does not log the end of connections. The
+  servers the image starts itself log as the image set them.
 - **In the copy**, before it is saved: the servers the image was saved
   running are stopped, so the copy never serves on its ports; a local
   directory or package cache in the directory copied is the copy's, and
