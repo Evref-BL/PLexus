@@ -61,7 +61,7 @@ describe("a look at the archives of templates", () => {
   it("says nothing of an archive whose server does not answer in time or at all, and does not wait longer", async () => {
     const { base } = await serve({ "/slow.zip": "silent", "/gone.zip": 404 });
     const startedAt = Date.now();
-    const urls = [`${base}/slow.zip`, `${base}/slow.zip`, "http://localhost:1/refused.zip", `${base}/gone.zip`];
+    const urls = [`${base}/slow.zip`, `${base}/slow.zip`, "https://localhost:1/refused.zip", `${base}/gone.zip`];
     expect(await lookAtArchives(urls.map((url) => ({ name: "Pharo 14.0", url })), 300)).toEqual([{}, {}, {}, { gone: true }]);
     expect(Date.now() - startedAt).toBeLessThan(3_000);
   });
