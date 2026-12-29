@@ -1,4 +1,4 @@
-/** The project's git checkout, as its files say it: nothing here runs git. */
+/** The project's git checkout, as its files say it: nothing here runs git, which `checkoutState.ts` does. */
 import fs from "node:fs";
 import path from "node:path";
 
@@ -118,7 +118,8 @@ export function checkoutPackages(root: string): string[] {
   }
 }
 
-function sourceDirectory(root: string): string {
+/** The directory of the checkout its packages are in, as its `.project` names it; empty for its root. */
+export function sourceDirectory(root: string): string {
   try {
     const project = fs.readFileSync(path.join(root, ".project"), "utf8");
     return /'srcDirectory'\s*:\s*'((?:[^']|'')*)'/.exec(project)?.[1]?.replaceAll("''", "'") ?? "";

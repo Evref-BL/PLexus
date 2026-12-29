@@ -11,6 +11,7 @@ import { defaultPharoMcpVersion } from "../config/pharoMcpVersion.js";
 import { listTools } from "../forward/index.js";
 import { forwardError, isForwardError } from "../forward/jsonRpc.js";
 import { endpointOf } from "../images/endpoint.js";
+import type { CheckoutGaps } from "../checkoutState.js";
 import type { CrashReport } from "../images/crashReport.js";
 import { crashEndedOn, type ImageEnd } from "../images/end.js";
 import type { StartResult } from "../images/start.js";
@@ -447,13 +448,14 @@ function firstLine(said: string): string {
  * What an image answered when asked to attach the project's checkout at
  * `root`: its first line and its warnings, or, `refused`, the first line as
  * the reason. Attached under its directory's name, `ownName` holds its
- * repository's and what the image answered to that one.
+ * repository's and what the image answered to that one. `gaps` is what of the
+ * checkout the image does not fit.
  */
 export function projectAttached(
   root: string,
   said: string,
   refused: boolean,
-  ownName?: { name: string; reason: string },
+  more: { ownName?: { name: string; reason: string }; gaps?: CheckoutGaps } = {},
 ): ToolAnswer {
   const [first = "", ...rest] = said.trim().split(/\r\n|\n|\r/).map((line) => line.trim());
   if (refused) {
@@ -462,7 +464,9 @@ export function projectAttached(
   return {
     summary: first,
     warnings: [
-      ...(ownName === undefined ? [] : [texts.attachedUnderDirectoryName(ownName.name, firstLine(ownName.reason))]),
+      ...(more.ownName === undefined ? [] : [texts.attachedUnderDirectoryName(more.ownName.name, firstLine(more.ownName.reason))]),
+      ...(more.gaps?.sparse === undefined ? [] : [texts.sparseCheckout(more.gaps.sparse)]),
+      ...(more.gaps?.otherCommit === undefined ? [] : [texts.otherCommit(more.gaps.otherCommit)]),
       ...rest.filter((line) => line.startsWith("Warning: ")).map((line) => line.slice("Warning: ".length)),
     ],
     fields: [],

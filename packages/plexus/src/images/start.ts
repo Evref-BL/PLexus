@@ -180,7 +180,7 @@ async function launchOnce(
   launching: { startedAt: number; timeoutMs: number; display: "headless" | "interactive"; mayStartAgain: boolean },
 ): Promise<WaitOutcome> {
   const { startedAt, timeoutMs, display, mayStartAgain } = launching;
-  for (const left of [files.endpoint, files.startStatus, files.processFailures, files.processFailuresTold]) {
+  for (const left of [files.endpoint, files.startStatus, files.commits, files.processFailures, files.processFailuresTold]) {
     // Tries again while another program holds the file, as Windows lets it.
     await fs.promises.rm(left, { force: true, maxRetries: 5 });
   }

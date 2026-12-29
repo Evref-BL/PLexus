@@ -324,6 +324,20 @@ describe("the start script", () => {
     expect([...order].sort((left, right) => left - right)).toEqual(order);
   });
 
+  it("writes the commits its projects were registered with, those with a clone first, before it says where it listens, and starts without them", () => {
+    const order = [
+      "mcp start.",
+      "{ [ :each | each location notNil ]. [ :each | each location isNil ] } do: [ :kind |",
+      "[ commits add: each workingCopy referenceCommit id asString ] on: Error do: [ :error | nil ]",
+      "(dir / 'commits') ensureDelete; writeStreamDo: [ :stream |",
+      "nextPutAll: each; cr ] ] ] ] on: Error do: [ :error | nil ].",
+      "temporary renameTo: endpoint basename",
+    ].map((part) => startScript.indexOf(part));
+
+    expect(order.every((index) => index >= 0)).toBe(true);
+    expect([...order].sort((left, right) => left - right)).toEqual(order);
+  });
+
   it("says in the endpoint file whether the server records through OpenTelemetry, and why not", () => {
     const order = [
       "Smalltalk globals at: #PLexusMCPServer put: mcp.",

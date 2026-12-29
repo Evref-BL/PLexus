@@ -48,6 +48,7 @@ describe("start", () => {
     fs.writeFileSync(path.join(plexus, "start-status.properties"), "status=failed\rmessage=last time\r");
     fs.writeFileSync(path.join(plexus, "endpoint.properties"), "port=1\r");
     fs.writeFileSync(path.join(plexus, "process-failures.json"), "{}");
+    fs.writeFileSync(path.join(plexus, "commits"), "last time\r");
 
     const started = await start(context, "dev");
 
@@ -73,6 +74,7 @@ describe("start", () => {
     expect(fs.existsSync(path.join(plexus, "launch.lock"))).toBe(false);
     expect(fs.existsSync(path.join(plexus, "start-status.properties"))).toBe(false);
     expect(fs.existsSync(path.join(plexus, "process-failures.json"))).toBe(false);
+    expect(fs.existsSync(path.join(plexus, "commits"))).toBe(false);
   });
 
   it("writes the start script that switches to OpenTelemetry when telemetry is on", async () => {

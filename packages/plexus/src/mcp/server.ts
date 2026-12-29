@@ -57,6 +57,7 @@ import type { CallEnd, SessionUse } from "../images/sessions.js";
 import { plexusVersion } from "../version.js";
 import { tellingFailures, withProcessFailures } from "./processFailures.js";
 import { checkoutHolding, repositoryName } from "../checkout.js";
+import { checkoutGaps } from "../checkoutState.js";
 import { calledSessionId, SessionUses, type SessionCall } from "./hostSession.js";
 import { imageCallBesideReleaseTools, imageCallBesideTools, imageCallTool, ToolChangeSubscriptions } from "./imageCall.js";
 import { Launches, settledWithin } from "./launches.js";
@@ -78,6 +79,7 @@ export type ImagesApi = Pick<Images, "templates" | "list" | "create" | "start" |
   callSent: (name: string) => CallSent;
   imageEnd: (name: string, sent: CallSent) => Promise<ImageEnd>;
   processFailures?: (name: string) => ProcessFailures | undefined;
+  commits?: (name: string) => string[];
   used: (name: string, use: SessionUse, call?: ImageCall) => void;
   callEnded: (name: string, id: string, call: ImageCall, end: CallEnd) => void;
   useEnded: (name: string, id: string) => void;
@@ -1230,17 +1232,25 @@ async function listImages(parts: ServerParts): Promise<Tool[][]> {
   return listed;
 }
 
-/**
- * Attaches the checkout holding the project to an image just created for
- * it, and says how it went: an attach the image refuses leaves the image as
- * it is. Nothing without a project, or for one outside any checkout.
- */
+/** The checkout holding the project; none without a project, or for one outside any checkout. */
 function projectCheckout(served: Served): string | undefined {
   const project = served.current?.project;
   return project === undefined ? undefined : checkoutHolding(project);
 }
 
-async function attachProject(parts: ServerParts, endpoint: Endpoint, mcp?: ImageMcp): Promise<answers.ToolAnswer | undefined> {
+/** What an image just made says of itself, which its attach needs: its MCP, and the commits it has its projects' code from. */
+interface NewImage {
+  mcp?: ImageMcp;
+  commits: readonly string[];
+}
+
+/**
+ * Attaches the checkout holding the project to an image just created for
+ * it, and says how it went: an attach the image refuses leaves the image as
+ * it is. It says too what of the checkout the image does not fit. Nothing
+ * without a checkout.
+ */
+async function attachProject(parts: ServerParts, endpoint: Endpoint, { mcp, commits }: NewImage): Promise<answers.ToolAnswer | undefined> {
   const root = projectCheckout(parts.served);
   if (root === undefined) {
     return undefined;
@@ -1260,10 +1270,13 @@ async function attachProject(parts: ServerParts, endpoint: Endpoint, mcp?: Image
       // The image may hold a repository of that name already, such as MCP's own.
       const second = await attach(directory);
       if (!second.refused) {
-        return answers.projectAttached(root, second.said, false, { name, reason: first.said });
+        return answers.projectAttached(root, second.said, false, {
+          ownName: { name, reason: first.said },
+          gaps: await checkoutGaps(root, commits),
+        });
       }
     }
-    return answers.projectAttached(root, first.said, first.refused);
+    return answers.projectAttached(root, first.said, first.refused, first.refused ? {} : { gaps: await checkoutGaps(root, commits) });
   } catch (error) {
     return answers.projectAttached(root, error instanceof Error ? error.message : String(error), true);
   }
@@ -1352,7 +1365,7 @@ async function answerCall(
       ...(parts.options.display === undefined ? {} : { display: parts.options.display }),
     }, parts.launches, {
       checkout: () => projectCheckout(parts.served),
-      attach: (endpoint, mcp) => attachProject(parts, endpoint, mcp),
+      attach: (endpoint, made) => attachProject(parts, endpoint, made),
     });
     const starts = name === "image_start" || (name === "image_create" && given.start !== false);
     if (starts || name === "image_stop" || (name === "image_delete" && args.scope === undefined)) {
@@ -1528,7 +1541,7 @@ function readSubscriptions(transport: StdioServerTransport, subscriptions: ToolC
 /** The checkout holding the project, if any, and its attach to an image just started. */
 interface ProjectCheckout {
   checkout: () => string | undefined;
-  attach: (endpoint: Endpoint, mcp?: ImageMcp) => Promise<answers.ToolAnswer | undefined>;
+  attach: (endpoint: Endpoint, made: NewImage) => Promise<answers.ToolAnswer | undefined>;
 }
 
 /** Runs an image tool whose arguments keep its schema, and says what it did. */
@@ -1643,7 +1656,11 @@ async function createImage(
     );
   }
   const both = answers.both(created, started.answer);
-  const attached = await project.attach(started.endpoint, result.mcp);
+  const attached = await project.attach(started.endpoint, {
+    ...(result.mcp === undefined ? {} : { mcp: result.mcp }),
+    // A copy may hold other code than its repositories say.
+    commits: args.from === undefined ? (images.commits?.(image) ?? []) : [],
+  });
   return attached === undefined ? both : answers.both(both, attached);
 }
 

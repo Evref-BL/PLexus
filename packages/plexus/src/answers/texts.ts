@@ -506,6 +506,27 @@ export function attachedUnderDirectoryName(name: string, reason: string): string
   return `The checkout is attached under its directory's name, as the image did not take ${name}: ${reason}`;
 }
 
+/** The project's checkout attached, though it is sparse: `missing` of its `packages` are not on disk. */
+export function sparseCheckout({ missing, packages }: { missing: readonly string[]; packages: number }): string {
+  return `The checkout is sparse: ${missing.length} of its ${plural(packages, "package")} ${missing.length === 1 ? "is" : "are"} not on disk, which nobody deleted: ${firstOf(missing)}.`;
+}
+
+/** The project's checkout attached to an image made with another commit of the project, where `packages` differ. */
+export function otherCommit(gap: { commit: string; checkoutOnly: number; imageOnly: number; packages: readonly string[] }): string {
+  const { checkoutOnly, imageOnly, packages } = gap;
+  const age = imageOnly === 0 ? "older than the checkout" : checkoutOnly === 0 ? "newer than the checkout" : "of another branch than the checkout";
+  const counts = [
+    ...(checkoutOnly === 0 ? [] : [`it lacks ${plural(checkoutOnly, "commit")} of the checkout`]),
+    ...(imageOnly === 0 ? [] : [`${checkoutOnly === 0 ? "it" : ""} has ${plural(imageOnly, "commit")} the checkout has not`.trim()]),
+  ];
+  return `The project's code in the image is ${age}: made with commit ${gap.commit.slice(0, 8)}, ${counts.join(" and ")}. So ${plural(packages.length, "package")} ${packages.length === 1 ? "differs" : "differ"} without a change made in the image: ${firstOf(packages)}.`;
+}
+
+/** The first names of a list that may be long, and how many more there are. */
+function firstOf(names: readonly string[], shown = 3): string {
+  return names.length <= shown + 1 ? andList(names) : `${names.slice(0, shown).join(", ")} and ${names.length - shown} more`;
+}
+
 /** A call to an image tool while the server knows no project, which the host did not name. */
 export function noProject(): string {
   return "This server does not know the project you work in: the host did not say. Call again with project, the absolute path of the directory you work in; later calls do not need it.";

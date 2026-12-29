@@ -475,6 +475,20 @@ const reportCrashes = `  Smalltalk os isWindows ifTrue: [
       on: Error
       do: [ :error | nil ] ].`;
 
+/**
+ * Writes the commits the image has the code of its projects from, for PLexus
+ * to compare a checkout with: Pharo registers each project it is built from
+ * with its commit, without a clone. One loaded since from a clone comes first.
+ */
+const tellCommits = `  [ (Smalltalk globals at: #IceRepository ifAbsent: [ nil ]) ifNotNil: [ :class |
+    | commits |
+    commits := OrderedCollection new.
+    { [ :each | each location notNil ]. [ :each | each location isNil ] } do: [ :kind |
+      (class registry select: kind) do: [ :each |
+        [ commits add: each workingCopy referenceCommit id asString ] on: Error do: [ :error | nil ] ] ].
+    (dir / 'commits') ensureDelete; writeStreamDo: [ :stream |
+      commits do: [ :each | stream nextPutAll: each; cr ] ] ] ] on: Error do: [ :error | nil ].`;
+
 /** How many times the log takes a same error of a process in one run of an image, and how many it takes in all. */
 const [sameLogged, allLogged] = [3, 50];
 /** How many different failures wait to be told in an answer. The others are only counted. */
@@ -657,6 +671,9 @@ const outliveErrors = `  run := Smalltalk session.
  * fails to switch leaves it so too. The file says whether the server records
  * through OpenTelemetry (`telemetry=on`), and when not, why
  * (`telemetry.reason`, `telemetry.detail`): see `TelemetryOffReason`.
+ *
+ * The commits of the image's projects are written before it says where it
+ * listens, see `tellCommits`.
  */
 export function startScript(options: { telemetry?: boolean; localLink?: string } = {}): string {
   const observability = options.telemetry
@@ -721,6 +738,7 @@ ${observability}  mcp port: 0.
         telemetry ifNotNil: [ :reason | stream nextPutAll: 'telemetry.reason='; nextPutAll: reason; cr ].
         failure ifNotNil: [ :text |
           stream nextPutAll: 'telemetry.detail='; nextPutAll: (text first: (text size min: ${detailLength})); cr ] ] ].
+${tellCommits}
 ${outliveErrors}
   endpoint ensureDelete.
   temporary renameTo: endpoint basename ]

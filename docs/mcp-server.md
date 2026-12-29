@@ -121,6 +121,20 @@ worktrees of one project apart. When the image has a repository of that name
 already, the checkout is attached under the name of its directory, and the
 answer says why.
 
+A checkout and a new image can differ though nobody changed either. The
+answer has a warning for each case, and none when they fit:
+
+- The checkout is sparse, so some of its packages are not on disk. The
+  warning counts them.
+- The image was made with another commit of the project, an older one in most
+  cases. Pharo registers the commit of each project it is built from. PLexus
+  looks for these commits in the clone, and compares the one it finds with the
+  checkout's. The warning says which is older, and which packages differ. It
+  is not given for a copy of another image, which may hold other code than its
+  repositories say, nor when the clone does not have the commit.
+
+PLexus reads both with `git`, fetches nothing, and says nothing without it.
+
 `image_create` and `image_start` start an image headless unless given
 `display: interactive`, which opens its window. A server whose environment
 sets `PLEXUS_DISPLAY=interactive` opens it unless given `display: headless`,

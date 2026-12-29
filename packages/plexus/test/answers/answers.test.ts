@@ -10,6 +10,7 @@ import {
   image,
   list,
   olderMcp,
+  projectAttached,
   render,
   started,
   stopped,
@@ -118,6 +119,38 @@ describe("the facts of an image", () => {
     expect(olderMcp(row("new", { mcp: pinned }))).toBeUndefined();
     expect(olderMcp(row("mine", { mcp: { source: "script", script: "/abs/MCP.st" } }))).toBeUndefined();
     expect(olderMcp(row("unknown"))).toBeUndefined();
+  });
+});
+
+describe("the project's checkout attached to a new image", () => {
+  const said = "Attached repository Project at /work/task, on branch task.\nWarning: Core is also registered in repository other.";
+  const warnings = (gaps?: Parameters<typeof projectAttached>[3]) => projectAttached("/work/task", said, false, gaps).warnings;
+  const commit = "59dfff011a175f1526c03b78d0674035bb68de6b";
+
+  it("adds nothing to what the image answered when they fit", () => {
+    expect(warnings()).toEqual(["Core is also registered in repository other."]);
+    expect(warnings({ gaps: {} })).toEqual(warnings());
+  });
+
+  it("says which packages a sparse checkout leaves off the disk, the first of them when they are many", () => {
+    const sparse = (missing: string[]) => warnings({ gaps: { sparse: { missing, packages: 9 } } })[0];
+    expect(sparse(["A"])).toBe("The checkout is sparse: 1 of its 9 packages is not on disk, which nobody deleted: A.");
+    expect(sparse(["A", "B", "C", "D"])).toBe("The checkout is sparse: 4 of its 9 packages are not on disk, which nobody deleted: A, B, C, and D.");
+    expect(sparse(["A", "B", "C", "D", "E"])).toBe("The checkout is sparse: 5 of its 9 packages are not on disk, which nobody deleted: A, B, C and 2 more.");
+  });
+
+  it("says that the image was made with another commit of the project, and what differs", () => {
+    const other = (checkoutOnly: number, imageOnly: number, packages: string[]) =>
+      warnings({ gaps: { otherCommit: { commit, checkoutOnly, imageOnly, packages } } })[0];
+    expect(other(10, 0, ["A", "B"])).toBe(
+      "The project's code in the image is older than the checkout: made with commit 59dfff01, it lacks 10 commits of the checkout. So 2 packages differ without a change made in the image: A and B.",
+    );
+    expect(other(0, 1, ["A"])).toBe(
+      "The project's code in the image is newer than the checkout: made with commit 59dfff01, it has 1 commit the checkout has not. So 1 package differs without a change made in the image: A.",
+    );
+    expect(other(2, 3, ["A"])).toBe(
+      "The project's code in the image is of another branch than the checkout: made with commit 59dfff01, it lacks 2 commits of the checkout and has 3 commits the checkout has not. So 1 package differs without a change made in the image: A.",
+    );
   });
 });
 

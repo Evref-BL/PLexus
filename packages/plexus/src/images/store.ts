@@ -25,6 +25,7 @@ export interface ImageFiles {
   endpoint: string;
   startScript: string;
   startStatus: string;
+  commits: string;
   processFailures: string;
   processFailuresTold: string;
   launchLock: string;
@@ -86,6 +87,7 @@ export function filesOfDirectory(
     endpoint: path.join(plexusDir, "endpoint.properties"),
     startScript: path.join(plexusDir, "start.st"),
     startStatus: path.join(plexusDir, "start-status.properties"),
+    commits: path.join(plexusDir, "commits"),
     processFailures: path.join(plexusDir, "process-failures.json"),
     processFailuresTold: path.join(plexusDir, "process-failures-told.json"),
     launchLock: path.join(plexusDir, "launch.lock"),
@@ -142,6 +144,15 @@ export function readProperties(file: string): Record<string, string> | undefined
     return undefined;
   }
   return parseProperties(text);
+}
+
+/** The commit ids the start script wrote, one a line; none when it wrote no file. */
+export function commitsOf(files: ImageFiles): string[] {
+  try {
+    return fs.readFileSync(files.commits, "utf8").split(/\r\n|\n|\r/).filter((line) => /^[0-9a-f]{40,64}$/.test(line));
+  } catch {
+    return [];
+  }
 }
 
 function writeProperties(file: string, properties: Record<string, string>): void {
