@@ -48,6 +48,15 @@ function snapshot(dir: string): Record<string, string> {
   return files;
 }
 
+/** Links to a file: a hard link where Windows keeps symbolic links to files for administrators. Links to directories are junctions there. */
+function linkFile(target: string, link: string): void {
+  try {
+    fs.symlinkSync(target, link);
+  } catch {
+    fs.linkSync(target, link);
+  }
+}
+
 function listing(dir: string): string[] {
   try {
     return fs.readdirSync(dir).sort();
@@ -275,7 +284,7 @@ describe("create from another image", () => {
     fs.writeFileSync(path.join(building, "plexus", "building"), "{}");
     fs.writeFileSync(path.join(home, "stray.image"), "image");
     const homeLink = path.join(elsewhere, "home-link");
-    fs.symlinkSync(home, homeLink);
+    fs.symlinkSync(home, homeLink, "junction");
     const writeVersion = /Writing it into a pharo\.version file beside it, as 130 for Pharo 13, lets it be copied\.$/;
 
     const refusals: Array<[string, string, RegExp]> = [
@@ -308,9 +317,9 @@ describe("create from another image", () => {
     fs.writeFileSync(path.join(outside, "notes.txt"), "the user's");
     fs.mkdirSync(path.join(outside, "shared"));
     fs.writeFileSync(path.join(outside, "shared", "data.txt"), "the user's");
-    fs.symlinkSync(path.join(outside, "notes.txt"), path.join(source, "notes.txt"));
-    fs.symlinkSync(path.join(outside, "shared"), path.join(source, "shared"));
-    fs.symlinkSync(path.join(outside, "gone"), path.join(source, "dangling"));
+    linkFile(path.join(outside, "notes.txt"), path.join(source, "notes.txt"));
+    fs.symlinkSync(path.join(outside, "shared"), path.join(source, "shared"), "junction");
+    fs.symlinkSync(path.join(outside, "gone"), path.join(source, "dangling"), "junction");
     const before = snapshot(source);
 
     await create(context, "work", { from: source });
@@ -331,7 +340,7 @@ describe("create from another image", () => {
     preparing(launcher, "mcp.loaded=false\r");
     const source = launcherImage();
     const link = path.join(tempHome(), "Work");
-    fs.symlinkSync(source, link);
+    fs.symlinkSync(source, link, "junction");
     const ways: Array<[string, string]> = [[link, path.join(link, "Work.image")]];
     if (process.platform !== "win32") {
       vi.stubEnv("HOME", path.dirname(source));
