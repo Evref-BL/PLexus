@@ -36,13 +36,14 @@ export type PrepareSource =
       /** The copy's own link, for what the script clones. */
       localLink?: string;
       /**
-       * A checkout attached once started, by the repository name it takes and
-       * the packages it holds: a repository the image has of that name is
-       * forgotten, as the attach takes its place, and one holding one of those
-       * packages under another name is kept with no location; the clone of
-       * either is deleted if the copy holds it.
+       * A checkout attached once started, by the repository name it takes,
+       * its place and the packages it holds: a repository the image has of
+       * that name, or at that place, is forgotten, as the attach takes its
+       * place, and one holding one of those packages under another name is
+       * kept with no location; the clone of either is deleted if the copy
+       * holds it.
        */
-      attaches?: { name: string; packages: readonly string[] };
+      attaches?: { name: string; location: string; packages: readonly string[] };
     };
 
 function smalltalkString(value: string): string {
@@ -188,8 +189,8 @@ ${failureWriter("status", "      ")}
  *   clone the user's images share or one with no clone on this machine, and
  *   the status counts them (`repositories.elsewhere`, `repositories.missing`);
  * - of the checkout `attaches` names, attached once started, a repository
- *   of its name is forgotten, as the attach takes its place, and one holding
- *   one of its packages is kept with no location; their clone is named for
+ *   of its name or at its place is forgotten, as the attach takes its place,
+ *   and one holding one of its packages is kept with no location; their clone is named for
  *   PLexus to delete when the copy holds it;
  * - the repositories not in the copy are set aside while the pinned MCP
  *   loads, and put back after, in their order;
@@ -224,7 +225,8 @@ function copyScript(source: Extract<PrepareSource, { kind: "copy" }>): string {
           `    packages := #( ${source.attaches.packages.map(smalltalkString).join(" ")} ).`,
           `    class registry copy do: [ :each |`,
           `      | named |`,
-          `      named := each name = ${smalltalkString(source.attaches.name)}.`,
+          `      named := each name = ${smalltalkString(source.attaches.name)}`,
+          `        or: [ (placeOf value: each) = ${smalltalkPath(source.attaches.location)} asFileReference ].`,
           `      (named or: [`,
           `        ([ each workingCopy packageNames ] on: Error do: [ :error | #() ])`,
           `          anySatisfy: [ :package | packages includes: package asString ] ]) ifTrue: [`,

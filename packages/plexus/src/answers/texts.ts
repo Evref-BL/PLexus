@@ -496,6 +496,11 @@ export function projectNotAttached(root: string, reason: string): string {
   return `It did not attach this project's checkout, ${root}: ${reason}`;
 }
 
+/** The project's checkout attached under its directory's name, as the image refused its repository's `name` for `reason`. */
+export function attachedUnderDirectoryName(name: string, reason: string): string {
+  return `The checkout is attached under its directory's name, as the image did not take ${name}: ${reason}`;
+}
+
 /** A call to an image tool while the server knows no project, which the host did not name. */
 export function noProject(): string {
   return "This server does not know the project you work in: the host did not say. Call again with project, the absolute path of the directory you work in; later calls do not need it.";

@@ -56,7 +56,7 @@ import type { ProcessFailures } from "../images/processFailures.js";
 import type { CallEnd, SessionUse } from "../images/sessions.js";
 import { plexusVersion } from "../version.js";
 import { tellingFailures, withProcessFailures } from "./processFailures.js";
-import { checkoutHolding } from "./checkout.js";
+import { checkoutHolding, repositoryName } from "../checkout.js";
 import { calledSessionId, SessionUses, type SessionCall } from "./hostSession.js";
 import { imageCallBesideReleaseTools, imageCallBesideTools, imageCallTool, ToolChangeSubscriptions } from "./imageCall.js";
 import { Launches, settledWithin } from "./launches.js";
@@ -1247,11 +1247,23 @@ async function attachProject(parts: ServerParts, endpoint: Endpoint, mcp?: Image
   }
   // MCP before 4.0.0, which says no version and a copy may keep, takes the repository's name as name.
   const named = mcp?.source === "image" && mcp.version === undefined ? "name" : "repository";
-  const args = { [named]: checkoutRepository(root), location: root };
-  try {
-    const result = await parts.callToolOn(endpoint, "repository_attach", args, forHost(parts.host));
+  const attach = async (name: string) => {
+    const result = await parts.callToolOn(endpoint, "repository_attach", { [named]: name, location: root }, forHost(parts.host));
     const said = result.content.map((each) => (each.type === "text" ? each.text : "")).join("\n");
-    return answers.projectAttached(root, said, result.isError === true);
+    return { said, refused: result.isError === true };
+  };
+  const name = repositoryName(root);
+  const directory = path.basename(root);
+  try {
+    const first = await attach(name);
+    if (first.refused && directory !== name) {
+      // The image may hold a repository of that name already, such as MCP's own.
+      const second = await attach(directory);
+      if (!second.refused) {
+        return answers.projectAttached(root, second.said, false, { name, reason: first.said });
+      }
+    }
+    return answers.projectAttached(root, first.said, first.refused);
   } catch (error) {
     return answers.projectAttached(root, error instanceof Error ? error.message : String(error), true);
   }
@@ -1517,11 +1529,6 @@ function readSubscriptions(transport: StdioServerTransport, subscriptions: ToolC
 interface ProjectCheckout {
   checkout: () => string | undefined;
   attach: (endpoint: Endpoint, mcp?: ImageMcp) => Promise<answers.ToolAnswer | undefined>;
-}
-
-/** The repository name a checkout is attached under: Iceberg names a clone after its directory, and so does a user. */
-function checkoutRepository(root: string): string {
-  return path.basename(root);
 }
 
 /** Runs an image tool whose arguments keep its schema, and says what it did. */

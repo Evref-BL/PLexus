@@ -1204,13 +1204,45 @@ describe("plexus mcp", () => {
       { repository: "hello-world", location: checkout },
     ]);
 
-    // A linked worktree's .git is a file.
-    const worktree = path.join(temporary, "hello-world-task");
+    fs.rmSync(temporary, { recursive: true, force: true });
+  });
+
+  it("attaches a linked worktree under its repository's name, and under its directory's when the image has a repository of that name", async () => {
+    const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "plexus-project-"));
+    const git = path.join(temporary, "hello-world", ".git", "worktrees", "a-task");
+    const worktree = path.join(temporary, "a-task");
+    fs.mkdirSync(git, { recursive: true });
+    fs.writeFileSync(path.join(git, "commondir"), "../..\n");
     fs.mkdirSync(worktree);
-    fs.writeFileSync(path.join(worktree, ".git"), `gitdir: ${checkout}/.git/worktrees/hello-world-task\n`);
-    const inWorktree = await connect(new FakeImages(), {}, attached, { project: worktree });
-    await inWorktree.call("image_create", { image: "task" });
-    expect(inWorktree.forwarded.map(({ args }) => args)).toEqual([{ repository: "hello-world-task", location: worktree }]);
+    fs.writeFileSync(path.join(worktree, ".git"), `gitdir: ${git}\n`);
+    const answering = (refuses: Record<string, string>): NonNullable<PlexusMcpServerOptions["callTool"]> => async (_endpoint, _name, args) => {
+      const refusal = refuses[String(args.repository)];
+      return refusal === undefined
+        ? { content: [{ type: "text", text: `Attached repository ${String(args.repository)} at ${String(args.location)}, on branch task.\nWarning: It has no packages.` }] }
+        : { content: [{ type: "text", text: `${refusal}\nMore on it.` }], isError: true };
+    };
+    const start = "Created image dev from Pharo 14.0 - 64bit (stable). Started image dev.";
+
+    const own = await connect(new FakeImages(), {}, answering({}), { project: worktree });
+    expect(textOf(await own.call("image_create", { image: "dev" }))).toBe(
+      `${start} Attached repository hello-world at ${worktree}, on branch task.\nWarning: It has no packages.`,
+    );
+    expect(own.forwarded.map(({ args }) => args)).toEqual([{ repository: "hello-world", location: worktree }]);
+
+    const taken = await connect(new FakeImages(), {}, answering({ "hello-world": "That name is registered." }), { project: worktree });
+    expect(textOf(await taken.call("image_create", { image: "dev" }))).toBe(
+      [
+        `${start} Attached repository a-task at ${worktree}, on branch task.`,
+        "Warning: The checkout is attached under its directory's name, as the image did not take hello-world: That name is registered.",
+        "Warning: It has no packages.",
+      ].join("\n"),
+    );
+
+    const neither = await connect(new FakeImages(), {}, answering({ "hello-world": "That place is registered.", "a-task": "Again." }), { project: worktree });
+    expect(textOf(await neither.call("image_create", { image: "dev" }))).toBe(
+      `${start} It did not attach this project's checkout, ${worktree}: That place is registered.`,
+    );
+    expect(neither.forwarded).toHaveLength(2);
     fs.rmSync(temporary, { recursive: true, force: true });
   });
 

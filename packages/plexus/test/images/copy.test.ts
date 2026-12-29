@@ -125,16 +125,19 @@ describe("create from another image", () => {
     }
     fs.mkdirSync(path.join(checkout, "src", "resources"));
     fs.writeFileSync(path.join(checkout, ".project"), "{\n\t'srcDirectory' : 'src'\n}");
+    fs.mkdirSync(path.join(checkout, ".git"));
+    fs.writeFileSync(path.join(checkout, ".git", "config"), '[remote "origin"]\n\turl = https://example.org/owner/TheProject.git\n');
 
     await create(context, "work", { from: source, attaches: checkout });
 
     expect(prepared.script()).toContain(`sources := { '${source.replace(/\\/g, "/")}' asFileReference`);
     expect(prepared.script()).toContain(`'${fs.realpathSync.native(source).replace(/\\/g, "/")}' asFileReference }`);
-    expect(prepared.script()).toContain("each name = 'my-project'");
+    expect(prepared.script()).toContain("each name = 'TheProject'");
+    expect(prepared.script()).toContain(`(placeOf value: each) = '${checkout.replace(/\\/g, "/")}' asFileReference`);
     expect(prepared.script()).toContain("packages := #( 'My-Core' 'My-Tests' ).");
   });
 
-  it("names a checkout without .project by its directory, with the packages at its root", async () => {
+  it("names a checkout that git and .project say nothing of by its directory, with the packages at its root", async () => {
     const { launcher, context } = setup();
     const prepared = preparing(launcher, "mcp.loaded=false\r");
     const checkout = path.join(tempHome(), "bare");

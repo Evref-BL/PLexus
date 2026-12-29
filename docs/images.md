@@ -276,8 +276,8 @@ saved.
   clone other images may use too, or a location with no clone on this
   machine, such as a CI's, which Iceberg can repair and scripts bind. The
   answer says how many point outside the copy. Of the checkout
-  `image_create` attaches, a repository of its directory's name is
-  forgotten, as the attach takes its place, and one holding one of its
+  `image_create` attaches, a repository of its repository's name, or
+  one at its place, is forgotten, as the attach takes its place, and one holding one of its
   packages under another name loses its location. While the pinned MCP
   loads, the repositories not in the copy are set aside, so that the load
   never checks code out in their clones nor forgets one with no clone,
