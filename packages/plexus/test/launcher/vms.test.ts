@@ -68,6 +68,9 @@ describe("the VM an image needs", () => {
     );
     expect(imageVmId(image({ template: { name: "Moose Suite 13 (stable)" } }))).toBe("130-x64");
     expect(imageVmId(image({ template: { name: "Pharo 12.0 - 64bit" } }))).toBe("120-x64");
+    const moose = "https://github.com/moosetechnology/Moose/releases/download";
+    expect(imageVmId(image({ template: { name: "Moose Suite 8.0", url: `${moose}/v8.x.x/Moose8-old-stable-Pharo64-8.0.zip` } }))).toBe("80-x64");
+    expect(imageVmId(image({ template: { name: "Moose Suite 13 (stable) - Pharo 14", url: `${moose}/v13.x.x/Moose13-stable-Pharo64-14.zip` } }))).toBe("140-x64");
   });
 
   it("is none for a 32-bit image, or one nothing dates", () => {

@@ -208,7 +208,7 @@ function runWaited(
       } else if (exitCode !== 0) {
         settle({
           ...failed(exitCode === null ? `The VM was stopped by ${signal}.` : `The VM exited with code ${exitCode}.`),
-          launch,
+          launch: { ...launch, ...(exitCode === null ? {} : { exitCode }) },
         });
       } else {
         settle({ ok: true, launch });

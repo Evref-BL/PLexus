@@ -22,6 +22,46 @@ describe("templates", () => {
     expect(launcher.called("catalog")).toEqual([{ refresh: true }]);
   });
 
+  it("leaves out what PLexus does not run and what is not there, and looks at the archives of the others only", async () => {
+    const home = tempHome();
+    const launcher = new FakeLauncher(home);
+    const old = ["Pharo 10.0 - 32bit", "Pharo 8.0 - 64bit", "Pharo 6.1 - 64bit", "Pharo 5.0"];
+    const others = ["Pharo 9.0 - 64bit", "Pharo 10.0 - 64bit", "Course", "Spec Pharo 14 (development)", "Moose Suite 8.0", "Moose Suite 9.0"];
+    launcher.templatesByCategory = { Deprecated: [...old, ...others], Courses: ["Course"] };
+    launcher.archives = {
+      "Spec Pharo 14 (development)": { gone: true },
+      "Moose Suite 8.0": { version: "80" },
+      "Moose Suite 9.0": { version: "100" },
+    };
+
+    expect(await templates(testContext(home, launcher))).toEqual([
+      { name: "Pharo 9.0 - 64bit", category: "Deprecated" },
+      { name: "Pharo 10.0 - 64bit", category: "Deprecated" },
+      { name: "Course", category: "Deprecated", ambiguous: true },
+      { name: "Moose Suite 9.0", category: "Deprecated" },
+      { name: "Course", category: "Courses", ambiguous: true },
+    ]);
+    expect(launcher.called("templateArchives")).toEqual([[...others, "Course"]]);
+  });
+
+  it("refuses a create from a Pharo that PLexus does not run, saying why, and looks at no archive for a create", async () => {
+    const home = tempHome();
+    const launcher = new FakeLauncher(home);
+    launcher.templatesByCategory = { Deprecated: ["Pharo 8.0 - 64bit", "Pharo 10.0 - 32bit", "Pharo 10.0 - 64bit"] };
+    const context = testContext(home, launcher);
+    const tooOld =
+      "No image can be made from template Pharo 8.0 - 64bit: it is Pharo 8.0, and MCP loads on Pharo 9 and later. image_templates lists the templates there are.";
+
+    await expect(resolveTemplate(context, "8")).rejects.toMatchObject({ code: "invalid-arguments", message: tooOld });
+    await expect(resolveTemplate(context, "Pharo 8.0 - 64bit", "Deprecated")).rejects.toMatchObject({ code: "invalid-arguments", message: tooOld });
+    await expect(resolveTemplate(context, "Pharo 10.0 - 32bit")).rejects.toMatchObject({
+      message:
+        "No image can be made from template Pharo 10.0 - 32bit: it is a 32-bit image, which PLexus does not run. image_templates lists the templates there are.",
+    });
+    expect(await resolveTemplate(context, "10")).toEqual({ name: "Pharo 10.0 - 64bit", category: "Deprecated" });
+    expect(launcher.called("templateArchives")).toEqual([]);
+  });
+
   it("says why it could not read the catalog", async () => {
     const home = tempHome();
     const launcher = new FakeLauncher(home);

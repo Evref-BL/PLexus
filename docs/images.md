@@ -73,7 +73,8 @@ and `Moose Suite <major>[.<minor>][ (<label>)]`:
 A variant such as `Moose Suite 13 (stable) - Pharo 14`, and every other
 template, is found by its name only, which may leave out the label in
 parentheses or have another, when a single template has the rest of the name.
-A 32-bit template is found only when its name says `32bit`. When several fit,
+A 32-bit template is found only when its name says `32bit`, and is then
+refused. When several fit,
 Pharo comes before Moose and Moose before the others. A name in several
 categories is taken from the category given, else from `Official
 distributions`, then `Deprecated distributions`; otherwise a name given whole
@@ -81,6 +82,19 @@ is refused as ambiguous, and a version or a label takes the first category
 listing it. A template given with its category is taken as it is, without
 reading the catalog, so a create from a base already built needs no
 network.
+
+A list of templates leaves out those that cannot work:
+
+- one made with a Pharo older than 9, on which MCP does not load, or with 32
+  bits. The name or the URL of most templates says it. For the others, the
+  list reads the end of the archive, which names the files in it, when its
+  server gives a part of a file;
+- one whose archive is not there: its server answers 404 or 410.
+
+It asks all the servers at once, and waits one second at most. A template
+whose server did not answer by then is listed. A create asks nothing of these
+servers before its download. It refuses a template whose name or URL says a
+Pharo that PLexus does not run.
 
 ## Where templates and VMs come from
 
@@ -233,7 +247,8 @@ the same one. The VM then uses the socket of the earlier run that the image was
 saved with, and reads memory that is not its own.
 
 This happens before the start script runs, and the image file is only read, so
-PLexus starts the image again. The next run gets another number.
+PLexus starts the image again. The next run gets another number. A copy of such
+an image can crash the same way when it is prepared, and is started again too.
 
 On macOS and Linux, PLexus says that the VM crashed and does not start the
 image again: nothing shows that it would help there.
@@ -265,6 +280,11 @@ saved.
   template, category or `fresh`.
 - **An image a VM runs** is copied as it was last saved, and the answer says
   so. One saved while it was copied is refused, and nothing is kept.
+- **An image that prints Zinc's log** (`ZnLogEvent logToTranscript`) can be
+  copied and started after a save too. Zinc fails to print the end of a
+  connection that the image was saved with, and that error ended the image as it
+  opened. So the server PLexus starts does not log the end of connections. The
+  servers the image starts itself log as the image set them.
 - **In the copy**, before it is saved: the servers the image was saved
   running are stopped, so the copy never serves on its ports; a local
   directory or package cache in the directory copied is the copy's, and
@@ -276,8 +296,8 @@ saved.
   clone other images may use too, or a location with no clone on this
   machine, such as a CI's, which Iceberg can repair and scripts bind. The
   answer says how many point outside the copy. Of the checkout
-  `image_create` attaches, a repository of its directory's name is
-  forgotten, as the attach takes its place, and one holding one of its
+  `image_create` attaches, a repository of its repository's name, or
+  one at its place, is forgotten, as the attach takes its place, and one holding one of its
   packages under another name loses its location. While the pinned MCP
   loads, the repositories not in the copy are set aside, so that the load
   never checks code out in their clones nor forgets one with no clone,

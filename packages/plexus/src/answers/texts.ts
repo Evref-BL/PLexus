@@ -94,8 +94,8 @@ export function startedAgain(): string {
 }
 
 /** Said of a start, whatever came of it, whose first VMs crashed before they did anything of PLexus's. */
-export function vmCrashedAtStart(crashes: number): string {
-  return `Its VM crashed ${crashes === 1 ? "once" : `${crashes} times`} before it reached PLexus's start script, and the image was started again${crashes === 1 ? "" : " each time"}.`;
+export function vmCrashedAtStart(crashes: number, script: "start script" | "script" = "start script"): string {
+  return `Its VM crashed ${crashes === 1 ? "once" : `${crashes} times`} before it reached PLexus's ${script}, and the image was started again${crashes === 1 ? "" : " each time"}.`;
 }
 
 /** The VM of a start ended before its server answered; `known` are the sentences that say what is known of its end. */
@@ -143,6 +143,11 @@ export function unfinished(names: readonly string[]): string {
 
 export function unknownTemplate(template: string): string {
   return `There is no template named ${template}. image_templates lists the templates there are.`;
+}
+
+/** A template of the catalog PLexus makes no image from, for `reason`. */
+export function cannotUseTemplate(template: string, reason: string): string {
+  return `No image can be made from template ${template}: ${reason}. image_templates lists the templates there are.`;
 }
 
 export function noStableTemplate(): string {
@@ -494,6 +499,32 @@ export function olderBuild(name: string, template: string | undefined, reason: s
 /** A create whose image did not take the project's checkout at `root`, for `reason`. */
 export function projectNotAttached(root: string, reason: string): string {
   return `It did not attach this project's checkout, ${root}: ${reason}`;
+}
+
+/** The project's checkout attached under its directory's name, as the image refused its repository's `name` for `reason`. */
+export function attachedUnderDirectoryName(name: string, reason: string): string {
+  return `The checkout is attached under its directory's name, as the image did not take ${name}: ${reason}`;
+}
+
+/** The project's checkout attached, though it is sparse: `missing` of its `packages` are not on disk. */
+export function sparseCheckout({ missing, packages }: { missing: readonly string[]; packages: number }): string {
+  return `The checkout is sparse: ${missing.length} of its ${plural(packages, "package")} ${missing.length === 1 ? "is" : "are"} not on disk, which nobody deleted: ${firstOf(missing)}.`;
+}
+
+/** The project's checkout attached to an image made with another commit of the project, where `packages` differ. */
+export function otherCommit(gap: { commit: string; checkoutOnly: number; imageOnly: number; packages: readonly string[] }): string {
+  const { checkoutOnly, imageOnly, packages } = gap;
+  const age = imageOnly === 0 ? "older than the checkout" : checkoutOnly === 0 ? "newer than the checkout" : "of another branch than the checkout";
+  const counts = [
+    ...(checkoutOnly === 0 ? [] : [`it lacks ${plural(checkoutOnly, "commit")} of the checkout`]),
+    ...(imageOnly === 0 ? [] : [`${checkoutOnly === 0 ? "it" : ""} has ${plural(imageOnly, "commit")} the checkout has not`.trim()]),
+  ];
+  return `The project's code in the image is ${age}: made with commit ${gap.commit.slice(0, 8)}, ${counts.join(" and ")}. So ${plural(packages.length, "package")} ${packages.length === 1 ? "differs" : "differ"} without a change made in the image: ${firstOf(packages)}.`;
+}
+
+/** The first names of a list that may be long, and how many more there are. */
+function firstOf(names: readonly string[], shown = 3): string {
+  return names.length <= shown + 1 ? andList(names) : `${names.slice(0, shown).join(", ")} and ${names.length - shown} more`;
 }
 
 /** A call to an image tool while the server knows no project, which the host did not name. */

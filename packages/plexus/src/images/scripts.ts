@@ -36,13 +36,14 @@ export type PrepareSource =
       /** The copy's own link, for what the script clones. */
       localLink?: string;
       /**
-       * A checkout attached once started, by the repository name it takes and
-       * the packages it holds: a repository the image has of that name is
-       * forgotten, as the attach takes its place, and one holding one of those
-       * packages under another name is kept with no location; the clone of
-       * either is deleted if the copy holds it.
+       * A checkout attached once started, by the repository name it takes,
+       * its place and the packages it holds: a repository the image has of
+       * that name, or at that place, is forgotten, as the attach takes its
+       * place, and one holding one of those packages under another name is
+       * kept with no location; the clone of either is deleted if the copy
+       * holds it.
        */
-      attaches?: { name: string; packages: readonly string[] };
+      attaches?: { name: string; location: string; packages: readonly string[] };
     };
 
 function smalltalkString(value: string): string {
@@ -174,7 +175,8 @@ ${failureWriter("status", "      ")}
 }
 
 /**
- * Make a copy of another image the copy's own, save it and quit:
+ * Make a copy of another image the copy's own, save it and quit. Its status
+ * file says first that the script was reached, as a start's does:
  *
  * - the servers the image was saved running are stopped, so that the copy,
  *   saved with none, never serves on the ports of the image copied;
@@ -188,8 +190,8 @@ ${failureWriter("status", "      ")}
  *   clone the user's images share or one with no clone on this machine, and
  *   the status counts them (`repositories.elsewhere`, `repositories.missing`);
  * - of the checkout `attaches` names, attached once started, a repository
- *   of its name is forgotten, as the attach takes its place, and one holding
- *   one of its packages is kept with no location; their clone is named for
+ *   of its name or at its place is forgotten, as the attach takes its place,
+ *   and one holding one of its packages is kept with no location; their clone is named for
  *   PLexus to delete when the copy holds it;
  * - the repositories not in the copy are set aside while the pinned MCP
  *   loads, and put back after, in their order;
@@ -224,7 +226,8 @@ function copyScript(source: Extract<PrepareSource, { kind: "copy" }>): string {
           `    packages := #( ${source.attaches.packages.map(smalltalkString).join(" ")} ).`,
           `    class registry copy do: [ :each |`,
           `      | named |`,
-          `      named := each name = ${smalltalkString(source.attaches.name)}.`,
+          `      named := each name = ${smalltalkString(source.attaches.name)}`,
+          `        or: [ (placeOf value: each) = ${smalltalkPath(source.attaches.location)} asFileReference ].`,
           `      (named or: [`,
           `        ([ each workingCopy packageNames ] on: Error do: [ :error | #() ])`,
           `          anySatisfy: [ :package | packages includes: package asString ] ]) ifTrue: [`,
@@ -254,6 +257,8 @@ inside := [ :location | location = here or: [ (here contains: location) or: [ ow
 elsewhere := 0.
 missing := 0.
 [
+  status ensureDelete.
+  status writeStreamDo: [ :stream | stream nextPutAll: 'status=reached'; cr ].
   (Smalltalk globals at: #ZnServer ifAbsent: [ nil ]) ifNotNil: [ :class |
     (class respondsTo: #managedServers) ifTrue: [
       class managedServers copy do: [ :each | [ each stop ] on: Error do: [ :error | nil ] ] ] ].
@@ -473,6 +478,33 @@ const reportCrashes = `  Smalltalk os isWindows ifTrue: [
       on: Error
       do: [ :error | nil ] ].`;
 
+/**
+ * Has the server of the MCP just started log no connection, only what Zinc
+ * logs at level 2: its start, its stop and the requests. Zinc logs a
+ * connection closed at level 3, and fails to print it when the socket is dead
+ * and has no address. An image saved while a host was connected closes such
+ * connections as it opens. If it prints Zinc's log, that failure ended it
+ * before it ran any script, so neither it nor a copy of it could start.
+ */
+const quietConnections = `[ :served |
+    [ (Smalltalk globals at: #ZnServer) managedServers do: [ :each |
+        each port = served port ifTrue: [ each logLevel: 2 ] ] ]
+      on: Error do: [ :error | nil ] ]`;
+
+/**
+ * Writes the commits the image has the code of its projects from, for PLexus
+ * to compare a checkout with: Pharo registers each project it is built from
+ * with its commit, without a clone. One loaded since from a clone comes first.
+ */
+const tellCommits = `  [ (Smalltalk globals at: #IceRepository ifAbsent: [ nil ]) ifNotNil: [ :class |
+    | commits |
+    commits := OrderedCollection new.
+    { [ :each | each location notNil ]. [ :each | each location isNil ] } do: [ :kind |
+      (class registry select: kind) do: [ :each |
+        [ commits add: each workingCopy referenceCommit id asString ] on: Error do: [ :error | nil ] ] ].
+    (dir / 'commits') ensureDelete; writeStreamDo: [ :stream |
+      commits do: [ :each | stream nextPutAll: each; cr ] ] ] ] on: Error do: [ :error | nil ].`;
+
 /** How many times the log takes a same error of a process in one run of an image, and how many it takes in all. */
 const [sameLogged, allLogged] = [3, 50];
 /** How many different failures wait to be told in an answer. The others are only counted. */
@@ -628,7 +660,7 @@ const outliveErrors = `  run := Smalltalk session.
     [ (Smalltalk globals at: #MorphicUIManager ifAbsent: [ nil ]) ifNotNil: [ :class |
       (class uiProcess notNil and: [ class uiProcess isTerminated ])
         ifTrue: [ class new spawnNewProcess ] ] ] on: Error do: [ :error | nil ].
-    ((mcp respondsTo: #isListening) and: [ mcp isListening not ]) ifTrue: [ mcp start ] ].
+    ((mcp respondsTo: #isListening) and: [ mcp isListening not ]) ifTrue: [ mcp start. quiet value: mcp ] ].
   Smalltalk globals at: #PLexusOutlives put: outlives.
   [ outliveAll value ] on: Error do: [ :error | nil ].
   [ [ (Delay forMilliseconds: 500) wait. Smalltalk session == run ] whileTrue: [
@@ -655,6 +687,9 @@ const outliveErrors = `  run := Smalltalk session.
  * fails to switch leaves it so too. The file says whether the server records
  * through OpenTelemetry (`telemetry=on`), and when not, why
  * (`telemetry.reason`, `telemetry.detail`): see `TelemetryOffReason`.
+ *
+ * The commits of the image's projects are written before it says where it
+ * listens, see `tellCommits`.
  */
 export function startScript(options: { telemetry?: boolean; localLink?: string } = {}): string {
   const observability = options.telemetry
@@ -668,7 +703,7 @@ export function startScript(options: { telemetry?: boolean; localLink?: string }
       ].join("\n")
     : `  telemetry := 'not-asked'.\n`;
   return `"Written by PLexus to start this image's MCP server. Do not edit."
-| dir status mcp port pid endpoint temporary telemetry failure records run failures others logged loggedInAll failed ending access runName ids untold oneLine tell forget note outlives outlive outliveAll mend |
+| dir status mcp quiet port pid endpoint temporary telemetry failure records run failures others logged loggedInAll failed ending access runName ids untold oneLine tell forget note outlives outlive outliveAll mend |
 dir := FileLocator imageDirectory asFileReference / 'plexus'.
 status := dir / 'start-status.properties'.
 [
@@ -693,6 +728,8 @@ ${options.localLink === undefined ? "" : `${useLocalLink(options.localLink)}\n`}
   mcp := (Smalltalk globals at: #MCP) new.
 ${observability}  mcp port: 0.
   mcp start.
+  quiet := ${quietConnections}.
+  quiet value: mcp.
   port := mcp port.
   (port isInteger and: [ port > 0 ])
     ifFalse: [ Error signal: 'MCP did not report a bound port after starting.' ].
@@ -719,6 +756,7 @@ ${observability}  mcp port: 0.
         telemetry ifNotNil: [ :reason | stream nextPutAll: 'telemetry.reason='; nextPutAll: reason; cr ].
         failure ifNotNil: [ :text |
           stream nextPutAll: 'telemetry.detail='; nextPutAll: (text first: (text size min: ${detailLength})); cr ] ] ].
+${tellCommits}
 ${outliveErrors}
   endpoint ensureDelete.
   temporary renameTo: endpoint basename ]

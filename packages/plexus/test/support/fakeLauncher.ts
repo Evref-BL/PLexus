@@ -4,10 +4,12 @@ import path from "node:path";
 import { afterEach } from "vitest";
 import { storeRoot } from "../../src/home.js";
 import type { ImagesContext } from "../../src/images/context.js";
+import type { ArchiveLook } from "../../src/launcher/archives.js";
 import type { InternalImagesOptions } from "../../src/images/context.js";
 import { Images } from "../../src/images/index.js";
 import type {
   Catalog,
+  CatalogTemplate,
   CreateImageInput,
   LauncherProcess,
   LauncherResult,
@@ -67,6 +69,8 @@ export class FakeLauncher implements LauncherPort {
   catalogAnswer?: () => LauncherResult<Catalog>;
   /** The build of each template's archive its server names now, by template name: none says nothing. */
   archiveBuilds: Record<string, string> = {};
+  /** What the server of a template's archive says of it, by template name: none says nothing. */
+  archives: Record<string, ArchiveLook> = {};
 
   constructor(readonly home: string) {}
 
@@ -107,6 +111,11 @@ export class FakeLauncher implements LauncherPort {
   async templateBuild(input: { template: string; category: string }): Promise<string | undefined> {
     this.calls.push({ method: "templateBuild", input });
     return this.archiveBuilds[input.template];
+  }
+
+  async templateArchives(templates: readonly CatalogTemplate[]): Promise<ArchiveLook[]> {
+    this.calls.push({ method: "templateArchives", input: templates.map((each) => each.name) });
+    return templates.map((each) => this.archives[each.name] ?? {});
   }
 
   async startImage(input: StartImageInput): Promise<StartImageResult> {

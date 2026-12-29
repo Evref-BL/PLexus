@@ -70,7 +70,7 @@ describe("the preparation script", () => {
 });
 
 describe("the preparation of a copy", () => {
-  const copy = (script?: string, more: { attaches?: { name: string; packages: string[] } } = {}) =>
+  const copy = (script?: string, more: { attaches?: { name: string; location: string; packages: string[] } } = {}) =>
     prepareScript({
       kind: "copy",
       sources: ["/images/It's", "/private/images/It's"],
@@ -104,20 +104,21 @@ describe("the preparation of a copy", () => {
     ]);
   });
 
-  it("forgets the repository named like the checkout attached once started, keeps one holding its packages with no location, and names their clone in the copy to delete", () => {
+  it("forgets the repository named like the one attached once started, or at its place, keeps one holding its packages with no location, and names their clone in the copy to delete", () => {
     expect(copy()).not.toContain("each name =");
-    const source = copy(undefined, { attaches: { name: "it's-project", packages: ["It's-Core", "It's-Tests"] } });
+    const source = copy(undefined, { attaches: { name: "it's-project", location: "/work/it's-task", packages: ["It's-Core", "It's-Tests"] } });
     inOrder(source, [
       "class registry copy do: [ :each |",
       "packages := #( 'It''s-Core' 'It''s-Tests' ).",
-      "named := each name = 'it''s-project'.",
+      "named := each name = 'it''s-project'",
+      "or: [ (placeOf value: each) = '/work/it''s-task' asFileReference ].",
       "([ each workingCopy packageNames ] on: Error do: [ :error | #() ])",
       "anySatisfy: [ :package | packages includes: package asString ] ]) ifTrue: [",
       "(here contains: place) ifTrue: [ clones add: place fullName ] ].",
       "ifTrue: [ class registry remove: each ifAbsent: [ ] ]\n          ifFalse: [ each location: nil ] ] ] ].",
       "repositoriesBefore := ",
     ]);
-    expect(copy(undefined, { attaches: { name: "bare", packages: [] } })).toContain("packages := #(  ).");
+    expect(copy(undefined, { attaches: { name: "bare", location: "/work/bare", packages: [] } })).toContain("packages := #(  ).");
   });
 
   it("sets the repositories not in the copy aside while the pinned MCP loads, and puts them back in their order once its clones are forgotten", () => {
@@ -142,7 +143,7 @@ describe("the preparation of a copy", () => {
   });
 
   it("counts the repositories it kept whose clone is outside the copy, elsewhere or nowhere here, once they are back", () => {
-    inOrder(copy(undefined, { attaches: { name: "it's-project", packages: [] } }), [
+    inOrder(copy(undefined, { attaches: { name: "it's-project", location: "/work/it's-task", packages: [] } }), [
       "each name = 'it''s-project'",
       "Metacello new",
       "class registry removeAll: now.",
@@ -317,6 +318,29 @@ describe("the start script", () => {
       "Smalltalk exitFailure ].\n[ (Delay forMilliseconds: 500) wait. Smalltalk session == run ] whileTrue: [",
       "Smalltalk globals removeKey: #PLexusOutlives",
       "Semaphore new wait.",
+    ].map((part) => startScript.indexOf(part));
+
+    expect(order.every((index) => index >= 0)).toBe(true);
+    expect([...order].sort((left, right) => left - right)).toEqual(order);
+  });
+
+  it("has the server it starts log no closed connection, which Zinc cannot always print, each time it starts it", () => {
+    expect(startScript).toContain(
+      "[ (Smalltalk globals at: #ZnServer) managedServers do: [ :each |\n        each port = served port ifTrue: [ each logLevel: 2 ] ] ]\n      on: Error do: [ :error | nil ] ]",
+    );
+    expect(startScript).toMatch(/\n  mcp start\.\n  quiet := [^]*?\.\n  quiet value: mcp\.\n/);
+    expect(startScript).toContain("ifTrue: [ mcp start. quiet value: mcp ]");
+    expect(startScript.match(/mcp start\b/g)).toHaveLength(2);
+  });
+
+  it("writes the commits its projects were registered with, those with a clone first, before it says where it listens, and starts without them", () => {
+    const order = [
+      "mcp start.",
+      "{ [ :each | each location notNil ]. [ :each | each location isNil ] } do: [ :kind |",
+      "[ commits add: each workingCopy referenceCommit id asString ] on: Error do: [ :error | nil ]",
+      "(dir / 'commits') ensureDelete; writeStreamDo: [ :stream |",
+      "nextPutAll: each; cr ] ] ] ] on: Error do: [ :error | nil ].",
+      "temporary renameTo: endpoint basename",
     ].map((part) => startScript.indexOf(part));
 
     expect(order.every((index) => index >= 0)).toBe(true);

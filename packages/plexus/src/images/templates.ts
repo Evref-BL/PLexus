@@ -1,41 +1,71 @@
 import * as texts from "../answers/texts.js";
 import { PlexusError } from "../errors.js";
 import { failureMessage } from "../launcher/port.js";
+import type { CatalogTemplate } from "../launcher/models.js";
+import { versionFromTemplate } from "../launcher/vms.js";
 import type { Template } from "../types.js";
 import type { ImagesContext } from "./context.js";
+import { cannotRun } from "./runnable.js";
+
+/** A template of the catalog, with its category. */
+type Listed = CatalogTemplate & { category: string };
 
 /**
- * The catalog's templates with their category, from the current catalog,
- * fetched first. A name in two categories is marked ambiguous: a create from
- * it has to say which.
+ * The templates an image can be made from, with their category, from the
+ * current catalog, fetched first. Those that cannot work are left out: made
+ * with a Pharo that PLexus does not run, or with an archive that is not
+ * there. A name in two categories is marked ambiguous: a create from it has
+ * to say which.
  */
 export async function templates(context: ImagesContext): Promise<Template[]> {
+  const runnable = (await catalogTemplates(context)).filter((template) => cannotUse(template) === undefined);
+  const archives = await context.launcher().templateArchives(runnable);
+  return withAmbiguity(runnable.filter((_, index) => !archives[index]!.gone && cannotRun(archives[index]!) === undefined));
+}
+
+/** Every template of the current catalog, fetched first. */
+async function catalogTemplates(context: ImagesContext): Promise<Listed[]> {
   const result = await context.launcher().catalog({ refresh: true });
   if (!result.ok || result.data === undefined) {
     throw new PlexusError("launcher-failed", failureMessage(result));
   }
 
-  const listed: Template[] = [];
+  const listed: Listed[] = [];
   for (const group of result.data.groups) {
     for (const template of group.templates) {
       if (!listed.some((seen) => seen.name === template.name && seen.category === group.name)) {
-        listed.push({ name: template.name, category: group.name });
+        listed.push({ ...template, category: group.name });
       }
     }
   }
 
-  return listed.map((template) =>
-    listed.some((other) => other.name === template.name && other.category !== template.category)
-      ? { ...template, ambiguous: true }
-      : template,
-  );
+  return listed;
+}
+
+function withAmbiguity(listed: readonly Listed[]): Template[] {
+  return listed.map(({ name, category }) => ({
+    name,
+    category,
+    ...(listed.some((other) => other.name === name && other.category !== category) ? { ambiguous: true } : {}),
+  }));
+}
+
+/** Why no image can be made from the template, as its name and its URL, when known, say it. */
+function cannotUse(template: { name: string; url?: string }): string | undefined {
+  const line = mainline(template.name);
+  const version = line?.family === "pharo" ? `${line.major}${line.minor}` : versionFromTemplate(template);
+  return cannotRun({
+    ...(version === undefined ? {} : { version }),
+    ...(line?.bits === undefined ? {} : { bits: String(line.bits) }),
+  });
 }
 
 /**
  * The template a create uses: the one given, found in the catalog
  * (see `chooseTemplate`), or the current stable Pharo when none is given. A
  * name given with its category is taken as it is, without listing, so that a
- * create from a base already built needs no network.
+ * create from a base already built needs no network. One made with a Pharo
+ * that PLexus does not run is refused before its archive is downloaded.
  */
 export async function resolveTemplate(
   context: ImagesContext,
@@ -43,9 +73,20 @@ export async function resolveTemplate(
   category?: string,
 ): Promise<Template> {
   if (given !== undefined && category !== undefined) {
+    refuseUnusable({ name: given });
     return { name: given, category };
   }
-  return chooseTemplate(await templates(context), given, category);
+  const listed = await catalogTemplates(context);
+  const chosen = chooseTemplate(withAmbiguity(listed), given, category);
+  refuseUnusable(listed.find((each) => each.name === chosen.name && each.category === chosen.category) ?? chosen);
+  return chosen;
+}
+
+function refuseUnusable(template: { name: string; url?: string }): void {
+  const reason = cannotUse(template);
+  if (reason !== undefined) {
+    throw new PlexusError("invalid-arguments", texts.cannotUseTemplate(template.name, reason));
+  }
 }
 
 /** What a mainline Pharo or Moose template's name says: its family, version and labels. */

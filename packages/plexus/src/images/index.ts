@@ -27,6 +27,7 @@ import { takeProcessFailures, type ProcessFailures } from "./processFailures.js"
 import { endCall, endUse, recordUse, type CallEnd, type SessionUse } from "./sessions.js";
 import { start } from "./start.js";
 import { stop } from "./stop.js";
+import { commitsOf, imageFiles } from "./store.js";
 import { templates } from "./templates.js";
 
 /**
@@ -107,6 +108,18 @@ export class Images {
    */
   processFailures(name: string): ProcessFailures | undefined {
     return takeProcessFailures(this.context, name);
+  }
+
+  /**
+   * The commits the image has the code of its projects from, as its last
+   * start wrote them: one for each repository registered then, those with a
+   * clone first. They say what the image holds as long as no other code was
+   * loaded, as in one just made from a template.
+   *
+   * @internal `plexus mcp`'s, which compares the project's checkout with them.
+   */
+  commits(name: string): string[] {
+    return commitsOf(imageFiles(this.context, name));
   }
 
   /**

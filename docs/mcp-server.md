@@ -103,10 +103,37 @@ the answer says what each did and why any was not done.
 
 Given a project directory inside a git checkout, `image_create` has the
 image it starts attach that checkout, through the image's
-`repository_attach`, named after the checkout's directory, so that what the
-image exports reaches the project. It loads none of the project's code. Its
-answer carries the image's: the repository it attached, or why it did not,
-which leaves the image made and running.
+`repository_attach`, so that what the image exports reaches the project. It
+loads none of the project's code. Its answer carries the image's: the
+repository it attached, or why it did not, which leaves the image made and
+running.
+
+The checkout is attached under the name of its repository, which code that
+looks its own repository up by name needs. A linked worktree has the name of
+its clone, whatever its directory is called:
+
+- the last part of the URL of its remote: `origin`, or the only one;
+- without a remote, the directory of its main worktree;
+- otherwise, the checkout's own directory.
+
+The answer also says the checkout's place and branch, which tell two
+worktrees of one project apart. When the image has a repository of that name
+already, the checkout is attached under the name of its directory, and the
+answer says why.
+
+A checkout and a new image can differ though nobody changed either. The
+answer has a warning for each case, and none when they fit:
+
+- The checkout is sparse, so some of its packages are not on disk. The
+  warning counts them.
+- The image was made with another commit of the project, an older one in most
+  cases. Pharo registers the commit of each project it is built from. PLexus
+  looks for these commits in the clone, and compares the one it finds with the
+  checkout's. The warning says which is older, and which packages differ. It
+  is not given for a copy of another image, which may hold other code than its
+  repositories say, nor when the clone does not have the commit.
+
+PLexus reads both with `git`, fetches nothing, and says nothing without it.
 
 `image_create` and `image_start` start an image headless unless given
 `display: interactive`, which opens its window. A server whose environment

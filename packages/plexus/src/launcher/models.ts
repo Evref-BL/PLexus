@@ -68,6 +68,8 @@ export interface LaunchReport {
   pid?: number;
   logs?: { stdout: string; stderr: string };
   output?: { stdout: string; stderr: string };
+  /** The code the VM of a start that waited exited with, when it was not 0. */
+  exitCode?: number;
 }
 
 export interface StartImageResult extends LauncherResult {

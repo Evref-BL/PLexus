@@ -10,6 +10,7 @@ import { context, propagation, SpanKind, SpanStatusCode, trace } from "@opentele
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { CompositePropagator, W3CBaggagePropagator, W3CTraceContextPropagator } from "@opentelemetry/core";
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -1204,14 +1205,80 @@ describe("plexus mcp", () => {
       { repository: "hello-world", location: checkout },
     ]);
 
-    // A linked worktree's .git is a file.
-    const worktree = path.join(temporary, "hello-world-task");
-    fs.mkdirSync(worktree);
-    fs.writeFileSync(path.join(worktree, ".git"), `gitdir: ${checkout}/.git/worktrees/hello-world-task\n`);
-    const inWorktree = await connect(new FakeImages(), {}, attached, { project: worktree });
-    await inWorktree.call("image_create", { image: "task" });
-    expect(inWorktree.forwarded.map(({ args }) => args)).toEqual([{ repository: "hello-world-task", location: worktree }]);
     fs.rmSync(temporary, { recursive: true, force: true });
+  });
+
+  it("attaches a linked worktree under its repository's name, and under its directory's when the image has a repository of that name", async () => {
+    const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "plexus-project-"));
+    const git = path.join(temporary, "hello-world", ".git", "worktrees", "a-task");
+    const worktree = path.join(temporary, "a-task");
+    fs.mkdirSync(git, { recursive: true });
+    fs.writeFileSync(path.join(git, "commondir"), "../..\n");
+    fs.mkdirSync(worktree);
+    fs.writeFileSync(path.join(worktree, ".git"), `gitdir: ${git}\n`);
+    const answering = (refuses: Record<string, string>): NonNullable<PlexusMcpServerOptions["callTool"]> => async (_endpoint, _name, args) => {
+      const refusal = refuses[String(args.repository)];
+      return refusal === undefined
+        ? { content: [{ type: "text", text: `Attached repository ${String(args.repository)} at ${String(args.location)}, on branch task.\nWarning: It has no packages.` }] }
+        : { content: [{ type: "text", text: `${refusal}\nMore on it.` }], isError: true };
+    };
+    const start = "Created image dev from Pharo 14.0 - 64bit (stable). Started image dev.";
+
+    const own = await connect(new FakeImages(), {}, answering({}), { project: worktree });
+    expect(textOf(await own.call("image_create", { image: "dev" }))).toBe(
+      `${start} Attached repository hello-world at ${worktree}, on branch task.\nWarning: It has no packages.`,
+    );
+    expect(own.forwarded.map(({ args }) => args)).toEqual([{ repository: "hello-world", location: worktree }]);
+
+    const taken = await connect(new FakeImages(), {}, answering({ "hello-world": "That name is registered." }), { project: worktree });
+    expect(textOf(await taken.call("image_create", { image: "dev" }))).toBe(
+      [
+        `${start} Attached repository a-task at ${worktree}, on branch task.`,
+        "Warning: The checkout is attached under its directory's name, as the image did not take hello-world: That name is registered.",
+        "Warning: It has no packages.",
+      ].join("\n"),
+    );
+
+    const neither = await connect(new FakeImages(), {}, answering({ "hello-world": "That place is registered.", "a-task": "Again." }), { project: worktree });
+    expect(textOf(await neither.call("image_create", { image: "dev" }))).toBe(
+      `${start} It did not attach this project's checkout, ${worktree}: That place is registered.`,
+    );
+    expect(neither.forwarded).toHaveLength(2);
+    fs.rmSync(temporary, { recursive: true, force: true });
+  });
+
+  it("says when the image was made with another commit of the project than the checkout's, but not for a copy", async () => {
+    const checkout = fs.mkdtempSync(path.join(os.tmpdir(), "plexus-project-"));
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "core.autocrlf=false", "-c", "user.name=Test", "-c", "user.email=test@example.org", ...args], { cwd: checkout, encoding: "utf8" }).trim();
+    const commit = (text: string) => {
+      fs.mkdirSync(path.join(checkout, "Core"), { recursive: true });
+      fs.writeFileSync(path.join(checkout, "Core", "package.st"), text);
+      git("add", "-A");
+      git("commit", "-q", "-m", "work");
+      return git("rev-parse", "HEAD");
+    };
+    git("init", "-q");
+    const older = commit("older");
+    const head = commit("newer");
+    class MadeWith extends FakeImages {
+      constructor(readonly made: string) {
+        super();
+      }
+      commits = () => [this.made];
+    }
+    const attached: NonNullable<PlexusMcpServerOptions["callTool"]> = async () => ({ content: [{ type: "text", text: "Attached." }] });
+    const created = async (made: string, args: Record<string, unknown> = {}) => {
+      const { call } = await connect(new MadeWith(made), {}, attached, { project: checkout });
+      return textOf(await call("image_create", { image: "dev", ...args }));
+    };
+
+    expect(await created(older)).toContain(
+      `Attached.\nWarning: The project's code in the image is older than the checkout: made with commit ${older.slice(0, 8)}, it lacks 1 commit of the checkout.`,
+    );
+    expect(await created(head)).not.toContain("Warning");
+    expect(await created(older, { from: "/images/Work" })).not.toContain("Warning");
+    await fs.promises.rm(checkout, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   it("makes the image all the same when it does not attach the project's checkout, and says why", async () => {

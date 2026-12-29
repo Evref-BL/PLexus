@@ -48,6 +48,15 @@ function snapshot(dir: string): Record<string, string> {
   return files;
 }
 
+/** Links to a file: a hard link where Windows keeps symbolic links to files for administrators. Links to directories are junctions there. */
+function linkFile(target: string, link: string): void {
+  try {
+    fs.symlinkSync(target, link);
+  } catch {
+    fs.linkSync(target, link);
+  }
+}
+
 function listing(dir: string): string[] {
   try {
     return fs.readdirSync(dir).sort();
@@ -125,16 +134,19 @@ describe("create from another image", () => {
     }
     fs.mkdirSync(path.join(checkout, "src", "resources"));
     fs.writeFileSync(path.join(checkout, ".project"), "{\n\t'srcDirectory' : 'src'\n}");
+    fs.mkdirSync(path.join(checkout, ".git"));
+    fs.writeFileSync(path.join(checkout, ".git", "config"), '[remote "origin"]\n\turl = https://example.org/owner/TheProject.git\n');
 
     await create(context, "work", { from: source, attaches: checkout });
 
     expect(prepared.script()).toContain(`sources := { '${source.replace(/\\/g, "/")}' asFileReference`);
     expect(prepared.script()).toContain(`'${fs.realpathSync.native(source).replace(/\\/g, "/")}' asFileReference }`);
-    expect(prepared.script()).toContain("each name = 'my-project'");
+    expect(prepared.script()).toContain("each name = 'TheProject'");
+    expect(prepared.script()).toContain(`(placeOf value: each) = '${checkout.replace(/\\/g, "/")}' asFileReference`);
     expect(prepared.script()).toContain("packages := #( 'My-Core' 'My-Tests' ).");
   });
 
-  it("names a checkout without .project by its directory, with the packages at its root", async () => {
+  it("names a checkout that git and .project say nothing of by its directory, with the packages at its root", async () => {
     const { launcher, context } = setup();
     const prepared = preparing(launcher, "mcp.loaded=false\r");
     const checkout = path.join(tempHome(), "bare");
@@ -272,7 +284,7 @@ describe("create from another image", () => {
     fs.writeFileSync(path.join(building, "plexus", "building"), "{}");
     fs.writeFileSync(path.join(home, "stray.image"), "image");
     const homeLink = path.join(elsewhere, "home-link");
-    fs.symlinkSync(home, homeLink);
+    fs.symlinkSync(home, homeLink, "junction");
     const writeVersion = /Writing it into a pharo\.version file beside it, as 130 for Pharo 13, lets it be copied\.$/;
 
     const refusals: Array<[string, string, RegExp]> = [
@@ -305,9 +317,9 @@ describe("create from another image", () => {
     fs.writeFileSync(path.join(outside, "notes.txt"), "the user's");
     fs.mkdirSync(path.join(outside, "shared"));
     fs.writeFileSync(path.join(outside, "shared", "data.txt"), "the user's");
-    fs.symlinkSync(path.join(outside, "notes.txt"), path.join(source, "notes.txt"));
-    fs.symlinkSync(path.join(outside, "shared"), path.join(source, "shared"));
-    fs.symlinkSync(path.join(outside, "gone"), path.join(source, "dangling"));
+    linkFile(path.join(outside, "notes.txt"), path.join(source, "notes.txt"));
+    fs.symlinkSync(path.join(outside, "shared"), path.join(source, "shared"), "junction");
+    fs.symlinkSync(path.join(outside, "gone"), path.join(source, "dangling"), "junction");
     const before = snapshot(source);
 
     await create(context, "work", { from: source });
@@ -328,7 +340,7 @@ describe("create from another image", () => {
     preparing(launcher, "mcp.loaded=false\r");
     const source = launcherImage();
     const link = path.join(tempHome(), "Work");
-    fs.symlinkSync(source, link);
+    fs.symlinkSync(source, link, "junction");
     const ways: Array<[string, string]> = [[link, path.join(link, "Work.image")]];
     if (process.platform !== "win32") {
       vi.stubEnv("HOME", path.dirname(source));
@@ -477,6 +489,48 @@ describe("create from another image", () => {
     });
     expect(listing(storeRoot(home))).toEqual([]);
     expect(snapshot(source)).toEqual(before);
+  });
+
+  describe("whose VM crashes as it opens", () => {
+    /** Prepares the image on the run given, and ends the others on a crash of the VM. */
+    function crashing(launcher: FakeLauncher, { until, exitCode = 0xc0000005, status }: { until: number; exitCode?: number; status?: string }) {
+      launcher.prepareAnswer = (input) => {
+        const file = path.join(path.dirname(input.script!), "prepare-status.properties");
+        if (launcher.called("startImage").length === until) {
+          fs.writeFileSync(file, "status=ok\r");
+          return ok();
+        }
+        if (status !== undefined) {
+          fs.writeFileSync(file, status);
+        }
+        const launch = { vmId: "140-x64", vmDirectory: "140-x64", vmUpdated: false, exitCode };
+        return { ...failed(`The VM exited with code ${exitCode}.`), launch };
+      };
+    }
+
+    it("is prepared again on Windows, three times at most", async () => {
+      const { launcher, context } = setup();
+      crashing(launcher, { until: 3 });
+      expect(await create(context, "work", { from: launcherImage() })).toMatchObject({ name: "work" });
+      expect(launcher.called("startImage")).toHaveLength(3);
+
+      const other = setup();
+      crashing(other.launcher, { until: 5 });
+      await expect(create(other.context, "work", { from: launcherImage() })).rejects.toMatchObject({
+        code: "create-failed",
+        message: expect.stringContaining("Its VM crashed 3 times before it reached PLexus's script, and the image was started again each time."),
+      });
+      expect(other.launcher.called("startImage")).toHaveLength(4);
+    });
+
+    it("is not prepared again once the script ran, or when something else ended the VM", async () => {
+      for (const end of [{ status: "status=reached\r" }, { exitCode: 1 }]) {
+        const { launcher, context } = setup();
+        crashing(launcher, { until: 2, ...end });
+        await expect(create(context, "work", { from: launcherImage() })).rejects.toMatchObject({ code: "create-failed" });
+        expect(launcher.called("startImage")).toHaveLength(1);
+      }
+    });
   });
 
   it("says why the preparation failed when the copy cannot be removed either", async () => {

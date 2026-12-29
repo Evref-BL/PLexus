@@ -86,6 +86,11 @@ export function slotVersion(vmId: string): string | undefined {
 
 /** The Pharo version a template's URL, else its name, says: `140`. */
 export function versionFromTemplate(template: { name: string; url?: string }): string | undefined {
+  // Moose's archives name the version of their Pharo last: `Moose8-old-stable-Pharo64-8.0.zip`.
+  const ofMoose = /-Pharo64-(\d{1,2})(?:\.(\d))?\.zip$/i.exec(template.url ?? "");
+  if (ofMoose !== null) {
+    return `${ofMoose[1]}${ofMoose[2] ?? "0"}`;
+  }
   const fromUrl = template.url?.match(/(?:^|[/-])(\d{2,3})(?:[./-]|$)/)?.[1];
   const fromName = template.name.match(/\b(?:Pharo|Moose)\D*(\d{2,3}(?:\.\d+)?)/i)?.[1];
   const numeric = /^(\d{2,3})(?:\.(\d+))?$/.exec(fromUrl ?? fromName ?? "");

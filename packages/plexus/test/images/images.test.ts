@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { FakeLauncher, imagesWith, tempHome, writeEndpoint, writeLauncherImage } from "../support/fakeLauncher.js";
@@ -28,6 +29,20 @@ describe("Images", () => {
       code: "no-such-image",
       message: "There is no image other. image_list names the images there are; image_create makes one.",
     });
+  });
+
+  it("reads the commits an image's start wrote, and nothing else of the file", () => {
+    const home = tempHome();
+    const launcher = new FakeLauncher(home);
+    const dir = launcher.imageDir("Scope-dev");
+    writeLauncherImage(dir, "Scope-dev");
+    const images = imagesWith({ home, scope: "Scope", launcher });
+    expect(images.commits("dev")).toEqual([]);
+
+    const [first, second] = ["a".repeat(40), "0123456789".repeat(4)];
+    fs.mkdirSync(path.join(dir, "plexus"));
+    fs.writeFileSync(path.join(dir, "plexus", "commits"), `${first}\rnil\r--all\r${second}\r`);
+    expect(images.commits("dev")).toEqual([first, second]);
   });
 
   it("creates, lists, stops and deletes through one scope", async () => {

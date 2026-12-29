@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import * as texts from "../answers/texts.js";
+import { checkoutPackages, repositoryName } from "../checkout.js";
 import { defaultPharoMcpVersion } from "../config/pharoMcpVersion.js";
 import { PlexusError } from "../errors.js";
 import { tmpRoot } from "../home.js";
@@ -21,6 +22,7 @@ import type { ImagesContext } from "./context.js";
 import { existingLocalLink } from "./localLinks.js";
 import { canonicalPath, diskName } from "./names.js";
 import { prepare, type KeptRepositories } from "./prepare.js";
+import { cannotRun } from "./runnable.js";
 import {
   exists,
   imageFiles,
@@ -55,9 +57,6 @@ interface Source {
   template?: string;
   category?: string;
 }
-
-/** The oldest Pharo whose major version MCP loads on. */
-const oldestPharo = 9;
 
 /**
  * Copy the image `from` names into the store as `files`, then prepare it
@@ -178,32 +177,10 @@ function prepareCopy(
   });
 }
 
-/**
- * The checkout a copy attaches once started: the repository name it takes,
- * its directory's as Iceberg names a clone, and the Tonel packages of its
- * source directory, the one its `.project` names, else its root.
- */
-function attachedCheckout(checkout: string): { name: string; packages: string[] } {
-  const root = path.resolve(checkout);
-  let source = "";
-  try {
-    const project = fs.readFileSync(path.join(root, ".project"), "utf8");
-    source = /'srcDirectory'\s*:\s*'((?:[^']|'')*)'/.exec(project)?.[1]?.replaceAll("''", "'") ?? "";
-  } catch {
-    // No .project: the packages are at the root.
-  }
-  const directory = path.join(root, source);
-  let packages: string[] = [];
-  try {
-    packages = fs
-      .readdirSync(directory, { withFileTypes: true })
-      .filter((each) => each.isDirectory() && isFile(path.join(directory, each.name, "package.st")))
-      .map((each) => each.name)
-      .sort();
-  } catch {
-    // No source directory: the name alone says which repository it replaces.
-  }
-  return { name: path.basename(root), packages };
+/** The checkout a copy attaches once started: its place, the repository name it takes and the packages it holds. */
+function attachedCheckout(checkout: string): { name: string; location: string; packages: string[] } {
+  const location = path.resolve(checkout);
+  return { name: repositoryName(location), location, packages: checkoutPackages(location) };
 }
 
 /**
@@ -332,8 +309,9 @@ function checkCopiable(source: Source): void {
     throw new PlexusError("building", texts.cannotCopy(source.shown, "PLexus has not finished creating it"));
   }
   const record = readImageRecord({ name: source.diskName, directory: source.dir, imagePath: source.imagePath });
-  if (record.architecture === "32") {
-    throw new PlexusError("invalid-arguments", texts.cannotCopy(source.shown, "it is a 32-bit image, which PLexus does not run"));
+  const wrongBits = cannotRun({ ...(record.architecture === undefined ? {} : { bits: record.architecture }) });
+  if (wrongBits !== undefined) {
+    throw new PlexusError("invalid-arguments", texts.cannotCopy(source.shown, wrongBits));
   }
   const vm = imageVmId(record);
   const version = vm === undefined ? undefined : slotVersion(vm);
@@ -346,12 +324,9 @@ function checkCopiable(source: Source): void {
       ),
     );
   }
-  const major = Number(version.slice(0, -1));
-  if (major < oldestPharo) {
-    throw new PlexusError(
-      "invalid-arguments",
-      texts.cannotCopy(source.shown, `it is Pharo ${major}.${version.slice(-1)}, and MCP loads on Pharo ${oldestPharo} and later`),
-    );
+  const tooOld = cannotRun({ version });
+  if (tooOld !== undefined) {
+    throw new PlexusError("invalid-arguments", texts.cannotCopy(source.shown, tooOld));
   }
 }
 
