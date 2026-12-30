@@ -12,6 +12,16 @@ import { crashStarts } from "./start.js";
 import { readProperties, type ImageFiles } from "./store.js";
 
 /**
+ * How long a VM may run before it reaches the preparation script. It needs a
+ * few seconds, but the user's preferences run before it and may load code, and
+ * a preparation stopped here is not tried again. One that hangs as it starts
+ * never gets there, and may say nothing: an image saved by its MCP server goes
+ * on in the process that saved, which can take an error of the startup for one
+ * of the call's.
+ */
+const reachScriptMs = 120_000;
+
+/**
  * Make an image from a template of the catalog in the store, under its disk
  * name. What failed, when it did, else which build of the template's archive
  * it holds, when its server said.
@@ -92,6 +102,7 @@ async function runPreparation(context: ImagesContext, files: ImageFiles, source:
       script: files.prepareScript,
       detached: false,
       displayMode: "headless",
+      reach: { file: files.prepareStatus, withinMs: reachScriptMs },
     }),
     status: readProperties(files.prepareStatus),
   });
@@ -132,6 +143,7 @@ async function runPreparation(context: ImagesContext, files: ImageFiles, source:
         ]
       : [
           result.ok ? "The preparation ended without saying whether MCP loaded." : failureMessage(result),
+          ...(result.launch?.neverReached ? [texts.neverReachedScript()] : []),
           ...launchOutputExcerpt(result),
           ...(crashes > 0 ? [texts.vmCrashedAtStart(crashes, "script")] : []),
         ]

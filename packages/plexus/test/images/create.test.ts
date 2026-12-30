@@ -231,8 +231,13 @@ describe("create without a script", () => {
         script: path.join(storeRoot(home), buildName, "plexus", "prepare.st"),
         detached: false,
         displayMode: "headless",
+        reach: {
+          file: path.join(storeRoot(home), buildName, "plexus", "prepare-status.properties"),
+          withinMs: 120_000,
+        },
       },
     ]);
+    expect(prepareScript).toContain("nextPutAll: 'status=reached'");
     expect(prepareScript).toContain(`commitish: 'v${pin}'`);
 
     expect(listing(storeRoot(home))).toEqual(["dev"]);

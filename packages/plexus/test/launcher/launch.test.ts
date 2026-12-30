@@ -131,6 +131,48 @@ describe("a start that waits", () => {
       vi.useRealTimers();
     }
   }, 30_000);
+
+  it.each([
+    ["stops a VM that never reached its script", false, "The VM was stopped after 2 minutes."],
+    ["leaves a VM that reached its script all its time", true, "The VM was stopped after 60 minutes."],
+  ])("%s", async (_what, reached, diagnostic) => {
+    const { profile, staging, imagePath } = setup();
+    const file = path.join(path.dirname(imagePath), "reached");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      let result: StartImageResult | undefined;
+      const starting = startImage(
+        profile,
+        { image: "dev", script: "hang", detached: false, displayMode: "interactive", reach: { file, withinMs: 2 * 60_000 } },
+        { staging, timeoutMs: 60 * 60_000, ...grace },
+      ).then((answer) => (result = answer));
+      const deadline = performance.now() + 20_000;
+      while (childPid(imagePath) === undefined && performance.now() < deadline) {
+        await realTime(20);
+      }
+      const child = childPid(imagePath)!;
+      if (reached) {
+        fs.writeFileSync(file, "status=reached\n");
+      }
+
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      if (reached) {
+        await realTime(100);
+        expect(isAlive(child)).toBe(true);
+        await vi.advanceTimersByTimeAsync(58 * 60_000);
+      }
+      while ((result === undefined || isAlive(child)) && performance.now() < deadline) {
+        await realTime(10);
+        await vi.advanceTimersByTimeAsync(10);
+      }
+      expect(isAlive(child)).toBe(false);
+      await starting;
+      expect(result).toMatchObject({ ok: false, diagnostic });
+      expect(result!.launch?.neverReached).toBe(reached ? undefined : true);
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 30_000);
 });
 
 describe("a detached start", () => {

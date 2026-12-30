@@ -523,6 +523,21 @@ describe("create from another image", () => {
       expect(other.launcher.called("startImage")).toHaveLength(4);
     });
 
+    it("says that its VM never reached the script when it was stopped for it", async () => {
+      const { launcher, context } = setup();
+      launcher.prepareAnswer = () => ({
+        ...failed("The VM was stopped after 2 minutes."),
+        launch: { vmId: "140-x64", vmDirectory: "140-x64", vmUpdated: false, neverReached: true },
+      });
+      await expect(create(context, "work", { from: launcherImage() })).rejects.toMatchObject({
+        code: "create-failed",
+        message: expect.stringContaining(
+          "The VM was stopped after 2 minutes.\nIt never reached PLexus's script: an error as the image starts, in your Pharo preferences for instance, can hold it there.",
+        ),
+      });
+      expect(launcher.called("startImage")).toHaveLength(1);
+    });
+
     it("is not prepared again once the script ran, or when something else ended the VM", async () => {
       for (const end of [{ status: "status=reached\r" }, { exitCode: 1 }]) {
         const { launcher, context } = setup();

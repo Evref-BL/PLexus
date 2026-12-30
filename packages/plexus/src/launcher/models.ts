@@ -70,6 +70,8 @@ export interface LaunchReport {
   output?: { stdout: string; stderr: string };
   /** The code the VM of a start that waited exited with, when it was not 0. */
   exitCode?: number;
+  /** Whether the VM of a start that waited was stopped because it had not reached its script (see `reach`). */
+  neverReached?: true;
 }
 
 export interface StartImageResult extends LauncherResult {
@@ -89,4 +91,6 @@ export interface StartImageInput {
   displayMode: "headless" | "interactive";
   /** How long installing the image's VM may take, when its slot is empty. */
   timeoutMs?: number;
+  /** The file the script writes first, and how long the VM of a start that waits may run without it. */
+  reach?: { file: string; withinMs: number };
 }

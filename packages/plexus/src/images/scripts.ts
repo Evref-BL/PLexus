@@ -113,6 +113,12 @@ const localLinkUnused = [
   `    on: Error do: [ :error | nil ].`,
 ].join("\n");
 
+/** Says that the image reached the preparation script. */
+const reachedWriter = [
+  `  status ensureDelete.`,
+  `  status writeStreamDo: [ :stream | stream nextPutAll: 'status=reached'; cr ].`,
+].join("\n");
+
 function failureWriter(file: string, indent: string): string {
   return [
     `${indent}${file} ensureDelete.`,
@@ -127,7 +133,8 @@ function failureWriter(file: string, indent: string): string {
  * with the Metacello expression PLexus has always used, with its `Telemetry`
  * group beside its default one when telemetry is asked for; a script is filed
  * in instead. The status says whether MCP then has its OpenTelemetry backend
- * (`telemetry=on`), which a script may or may not have loaded.
+ * (`telemetry=on`), which a script may or may not have loaded. It says first
+ * that the script was reached, as a start's does.
  *
  * The image clones `github://` repositories over HTTPS, as a public one needs
  * no credentials that way, before it loads anything and in the image saved.
@@ -154,6 +161,7 @@ dir ensureCreateDirectory.
 status := dir / 'prepare-status.properties'.
 clones := OrderedCollection new.
 [
+${reachedWriter}
 ${httpsClones}
 ${ownClones}
   repositoriesBefore := (Smalltalk globals at: #IceRepository ifAbsent: [ nil ])
@@ -257,8 +265,7 @@ inside := [ :location | location = here or: [ (here contains: location) or: [ ow
 elsewhere := 0.
 missing := 0.
 [
-  status ensureDelete.
-  status writeStreamDo: [ :stream | stream nextPutAll: 'status=reached'; cr ].
+${reachedWriter}
   (Smalltalk globals at: #ZnServer ifAbsent: [ nil ]) ifNotNil: [ :class |
     (class respondsTo: #managedServers) ifTrue: [
       class managedServers copy do: [ :each | [ each stop ] on: Error do: [ :error | nil ] ] ] ].
