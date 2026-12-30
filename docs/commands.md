@@ -41,7 +41,9 @@ prints the version.
   built from the template's archive as it is now rather than copied from the
   base kept, as [Images](images.md#mcp-in-an-image) says. With `--from`, it
   is a copy of another image instead, as [Images](images.md#copies-of-other-images)
-  says, and takes no template, category or `--fresh`.
+  says, and takes no template, category or `--fresh`. A VM that has not
+  reached PLexus's script five minutes after it started, held by an error of
+  the image's startup for instance, is stopped, and that preparation fails.
 - **start** launches the image headless unless `--display interactive`, or
   `PLEXUS_DISPLAY=interactive` when it names no display, opens its window. It
   answers once its MCP server does, with its pid and endpoint, within 300 seconds

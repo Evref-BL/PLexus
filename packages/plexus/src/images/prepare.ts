@@ -12,14 +12,15 @@ import { crashStarts } from "./start.js";
 import { readProperties, type ImageFiles } from "./store.js";
 
 /**
- * How long a VM may run before it reaches the preparation script. It needs a
- * few seconds, but the user's preferences run before it and may load code, and
- * a preparation stopped here is not tried again. One that hangs as it starts
- * never gets there, and may say nothing: an image saved by its MCP server goes
- * on in the process that saved, which can take an error of the startup for one
- * of the call's.
+ * How long a VM may run before it reaches the preparation script: as long as
+ * a whole start may take. It needs a few seconds, but the user's preferences
+ * run before it and may load code, some of them only once in an image, which
+ * is here, and a preparation stopped here is not tried again. One that hangs
+ * as it starts never gets there, and may say nothing: an image saved by its
+ * MCP server could go on in the process that saved, which took an error of the
+ * startup for one of the call's.
  */
-const reachScriptMs = 120_000;
+const reachScriptMs = 300_000;
 
 /**
  * Make an image from a template of the catalog in the store, under its disk

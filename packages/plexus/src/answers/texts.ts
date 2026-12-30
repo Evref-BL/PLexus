@@ -100,7 +100,7 @@ export function vmCrashedAtStart(crashes: number, script: "start script" | "scri
 
 /** Said of a preparation whose VM was stopped before it did anything of PLexus's. */
 export function neverReachedScript(): string {
-  return "It never reached PLexus's script: an error as the image starts, in your Pharo preferences for instance, can hold it there.";
+  return "It never reached PLexus's script: an error as the image starts, or code that takes long to load, in your Pharo preferences for instance, can hold it there.";
 }
 
 /** The VM of a start ended before its server answered; `known` are the sentences that say what is known of its end. */

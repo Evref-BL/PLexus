@@ -193,6 +193,7 @@ function runWaited(
     child.stderr?.on("data", keep("stderr"));
 
     let settled = false;
+    let exited = false;
     let stopped: { afterMs: number; neverReached?: true } | undefined;
     const timers: NodeJS.Timeout[] = [];
     const later = (ms: number, action: () => void) => timers.push(setTimeout(action, ms));
@@ -222,9 +223,10 @@ function runWaited(
       }
     };
     // Asked to stop first, then killed, with what it started: a VM may
-    // ignore the request, and the answer comes whatever it does.
+    // ignore the request, and the answer comes whatever it does. One that
+    // ended by itself, whose output is still awaited, was not stopped.
     const stop = (why: NonNullable<typeof stopped>) => {
-      if (stopped !== undefined) {
+      if (stopped !== undefined || exited) {
         return;
       }
       stopped = why;
@@ -245,6 +247,7 @@ function runWaited(
     // Its output ends once every process holding it ends: a process the VM
     // started may outlive it, so the answer does not wait for that long.
     child.on("exit", (exitCode, signal) => {
+      exited = true;
       later(outputGraceMs, () => finish(exitCode, signal));
     });
     child.on("close", finish);

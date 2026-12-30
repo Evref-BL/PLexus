@@ -233,12 +233,13 @@ describe("create without a script", () => {
         displayMode: "headless",
         reach: {
           file: path.join(storeRoot(home), buildName, "plexus", "prepare-status.properties"),
-          withinMs: 120_000,
+          withinMs: 300_000,
         },
       },
     ]);
-    expect(prepareScript).toContain("nextPutAll: 'status=reached'");
-    expect(prepareScript).toContain(`commitish: 'v${pin}'`);
+    // Said before anything loads: the VM is stopped when it is not said in time.
+    expect(prepareScript).toMatch(new RegExp(`'status=reached'[^]*commitish: 'v${pin}'`));
+    expect(prepareScript.indexOf("Metacello")).toBeGreaterThan(prepareScript.indexOf("'status=reached'"));
 
     expect(listing(storeRoot(home))).toEqual(["dev"]);
     expect(listing(path.join(basesRoot(home), key))).toEqual([

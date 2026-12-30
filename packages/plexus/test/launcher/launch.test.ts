@@ -6,7 +6,7 @@ import { vmEndIn } from "../../src/launcher/launchLogs.js";
 import type { StartImageResult } from "../../src/launcher/models.js";
 import { homeProfile, type Profile } from "../../src/launcher/profile.js";
 import { tempHome } from "../support/fakeLauncher.js";
-import { childPid, installFakeVm, isAlive, writeFakeImage } from "../support/fakeVm.js";
+import { childPid, installFakeVm, isAlive, vmPid, writeFakeImage } from "../support/fakeVm.js";
 import { stubDownloads } from "../support/fetchStub.js";
 
 // A VM that says what it was given, from where, and what the image's script
@@ -171,6 +171,50 @@ describe("a start that waits", () => {
       expect(result!.launch?.neverReached).toBe(reached ? undefined : true);
     } finally {
       vi.useRealTimers();
+    }
+  }, 30_000);
+
+  // On Windows, the process that Node started ends with the VM, and its output with it.
+  it.skipIf(process.platform === "win32")("says how a VM ended by itself when its time runs out while its output is awaited", async () => {
+    const { profile, staging, imagePath } = setup();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    let child: number | undefined;
+    try {
+      let result: StartImageResult | undefined;
+      const starting = startImage(
+        profile,
+        {
+          image: "dev",
+          script: "hang",
+          detached: false,
+          displayMode: "interactive",
+          reach: { file: path.join(path.dirname(imagePath), "reached"), withinMs: 1_000 },
+        },
+        { staging, timeoutMs: 60_000, ...grace, outputGraceMs: 5_000 },
+      ).then((answer) => (result = answer));
+      const deadline = performance.now() + 20_000;
+      while ((child = childPid(imagePath)) === undefined && performance.now() < deadline) {
+        await realTime(20);
+      }
+
+      const vm = vmPid(imagePath)!;
+      process.kill(vm, "SIGKILL");
+      while (isAlive(vm) && performance.now() < deadline) {
+        await realTime(10);
+      }
+      await realTime(200);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(result).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(5_000);
+      await starting;
+      expect(result).toMatchObject({ ok: false });
+      expect(result!.diagnostic).not.toContain("The VM was stopped after");
+      expect(result!.launch?.neverReached).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      if (child !== undefined && isAlive(child)) {
+        process.kill(child, "SIGKILL");
+      }
     }
   }, 30_000);
 });
