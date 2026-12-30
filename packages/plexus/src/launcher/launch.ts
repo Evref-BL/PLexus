@@ -72,6 +72,7 @@ export async function startImage(
     ? runDetached(profile, entry.name, startTime, vm.vmPath, args, cwd, report, input.displayMode, options.onExit)
     : runWaited(vm.vmPath, args, cwd, report, {
         timeoutMs: options.timeoutMs,
+        reach: input.reach,
         outputGraceMs: options.outputGraceMs ?? defaultOutputGraceMs,
         killGraceMs: options.killGraceMs ?? defaultKillGrace.killGraceMs,
         groupGraceMs: options.groupGraceMs ?? defaultKillGrace.groupGraceMs,
@@ -158,7 +159,12 @@ function runWaited(
   args: string[],
   cwd: string,
   report: LaunchReport,
-  { timeoutMs, outputGraceMs, ...grace }: { timeoutMs: number } & WaitedGrace,
+  {
+    timeoutMs,
+    reach,
+    outputGraceMs,
+    ...grace
+  }: { timeoutMs: number; reach: StartImageInput["reach"] } & WaitedGrace,
 ): Promise<StartImageResult> {
   return new Promise((resolve) => {
     let child: ReturnType<typeof spawn>;
@@ -187,7 +193,8 @@ function runWaited(
     child.stderr?.on("data", keep("stderr"));
 
     let settled = false;
-    let timedOut = false;
+    let exited = false;
+    let stopped: { afterMs: number; neverReached?: true } | undefined;
     const timers: NodeJS.Timeout[] = [];
     const later = (ms: number, action: () => void) => timers.push(setTimeout(action, ms));
     // The pipes go with the answer: a process the VM started may hold them.
@@ -203,8 +210,9 @@ function runWaited(
     };
     const finish = (exitCode: number | null, signal: NodeJS.Signals | null) => {
       const launch = { ...report, output: { ...output } };
-      if (timedOut) {
-        settle({ ...failed(`The VM was stopped after ${duration(timeoutMs)}.`), launch });
+      if (stopped !== undefined) {
+        const { afterMs, ...why } = stopped;
+        settle({ ...failed(`The VM was stopped after ${duration(afterMs)}.`), launch: { ...launch, ...why } });
       } else if (exitCode !== 0) {
         settle({
           ...failed(exitCode === null ? `The VM was stopped by ${signal}.` : `The VM exited with code ${exitCode}.`),
@@ -215,18 +223,31 @@ function runWaited(
       }
     };
     // Asked to stop first, then killed, with what it started: a VM may
-    // ignore the request, and the answer comes whatever it does.
-    later(timeoutMs, () => {
-      timedOut = true;
+    // ignore the request, and the answer comes whatever it does. One that
+    // ended by itself, whose output is still awaited, was not stopped.
+    const stop = (why: NonNullable<typeof stopped>) => {
+      if (stopped !== undefined || exited) {
+        return;
+      }
+      stopped = why;
       const ended = pid === undefined ? Promise.resolve() : endTree(pid, grace).catch(() => undefined);
       void ended.then(() => later(outputGraceMs, () => finish(null, "SIGKILL")));
-    });
+    };
+    later(timeoutMs, () => stop({ afterMs: timeoutMs }));
+    if (reach !== undefined) {
+      later(reach.withinMs, () => {
+        if (!fs.existsSync(reach.file)) {
+          stop({ afterMs: reach.withinMs, neverReached: true });
+        }
+      });
+    }
     child.on("error", (error) => {
       settle(failed(`The VM ${command} did not start: ${error.message}`));
     });
     // Its output ends once every process holding it ends: a process the VM
     // started may outlive it, so the answer does not wait for that long.
     child.on("exit", (exitCode, signal) => {
+      exited = true;
       later(outputGraceMs, () => finish(exitCode, signal));
     });
     child.on("close", finish);

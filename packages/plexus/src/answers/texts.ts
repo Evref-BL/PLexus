@@ -98,6 +98,11 @@ export function vmCrashedAtStart(crashes: number, script: "start script" | "scri
   return `Its VM crashed ${crashes === 1 ? "once" : `${crashes} times`} before it reached PLexus's ${script}, and the image was started again${crashes === 1 ? "" : " each time"}.`;
 }
 
+/** Said of a preparation whose VM was stopped before it did anything of PLexus's. */
+export function neverReachedScript(): string {
+  return "It never reached PLexus's script: an error as the image starts, or code that takes long to load, in your Pharo preferences for instance, can hold it there.";
+}
+
 /** The VM of a start ended before its server answered; `known` are the sentences that say what is known of its end. */
 export function exitedDuringStart(name: string, reachedScript: boolean, known: readonly string[]): string {
   return [
