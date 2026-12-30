@@ -2,7 +2,7 @@
 import type { ReleaseTools } from "../mcp/releaseTools.js";
 
 export const pharoMcpTools: ReleaseTools = {
-  "version": "4.18.0",
+  "version": "4.19.0",
   "hosts": [
     {
       "name": "claude-code"
@@ -692,6 +692,13 @@ export const pharoMcpTools: ReleaseTools = {
                 "description": "These classes.",
                 "type": "array"
               },
+              "methods": {
+                "items": {
+                  "type": "string"
+                },
+                "description": "These methods, as Class>>selector, without the rules on their classes.",
+                "type": "array"
+              },
               "side": {
                 "type": "string",
                 "enum": [
@@ -730,7 +737,7 @@ export const pharoMcpTools: ReleaseTools = {
             "items": {
               "type": "string"
             },
-            "description": "Full method source, selector line included, or several for the same class. A line { #category : 'name' } above a source gives that method its own protocol.",
+            "description": "Full method source, selector line included, or several for the same class. When protocol is omitted, a line { #category : 'name' } above a source gives that method its own protocol.",
             "type": [
               "string",
               "array"
@@ -1451,7 +1458,7 @@ export const pharoMcpTools: ReleaseTools = {
       "annotations": {
         "destructiveHint": false
       },
-      "description": "Register an existing Git checkout without creating repository files, and optionally attach packages.",
+      "description": "Register an existing Git checkout and every package it holds, without creating repository files.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1463,7 +1470,7 @@ export const pharoMcpTools: ReleaseTools = {
             "items": {
               "type": "string"
             },
-            "description": "Package names to manage initially from the attached checkout.",
+            "description": "Names of new packages to register besides those the checkout holds, which are all registered.",
             "type": "array"
           },
           "location": {
@@ -1513,7 +1520,7 @@ export const pharoMcpTools: ReleaseTools = {
       "annotations": {
         "readOnlyHint": true
       },
-      "description": "List what a registered repository has changed, on both sides and without writing anything. It names the packages whose contents in the image differ from the checkout's files, which is what an export would change, and the files git sees changed in the checkout. Ask it before saying work is uncommitted: the user may have committed through Iceberg.",
+      "description": "List what a registered repository has changed, on both sides and without writing anything. It names the packages that an export would change, the files git sees changed in the checkout, and the packages whose files hold other code that an export would leave. Ask it before saying work is uncommitted: the user may have committed through Iceberg.",
       "inputSchema": {
         "type": "object",
         "properties": {
