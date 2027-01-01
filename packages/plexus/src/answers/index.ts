@@ -495,11 +495,15 @@ export function projectNotAttached(root: string, refusal: AttachRefusal, retried
   };
 }
 
-/** Whether two refusals differ by the name asked for alone. */
-function sameReason(one: AttachRefusal, other: AttachRefusal): boolean {
-  // The longer name first, as it may hold the other.
-  const [short, long] = [one.name, other.name].sort((a, b) => a.length - b.length) as [string, string];
-  return one.said.replaceAll(long, short) === other.said.replaceAll(long, short);
+/**
+ * Whether the second refusal is the first with the other name in some places
+ * where the first has its own: not in all, as the checkout's path, or the
+ * image's words, may hold either name too.
+ */
+function sameReason(first: AttachRefusal, second: AttachRefusal): boolean {
+  const literal = (text: string) => text.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+  const eitherName = `(?:${literal(first.name)}|${literal(second.name)})`;
+  return new RegExp(`^${first.said.split(first.name).map(literal).join(eitherName)}$`).test(second.said);
 }
 
 /**

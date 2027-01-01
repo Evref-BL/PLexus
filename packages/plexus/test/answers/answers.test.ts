@@ -176,11 +176,27 @@ describe("the project's checkout a new image did not attach", () => {
     );
   });
 
-  it.each([["hello", "hello-world"], ["hello-world", "hello"], ["hello", "a task"]])("says the refusal of %s and of %s once when only the name differs", (name, directory) => {
-    const first = { name, said: partial(name) };
-    expect(projectNotAttached("/work/a task", first, { name: directory, said: partial(directory) })).toEqual(projectNotAttached("/work/a task", first));
-    const taken = projectNotAttached("/work/a task", { name, said: "Registered." }, { name: directory, said: partial(directory) });
-    expect(taken.groups?.map(({ label, lines }) => [label, lines.length])).toEqual([[`repository_attach as ${name}`, 1], [`repository_attach as ${directory}`, 3]]);
+  it.each([
+    ["hello", "hello-world"],
+    ["hello-world", "hello"],
+    ["hello", "a task"],
+    // The image's own words hold these.
+    ["api", "repository api"],
+    ["repository api", "api"],
+    ["clone", "repository"],
+    ["a.b (c)", "$& [d]"],
+  ])("says the refusal of %s and of %s once when only the name differs", (name, directory) => {
+    const root = `/work/${directory}`;
+    const refusal = (asked: string, file = "HEAD") => ({
+      name: asked,
+      said: `Cannot attach repository ${asked}: this partial clone lacks files. Run:\ngit -C "${root}" config --unset a\ngit -C "${root}" diff ${file}`,
+    });
+    const first = refusal(name);
+    expect(projectNotAttached(root, first, refusal(directory))).toEqual(projectNotAttached(root, first));
+    // Any other difference is another reason.
+    for (const other of [refusal(directory, "main"), { name: directory, said: `${refusal(directory).said}\nMore.` }]) {
+      expect(projectNotAttached(root, first, other).groups?.map(({ label }) => label)).toEqual([`repository_attach as ${name}`, `repository_attach as ${directory}`]);
+    }
   });
 });
 
