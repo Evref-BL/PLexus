@@ -108,6 +108,11 @@ loads none of the project's code. Its answer carries the image's: the
 repository it attached, or why it did not, which leaves the image made and
 running.
 
+A refusal of several lines is given whole at the end of the answer, under the
+name the attach was tried with. It may hold Git commands to run first, as for
+a partial clone that lacks files. PLexus does not run them: run them, then
+call the image's `repository_attach` with that name.
+
 The checkout is attached under the name of its repository, which code that
 looks its own repository up by name needs. A linked worktree has the name of
 its clone, whatever its directory is called:
@@ -119,7 +124,7 @@ its clone, whatever its directory is called:
 The answer also says the checkout's place and branch, which tell two
 worktrees of one project apart. When the image has a repository of that name
 already, the checkout is attached under the name of its directory, and the
-answer says why.
+answer says why. When that fails too for another reason, it gives both.
 
 A checkout and a new image can differ though nobody changed either. The
 answer has a warning for each case, and none when they fit:

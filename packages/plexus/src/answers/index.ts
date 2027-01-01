@@ -436,41 +436,70 @@ export function both(first: ToolAnswer, second: ToolAnswer): ToolAnswer {
     summary: `${first.summary} ${second.summary}`,
     warnings: [...new Set([...first.warnings, ...second.warnings])],
     fields,
+    groups: [...(first.groups ?? []), ...(second.groups ?? [])],
   };
+}
+
+/** The lines of what an image answered. */
+function linesOf(said: string): string[] {
+  return said.trim().split(/\r\n|\n|\r/);
 }
 
 /** Why an image refused, in one line. */
 function firstLine(said: string): string {
-  return said.trim().split(/\r\n|\n|\r/)[0]!.trim() || "the image gave no reason.";
+  return linesOf(said)[0]!.trim() || "the image gave no reason.";
+}
+
+/** An attach that failed: the name asked for, and what the image answered. */
+export interface AttachRefusal {
+  name: string;
+  said: string;
 }
 
 /**
- * What an image answered when asked to attach the project's checkout at
- * `root`: its first line and its warnings, or, `refused`, the first line as
- * the reason. Attached under its directory's name, `ownName` holds its
- * repository's and what the image answered to that one. `gaps` is what of the
- * checkout the image does not fit.
+ * What an image answered when it attached the project's checkout: its first
+ * line and its warnings. Attached under its directory's name, `refusal` is
+ * the one of its repository's. `gaps` is what of the checkout the image does
+ * not fit.
  */
-export function projectAttached(
-  root: string,
-  said: string,
-  refused: boolean,
-  more: { ownName?: { name: string; reason: string }; gaps?: CheckoutGaps } = {},
-): ToolAnswer {
-  const [first = "", ...rest] = said.trim().split(/\r\n|\n|\r/).map((line) => line.trim());
-  if (refused) {
-    return { summary: texts.projectNotAttached(root, firstLine(said)), warnings: [], fields: [] };
-  }
+export function projectAttached(said: string, more: { refusal?: AttachRefusal; gaps?: CheckoutGaps } = {}): ToolAnswer {
+  const [first = "", ...rest] = linesOf(said).map((line) => line.trim());
   return {
     summary: first,
     warnings: [
-      ...(more.ownName === undefined ? [] : [texts.attachedUnderDirectoryName(more.ownName.name, firstLine(more.ownName.reason))]),
+      ...(more.refusal === undefined ? [] : [texts.attachedUnderDirectoryName(more.refusal.name, firstLine(more.refusal.said))]),
       ...(more.gaps?.sparse === undefined ? [] : [texts.sparseCheckout(more.gaps.sparse)]),
       ...(more.gaps?.otherCommit === undefined ? [] : [texts.otherCommit(more.gaps.otherCommit)]),
       ...rest.filter((line) => line.startsWith("Warning: ")).map((line) => line.slice("Warning: ".length)),
     ],
     fields: [],
   };
+}
+
+/**
+ * Why the project's checkout at `root` is not attached: a reason of one line
+ * in the summary, and any other whole under the name it was given for, as it
+ * may say what to run. The refusal of the directory's name is left out when
+ * it is that of the repository's with the other name.
+ */
+export function projectNotAttached(root: string, refusal: AttachRefusal, retried?: AttachRefusal): ToolAnswer {
+  const refusals = retried === undefined || sameReason(refusal, retried) ? [refusal] : [refusal, retried];
+  if (refusals.length === 1 && linesOf(refusal.said).length === 1) {
+    return { summary: texts.projectNotAttached(root, firstLine(refusal.said)), warnings: [], fields: [] };
+  }
+  return {
+    summary: texts.projectNotAttached(root),
+    warnings: [],
+    fields: [],
+    groups: refusals.map(({ name, said }) => ({ label: texts.attachAnswer(name), lines: linesOf(said) })),
+  };
+}
+
+/** Whether two refusals differ by the name asked for alone. */
+function sameReason(one: AttachRefusal, other: AttachRefusal): boolean {
+  // The longer name first, as it may hold the other.
+  const [short, long] = [one.name, other.name].sort((a, b) => a.length - b.length) as [string, string];
+  return one.said.replaceAll(long, short) === other.said.replaceAll(long, short);
 }
 
 /**

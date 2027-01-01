@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import type { Tool } from "@modelcontextprotocol/server";
 import { describe, expect, it } from "vitest";
 import {
+  both,
   callFailed,
   checkArguments,
   created,
@@ -11,10 +12,12 @@ import {
   list,
   olderMcp,
   projectAttached,
+  projectNotAttached,
   render,
   started,
   stopped,
   templates,
+  withSentence,
 } from "../../src/answers/index.js";
 import { defaultPharoMcpVersion } from "../../src/config/pharoMcpVersion.js";
 import type { ImageEnd } from "../../src/images/end.js";
@@ -124,7 +127,7 @@ describe("the facts of an image", () => {
 
 describe("the project's checkout attached to a new image", () => {
   const said = "Attached repository Project at /work/task, on branch task.\nWarning: Core is also registered in repository other.";
-  const warnings = (gaps?: Parameters<typeof projectAttached>[3]) => projectAttached("/work/task", said, false, gaps).warnings;
+  const warnings = (more?: Parameters<typeof projectAttached>[1]) => projectAttached(said, more).warnings;
   const commit = "59dfff011a175f1526c03b78d0674035bb68de6b";
 
   it("adds nothing to what the image answered when they fit", () => {
@@ -151,6 +154,33 @@ describe("the project's checkout attached to a new image", () => {
     expect(other(2, 3, ["A"])).toBe(
       "The project's code in the image is of another branch than the checkout: made with commit 59dfff01, it lacks 2 commits of the checkout and has 3 commits the checkout has not. So 1 package differs without a change made in the image: A.",
     );
+  });
+});
+
+describe("the project's checkout a new image did not attach", () => {
+  const partial = (name: string) => `Repository ${name} is a partial clone. Run:\ngit -C "/work/a task" diff HEAD\r\ngit -C "/work/a task" diff main\n`;
+
+  it("says a reason of one line in the summary, and any other whole at the end", () => {
+    expect(render(projectNotAttached("/work/task", { name: "Project", said: "No.\n" }))).toBe("It did not attach this project's checkout, /work/task: No.");
+    expect(render(projectNotAttached("/work/task", { name: "Project", said: "" }))).toBe("It did not attach this project's checkout, /work/task: the image gave no reason.");
+    const answer = both({ summary: "Created.", warnings: ["Old."], fields: [] }, projectNotAttached("/work/a task", { name: "Project", said: partial("Project") }));
+    expect(render(withSentence(answer, "Call them."))).toBe(
+      [
+        "Created. It did not attach this project's checkout, /work/a task: see the end of this answer. Call them.",
+        "Warning: Old.",
+        "repository_attach as Project:",
+        "  Repository Project is a partial clone. Run:",
+        '  git -C "/work/a task" diff HEAD',
+        '  git -C "/work/a task" diff main',
+      ].join("\n"),
+    );
+  });
+
+  it.each([["hello", "hello-world"], ["hello-world", "hello"], ["hello", "a task"]])("says the refusal of %s and of %s once when only the name differs", (name, directory) => {
+    const first = { name, said: partial(name) };
+    expect(projectNotAttached("/work/a task", first, { name: directory, said: partial(directory) })).toEqual(projectNotAttached("/work/a task", first));
+    const taken = projectNotAttached("/work/a task", { name, said: "Registered." }, { name: directory, said: partial(directory) });
+    expect(taken.groups?.map(({ label, lines }) => [label, lines.length])).toEqual([[`repository_attach as ${name}`, 1], [`repository_attach as ${directory}`, 3]]);
   });
 });
 
