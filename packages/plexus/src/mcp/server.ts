@@ -1257,29 +1257,25 @@ async function attachProject(parts: ServerParts, endpoint: Endpoint, { mcp, comm
   }
   // MCP before 4.0.0, which says no version and a copy may keep, takes the repository's name as name.
   const named = mcp?.source === "image" && mcp.version === undefined ? "name" : "repository";
-  const attach = async (name: string) => {
-    const result = await parts.callToolOn(endpoint, "repository_attach", { [named]: name, location: root }, forHost(parts.host));
-    const said = result.content.map((each) => (each.type === "text" ? each.text : "")).join("\n");
-    return { said, refused: result.isError === true };
-  };
-  const name = repositoryName(root);
-  const directory = path.basename(root);
-  try {
-    const first = await attach(name);
-    if (first.refused && directory !== name) {
-      // The image may hold a repository of that name already, such as MCP's own.
-      const second = await attach(directory);
-      if (!second.refused) {
-        return answers.projectAttached(root, second.said, false, {
-          ownName: { name, reason: first.said },
+  const refusals: answers.AttachRefusal[] = [];
+  // The image may hold a repository of its name already, such as MCP's own: its directory's is tried then.
+  for (const name of new Set([repositoryName(root), path.basename(root)])) {
+    try {
+      const result = await parts.callToolOn(endpoint, "repository_attach", { [named]: name, location: root }, forHost(parts.host));
+      const said = result.content.map((each) => (each.type === "text" ? each.text : "")).join("\n");
+      if (result.isError !== true) {
+        return answers.projectAttached(said, {
+          ...(refusals[0] === undefined ? {} : { refusal: refusals[0] }),
           gaps: await checkoutGaps(root, commits),
         });
       }
+      refusals.push({ name, said });
+    } catch (error) {
+      refusals.push({ name, said: error instanceof Error ? error.message : String(error) });
+      break;
     }
-    return answers.projectAttached(root, first.said, first.refused, first.refused ? {} : { gaps: await checkoutGaps(root, commits) });
-  } catch (error) {
-    return answers.projectAttached(root, error instanceof Error ? error.message : String(error), true);
   }
+  return answers.projectNotAttached(root, refusals[0]!, refusals[1]);
 }
 
 /** Answers a call; a host not `told` that the tools change learns from a start how to call the image's. */

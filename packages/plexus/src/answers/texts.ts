@@ -501,9 +501,14 @@ export function olderBuild(name: string, template: string | undefined, reason: s
   return `Image ${name} holds an earlier build of ${template ?? "its template"} than its archive has now: building from the current one failed (${reason.replace(/\.$/, "")}). A create tries again once the archive changes, or with fresh: true.`;
 }
 
-/** A create whose image did not take the project's checkout at `root`, for `reason`. */
-export function projectNotAttached(root: string, reason: string): string {
+/** A create whose image did not take the project's checkout at `root`, for `reason`, or for what follows the answer. */
+export function projectNotAttached(root: string, reason = "see the end of this answer."): string {
   return `It did not attach this project's checkout, ${root}: ${reason}`;
+}
+
+/** What the image answered when asked to attach the project's checkout under each of `names`, in turn. */
+export function attachAnswer(...names: string[]): string {
+  return `repository_attach as ${names.join(", then as ")}`;
 }
 
 /** The project's checkout attached under its directory's name, as the image refused its repository's `name` for `reason`. */

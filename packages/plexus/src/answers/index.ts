@@ -7,6 +7,7 @@
  * is said once, naming them. `plexus mcp` extends an answer before rendering
  * it.
  */
+import { isDeepStrictEqual } from "node:util";
 import { defaultPharoMcpVersion } from "../config/pharoMcpVersion.js";
 import { listTools } from "../forward/index.js";
 import { forwardError, isForwardError } from "../forward/jsonRpc.js";
@@ -436,41 +437,67 @@ export function both(first: ToolAnswer, second: ToolAnswer): ToolAnswer {
     summary: `${first.summary} ${second.summary}`,
     warnings: [...new Set([...first.warnings, ...second.warnings])],
     fields,
+    groups: [...(first.groups ?? []), ...(second.groups ?? [])],
   };
+}
+
+/** The lines of what an image answered. */
+function linesOf(said: string): string[] {
+  return said.trim().split(/\r\n|\n|\r/);
 }
 
 /** Why an image refused, in one line. */
 function firstLine(said: string): string {
-  return said.trim().split(/\r\n|\n|\r/)[0]!.trim() || "the image gave no reason.";
+  return linesOf(said)[0]!.trim() || "the image gave no reason.";
+}
+
+/** An attach that failed: the name asked for, and what the image answered. */
+export interface AttachRefusal {
+  name: string;
+  said: string;
 }
 
 /**
- * What an image answered when asked to attach the project's checkout at
- * `root`: its first line and its warnings, or, `refused`, the first line as
- * the reason. Attached under its directory's name, `ownName` holds its
- * repository's and what the image answered to that one. `gaps` is what of the
- * checkout the image does not fit.
+ * What an image answered when it attached the project's checkout: its first
+ * line and its warnings. Attached under its directory's name, `refusal` is
+ * the one of its repository's. `gaps` is what of the checkout the image does
+ * not fit.
  */
-export function projectAttached(
-  root: string,
-  said: string,
-  refused: boolean,
-  more: { ownName?: { name: string; reason: string }; gaps?: CheckoutGaps } = {},
-): ToolAnswer {
-  const [first = "", ...rest] = said.trim().split(/\r\n|\n|\r/).map((line) => line.trim());
-  if (refused) {
-    return { summary: texts.projectNotAttached(root, firstLine(said)), warnings: [], fields: [] };
-  }
+export function projectAttached(said: string, more: { refusal?: AttachRefusal; gaps?: CheckoutGaps } = {}): ToolAnswer {
+  const [first = "", ...rest] = linesOf(said).map((line) => line.trim());
   return {
     summary: first,
     warnings: [
-      ...(more.ownName === undefined ? [] : [texts.attachedUnderDirectoryName(more.ownName.name, firstLine(more.ownName.reason))]),
+      ...(more.refusal === undefined ? [] : [texts.attachedUnderDirectoryName(more.refusal.name, firstLine(more.refusal.said))]),
       ...(more.gaps?.sparse === undefined ? [] : [texts.sparseCheckout(more.gaps.sparse)]),
       ...(more.gaps?.otherCommit === undefined ? [] : [texts.otherCommit(more.gaps.otherCommit)]),
       ...rest.filter((line) => line.startsWith("Warning: ")).map((line) => line.slice("Warning: ".length)),
     ],
     fields: [],
   };
+}
+
+/**
+ * Why the project's checkout at `root` is not attached: a reason of one line
+ * in the summary, and any other whole under the name it was given for, as it
+ * may say what to run. Tried under both names, it gives both reasons; the
+ * lines that follow the first ones are said once when they are the same.
+ */
+export function projectNotAttached(root: string, refusal: AttachRefusal, retried?: AttachRefusal): ToolAnswer {
+  const [reason, ...more] = linesOf(refusal.said) as [string, ...string[]];
+  if (retried === undefined && more.length === 0) {
+    return { summary: texts.projectNotAttached(root, firstLine(refusal.said)), warnings: [], fields: [] };
+  }
+  const groups = [{ label: texts.attachAnswer(refusal.name), lines: [reason, ...more] }];
+  if (retried !== undefined) {
+    const [retriedReason, ...retriedMore] = linesOf(retried.said) as [string, ...string[]];
+    if (more.length > 0 && isDeepStrictEqual(more, retriedMore)) {
+      groups[0] = { label: texts.attachAnswer(refusal.name, retried.name), lines: [reason, retriedReason, ...more] };
+    } else {
+      groups.push({ label: texts.attachAnswer(retried.name), lines: [retriedReason, ...retriedMore] });
+    }
+  }
+  return { summary: texts.projectNotAttached(root), warnings: [], fields: [], groups };
 }
 
 /**

@@ -1239,11 +1239,31 @@ describe("plexus mcp", () => {
       ].join("\n"),
     );
 
-    const neither = await connect(new FakeImages(), {}, answering({ "hello-world": "That place is registered.", "a-task": "Again." }), { project: worktree });
+    const failed = `${start} It did not attach this project's checkout, ${worktree}: see the end of this answer.`;
+    const ofRepository = "repository_attach as hello-world:\n  That name is registered.\n  More on it.";
+    const neither = await connect(new FakeImages(), {}, answering({ "hello-world": "That name is registered.", "a-task": "Run:\ngit diff" }), { project: worktree });
     expect(textOf(await neither.call("image_create", { image: "dev" }))).toBe(
-      `${start} It did not attach this project's checkout, ${worktree}: That place is registered.`,
+      [failed, ofRepository, "repository_attach as a-task:\n  Run:\n  git diff\n  More on it."].join("\n"),
     );
     expect(neither.forwarded).toHaveLength(2);
+
+    // What follows both refusals is said once when it is the same.
+    const same = await connect(new FakeImages(), {}, answering({ "hello-world": "No hello-world.", "a-task": "No a-task." }), { project: worktree });
+    expect(textOf(await same.call("image_create", { image: "dev" }))).toBe(
+      [failed, "repository_attach as hello-world, then as a-task:\n  No hello-world.\n  No a-task.\n  More on it."].join("\n"),
+    );
+
+    // A retry that gets no answer keeps what the image said first.
+    const first = answering({ "hello-world": "That name is registered." });
+    const silent = await connect(new FakeImages(), {}, async (endpoint, name, args, options) => {
+      if (args.repository === "a-task") {
+        throw new Error("The image does not answer.");
+      }
+      return first(endpoint, name, args, options);
+    }, { project: worktree });
+    expect(textOf(await silent.call("image_create", { image: "dev" }))).toBe(
+      [failed, ofRepository, "repository_attach as a-task:\n  The image does not answer."].join("\n"),
+    );
     fs.rmSync(temporary, { recursive: true, force: true });
   });
 
@@ -1294,7 +1314,12 @@ describe("plexus mcp", () => {
     const answer = await refused.call("image_create", { image: "dev" });
     expect(answer.isError).not.toBe(true);
     expect(textOf(answer)).toBe(
-      `Created image dev from Pharo 14.0 - 64bit (stable). Started image dev. It did not attach this project's checkout, ${checkout}: MCP already registered.`,
+      [
+        `Created image dev from Pharo 14.0 - 64bit (stable). Started image dev. It did not attach this project's checkout, ${checkout}: see the end of this answer.`,
+        "repository_attach as MCP:",
+        "  MCP already registered.",
+        "  repository_search lists it.",
+      ].join("\n"),
     );
     const unreachable = await connect(
       new FakeImages(),
