@@ -124,7 +124,8 @@ its clone, whatever its directory is called:
 The answer also says the checkout's place and branch, which tell two
 worktrees of one project apart. When the image has a repository of that name
 already, the checkout is attached under the name of its directory, and the
-answer says why. When that fails too for another reason, it gives both.
+answer says why. When that fails too, it gives both reasons, and what to run
+once when it is the same.
 
 A checkout and a new image can differ though nobody changed either. The
 answer has a warning for each case, and none when they fit:

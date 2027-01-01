@@ -177,25 +177,24 @@ describe("the project's checkout a new image did not attach", () => {
   });
 
   it.each([
-    ["hello", "hello-world"],
-    ["hello-world", "hello"],
     ["hello", "a task"],
-    // The image's own words hold these.
+    // The image's own words, or its commands, hold these.
     ["api", "repository api"],
-    ["repository api", "api"],
-    ["clone", "repository"],
-    ["a.b (c)", "$& [d]"],
-  ])("says the refusal of %s and of %s once when only the name differs", (name, directory) => {
-    const root = `/work/${directory}`;
-    const refusal = (asked: string, file = "HEAD") => ({
-      name: asked,
-      said: `Cannot attach repository ${asked}: this partial clone lacks files. Run:\ngit -C "${root}" config --unset a\ngit -C "${root}" diff ${file}`,
-    });
-    const first = refusal(name);
-    expect(projectNotAttached(root, first, refusal(directory))).toEqual(projectNotAttached(root, first));
-    // Any other difference is another reason.
-    for (const other of [refusal(directory, "main"), { name: directory, said: `${refusal(directory).said}\nMore.` }]) {
-      expect(projectNotAttached(root, first, other).groups?.map(({ label }) => label)).toEqual([`repository_attach as ${name}`, `repository_attach as ${directory}`]);
+    ["repository repo", "review task"],
+    ["HEAD", "main"],
+  ])("says what to run once when it is the same as %s and as %s, and otherwise both", (name, directory) => {
+    const reason = (asked: string) => `Cannot attach repository ${asked}: this partial clone lacks files. Run:`;
+    const commands = [`git -C "/work/${directory}" config --unset a`, `git -C "/work/${directory}" diff HEAD`];
+    const groups = (...retried: string[]) =>
+      projectNotAttached("/work", { name, said: [reason(name), ...commands].join("\n") }, { name: directory, said: [reason(directory), ...retried].join("\n") }).groups;
+    expect(groups(...commands)).toEqual([
+      { label: `repository_attach as ${name}, then as ${directory}`, lines: [reason(name), reason(directory), ...commands] },
+    ]);
+    for (const other of [[], [commands[0]!], [commands[0]!, commands[1]!.replace("HEAD", "main")]]) {
+      expect(groups(...other)).toEqual([
+        { label: `repository_attach as ${name}`, lines: [reason(name), ...commands] },
+        { label: `repository_attach as ${directory}`, lines: [reason(directory), ...other] },
+      ]);
     }
   });
 });

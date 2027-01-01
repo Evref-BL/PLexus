@@ -506,9 +506,9 @@ export function projectNotAttached(root: string, reason = "see the end of this a
   return `It did not attach this project's checkout, ${root}: ${reason}`;
 }
 
-/** What the image answered when asked to attach the project's checkout as `name`. */
-export function attachAnswer(name: string): string {
-  return `repository_attach as ${name}`;
+/** What the image answered when asked to attach the project's checkout under each of `names`, in turn. */
+export function attachAnswer(...names: string[]): string {
+  return `repository_attach as ${names.join(", then as ")}`;
 }
 
 /** The project's checkout attached under its directory's name, as the image refused its repository's `name` for `reason`. */

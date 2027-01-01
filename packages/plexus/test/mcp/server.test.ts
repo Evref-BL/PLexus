@@ -1247,10 +1247,10 @@ describe("plexus mcp", () => {
     );
     expect(neither.forwarded).toHaveLength(2);
 
-    // The same refusal under both names is said once.
+    // What follows both refusals is said once when it is the same.
     const same = await connect(new FakeImages(), {}, answering({ "hello-world": "No hello-world.", "a-task": "No a-task." }), { project: worktree });
     expect(textOf(await same.call("image_create", { image: "dev" }))).toBe(
-      [failed, "repository_attach as hello-world:\n  No hello-world.\n  More on it."].join("\n"),
+      [failed, "repository_attach as hello-world, then as a-task:\n  No hello-world.\n  No a-task.\n  More on it."].join("\n"),
     );
 
     // A retry that gets no answer keeps what the image said first.

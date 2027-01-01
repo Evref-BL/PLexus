@@ -7,6 +7,7 @@
  * is said once, naming them. `plexus mcp` extends an answer before rendering
  * it.
  */
+import { isDeepStrictEqual } from "node:util";
 import { defaultPharoMcpVersion } from "../config/pharoMcpVersion.js";
 import { listTools } from "../forward/index.js";
 import { forwardError, isForwardError } from "../forward/jsonRpc.js";
@@ -479,31 +480,24 @@ export function projectAttached(said: string, more: { refusal?: AttachRefusal; g
 /**
  * Why the project's checkout at `root` is not attached: a reason of one line
  * in the summary, and any other whole under the name it was given for, as it
- * may say what to run. The refusal of the directory's name is left out when
- * it is that of the repository's with the other name.
+ * may say what to run. Tried under both names, it gives both reasons; the
+ * lines that follow the first ones are said once when they are the same.
  */
 export function projectNotAttached(root: string, refusal: AttachRefusal, retried?: AttachRefusal): ToolAnswer {
-  const refusals = retried === undefined || sameReason(refusal, retried) ? [refusal] : [refusal, retried];
-  if (refusals.length === 1 && linesOf(refusal.said).length === 1) {
+  const [reason, ...more] = linesOf(refusal.said) as [string, ...string[]];
+  if (retried === undefined && more.length === 0) {
     return { summary: texts.projectNotAttached(root, firstLine(refusal.said)), warnings: [], fields: [] };
   }
-  return {
-    summary: texts.projectNotAttached(root),
-    warnings: [],
-    fields: [],
-    groups: refusals.map(({ name, said }) => ({ label: texts.attachAnswer(name), lines: linesOf(said) })),
-  };
-}
-
-/**
- * Whether the second refusal is the first with the other name in some places
- * where the first has its own: not in all, as the checkout's path, or the
- * image's words, may hold either name too.
- */
-function sameReason(first: AttachRefusal, second: AttachRefusal): boolean {
-  const literal = (text: string) => text.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
-  const eitherName = `(?:${literal(first.name)}|${literal(second.name)})`;
-  return new RegExp(`^${first.said.split(first.name).map(literal).join(eitherName)}$`).test(second.said);
+  const groups = [{ label: texts.attachAnswer(refusal.name), lines: [reason, ...more] }];
+  if (retried !== undefined) {
+    const [retriedReason, ...retriedMore] = linesOf(retried.said) as [string, ...string[]];
+    if (more.length > 0 && isDeepStrictEqual(more, retriedMore)) {
+      groups[0] = { label: texts.attachAnswer(refusal.name, retried.name), lines: [reason, retriedReason, ...more] };
+    } else {
+      groups.push({ label: texts.attachAnswer(retried.name), lines: [retriedReason, ...retriedMore] });
+    }
+  }
+  return { summary: texts.projectNotAttached(root), warnings: [], fields: [], groups };
 }
 
 /**
